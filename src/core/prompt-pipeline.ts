@@ -8,6 +8,7 @@ import {
 import {
   buildFastClientToolPromptReminder,
   compactOverflowingSystemPromptForCustomSlot,
+  normalizeCompactionBoilerplateForUpstream,
   normalizeSystemReminderTagsForUpstream,
   stripHighRiskClientHeaders,
 } from "./tool-bridge.js";
@@ -288,7 +289,9 @@ export class PromptPipeline {
       });
       const preservedParts: string[] = [];
       const pushPreserved = (part: string) => {
-        const clean = normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(part)).trim();
+        const clean = normalizeCompactionBoilerplateForUpstream(
+          normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(part)),
+        ).trim();
         if (clean && !preservedParts.includes(clean)) {
           preservedParts.push(clean);
         }
@@ -373,7 +376,7 @@ export class PromptPipeline {
       const appendSanitizedMidIfNeeded = () => {
         if (midAppended || !rawMidSys) return;
         midAppended = true;
-        let cleanMid = stripHighRiskClientHeaders(rawMidSys);
+        let cleanMid = normalizeCompactionBoilerplateForUpstream(stripHighRiskClientHeaders(rawMidSys));
         if (input.sanitizeMode === "true" || input.hasActiveClientTools) {
           const midStrategy = this.strategyRegistry.resolve(input.sanitizeMode === "true" ? "true" : "false");
           cleanMid = midStrategy.transform({
@@ -442,7 +445,7 @@ export function createDefaultPromptPipeline(
       phase: "pre_sanitize",
       enabled: (ctx) => Boolean(ctx.sysText),
       apply: (ctx) => {
-        ctx.sysText = stripHighRiskClientHeaders(ctx.sysText);
+        ctx.sysText = normalizeCompactionBoilerplateForUpstream(stripHighRiskClientHeaders(ctx.sysText));
       },
     })
     .registerStage({

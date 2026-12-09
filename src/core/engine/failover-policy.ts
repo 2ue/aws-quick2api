@@ -74,6 +74,11 @@ export function shouldRunStage5WarmToColdFallback(params: {
 
 const FILTER_MESSAGE_RE =
   /\b(?:guardrail_blocked|guardrail_intervention|content_filter(?:ed)?|blocked\s+by\s+guardrail|built_in|dlp\s+policy)\b/i;
+const HARD_GUARDRAIL_OR_DLP_RE =
+  /\b(?:guardrail_blocked|guardrail_intervention|blocked\s+by\s+guardrail|dlp\s+policy)\b/i;
+const HAS_BUILTIN_TAG_RE = /\bbuilt_in\b/i;
+const HAS_AUTOMATED_CHECK_HINT_RE =
+  /\b(?:did\s+not\s+pass\s+our\s+automated\s+check|try\s+asking\s+again|small\s+rephrase\s+usually\s+helps)\b/i;
 
 export function isStochasticContentFilterError(finalErr: GatewayError): boolean {
   const msg = finalErr.message || "";
@@ -83,6 +88,20 @@ export function isStochasticContentFilterError(finalErr: GatewayError): boolean 
     !/\b(?:guardrail|built_in)\b/i.test(msg) &&
     !/\bdlp\s+policy\b/i.test(msg)
   );
+}
+
+/**
+ * Recognizes AWS Quick's generic probabilistic `BUILT_IN` automated check
+ * (`[upstream: BUILT_IN | That content did not pass our automated check. Try asking again - a small rephrase usually helps.]`)
+ * so the gateway can grant at most ONE bounded recovery shot (OOB archive or 1 fresh retry)
+ * without retrying deterministic enterprise guardrails (`GUARDRAIL_BLOCKED`), bare policy blocks,
+ * or attachment `DLP policy` rejections.
+ */
+export function isRetryableBuiltInContentFilterError(finalErr: GatewayError): boolean {
+  if (finalErr.code !== "content_filter" && finalErr.code !== "content_filtered") return false;
+  const msg = finalErr.message || "";
+  if (!msg || HARD_GUARDRAIL_OR_DLP_RE.test(msg)) return false;
+  return HAS_BUILTIN_TAG_RE.test(msg) && HAS_AUTOMATED_CHECK_HINT_RE.test(msg);
 }
 
 /**
@@ -140,6 +159,7 @@ export function evaluatePostAttemptFailoverPolicy(params: {
   retriedTransientSameSlot: boolean;
   slotReplacedMidAttempt: boolean;
   canFailoverStochasticFilter: boolean;
+  canFailoverBuiltInFilter?: boolean;
   emptyResponseFailoverCount: number;
 }): PostAttemptFailoverDecision {
   const {
@@ -152,6 +172,7 @@ export function evaluatePostAttemptFailoverPolicy(params: {
     retriedTransientSameSlot,
     slotReplacedMidAttempt,
     canFailoverStochasticFilter,
+    canFailoverBuiltInFilter = false,
     emptyResponseFailoverCount,
   } = params;
 
@@ -193,7 +214,8 @@ export function evaluatePostAttemptFailoverPolicy(params: {
           classification.isSessionLifecycleErr ||
           canFailoverEmptyResponse)) ||
         isModelNotAvailable ||
-        canFailoverStochasticFilter) &&
+        canFailoverStochasticFilter ||
+        canFailoverBuiltInFilter) &&
       attempt + 1 < maxAttempts;
     return { canFailover, canFailoverEmptyResponse };
   };

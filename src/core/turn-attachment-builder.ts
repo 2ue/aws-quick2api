@@ -24,7 +24,11 @@ import {
   type QuickAttachment,
 } from "./media-utils.js";
 import type { RequestAttachmentCache } from "./request-attachment-cache.js";
-import { normalizeSystemReminderTagsForUpstream, stripHighRiskClientHeaders } from "./tool-bridge.js";
+import {
+  normalizeCompactionBoilerplateForUpstream,
+  normalizeSystemReminderTagsForUpstream,
+  stripHighRiskClientHeaders,
+} from "./tool-bridge.js";
 import { GatewayError, type ParsedProtocolTurn } from "./types.js";
 
 export const MAX_INLINE_CHUNKS = 12;
@@ -218,7 +222,9 @@ export async function buildPromptAndAttachmentsForTurn(
         ? turn.incrementalUserText
         : turn.fullTranscriptText;
   const rawPromptText = rawPromptSource
-    ? normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(rawPromptSource))
+    ? normalizeCompactionBoilerplateForUpstream(
+        normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(rawPromptSource)),
+      )
     : rawPromptSource;
   const preInlinedBytes = preInlinedDocTexts.reduce((sum, d) => sum + jsonStringUtf8Bytes(d), 0);
   const approxTextBytes =
@@ -572,7 +578,9 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
         attachments = [...attachments, fileAtt];
         const openingHint =
           overridePromptText === undefined && turn.incrementalUserText
-            ? normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(turn.incrementalUserText))
+            ? normalizeCompactionBoilerplateForUpstream(
+                normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(turn.incrementalUserText)),
+              )
             : undefined;
         // Byte-accurate dynamic inline window (up to 32,000 chars) measured directly on the actual
         // `buildOutOfBandContextPrompt()` output (including OOB headers + `openingHint`) so the result

@@ -3,6 +3,7 @@ export {
   compactOverflowingSystemPromptForCustomSlot,
   deepSanitizeClientSystemPrompt,
   extractCompactCustomSkillsFromRaw,
+  normalizeCompactionBoilerplateForUpstream,
   normalizeSystemReminderTagsForUpstream,
   sanitizeClientSystemPromptForQuick,
   stripHighRiskClientHeaders,

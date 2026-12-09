@@ -25,6 +25,7 @@ export type RequestProtocolTag =
 export type TurnRecoveryEventTag =
   | "oob_archive_retry"
   | "stochastic_filter_retry"
+  | "builtin_filter_retry"
   | "cloud_hijack_retry"
   | "soft_refusal_retry"
   | "native_tool_salvage"
@@ -36,6 +37,7 @@ export type TurnRecoveryEventTag =
 export const VALID_RECOVERY_EVENT_TAGS: ReadonlySet<TurnRecoveryEventTag> = new Set([
   "oob_archive_retry",
   "stochastic_filter_retry",
+  "builtin_filter_retry",
   "cloud_hijack_retry",
   "soft_refusal_retry",
   "native_tool_salvage",

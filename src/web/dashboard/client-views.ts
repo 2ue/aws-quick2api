@@ -200,6 +200,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       const recoveryLabelMap = {
         oob_archive_retry: tr('长文本转附件重试', 'Long-text OOB archive retry'),
         stochastic_filter_retry: tr('概率风控重试', 'Stochastic filter retry'),
+        builtin_filter_retry: tr('内置风控自愈重试', 'Built-in filter retry'),
         cloud_hijack_retry: tr('云端抢工具自愈重试', 'Cloud-tool hijack retry'),
         soft_refusal_retry: tr('软拒答纠偏重试', 'Soft-refusal correction retry'),
         native_tool_salvage: tr('原生工具参数零延迟抢救', 'Native tool args salvaged (0-retry)'),

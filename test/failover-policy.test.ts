@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   evaluatePostAttemptFailoverPolicy,
   evaluateStickyEscapePolicy,
+  isRetryableBuiltInContentFilterError,
   isStochasticContentFilterError,
   maybeNormalizeDeterministicClientError,
   shouldRunStage5WarmToColdFallback,
@@ -292,6 +293,62 @@ describe("failover-policy pure table-driven suite", () => {
     for (const tc of cases) {
       assert.equal(isStochasticContentFilterError(tc.err), tc.expected, tc.name);
     }
+  });
+
+  it("isRetryableBuiltInContentFilterError matches only AWS generic BUILT_IN automated check, never GUARDRAIL_BLOCKED/DLP/bare policy", () => {
+    const builtInAuto = new GatewayError(
+      "AWS Quick upstream content filter blocked this reply (content_filtered [upstream: BUILT_IN | That content did not pass our automated check. Try asking again - a small rephrase usually helps.]).",
+      400,
+      "content_filter",
+    );
+    builtInAuto.isHardGuardrail = true;
+
+    const builtInBarePolicy = new GatewayError(
+      "AWS Quick upstream content filter blocked this reply (content_filtered [upstream: BUILT_IN | Policy triggered]).",
+      400,
+      "content_filter",
+    );
+    builtInBarePolicy.isHardGuardrail = true;
+
+    const hardGuardrail = new GatewayError(
+      "AWS Quick upstream content filter blocked this reply (content_filtered [upstream: GUARDRAIL_BLOCKED | BUILT_IN | That content did not pass our automated check. Try asking again]).",
+      400,
+      "content_filter",
+    );
+    hardGuardrail.isHardGuardrail = true;
+
+    const dlpErr = new GatewayError(
+      "AWS Quick upstream content filter blocked this reply (content_filtered [upstream: BUILT_IN | DLP policy violation - try asking again]).",
+      400,
+      "content_filter",
+    );
+    dlpErr.isHardGuardrail = true;
+
+    assert.equal(isRetryableBuiltInContentFilterError(builtInAuto), true, "generic BUILT_IN automated check must be eligible for bounded 1-shot recovery");
+    assert.equal(isRetryableBuiltInContentFilterError(builtInBarePolicy), false, "bare BUILT_IN Policy triggered must stay 0-retry");
+    assert.equal(isRetryableBuiltInContentFilterError(hardGuardrail), false, "GUARDRAIL_BLOCKED must stay 0-retry");
+    assert.equal(isRetryableBuiltInContentFilterError(dlpErr), false, "DLP policy must stay 0-retry");
+    assert.equal(
+      isRetryableBuiltInContentFilterError(new GatewayError("BUILT_IN try asking again", 502, "upstream_error")),
+      false,
+      "non-content_filter error code must not match",
+    );
+
+    const decision = evaluatePostAttemptFailoverPolicy({
+      finalErr: builtInAuto,
+      classification: makeClassification({ isClientOrFilterErr: true }),
+      canRecoverBeforeText: true,
+      aborted: false,
+      attempt: 0,
+      maxAttempts: 3,
+      retriedTransientSameSlot: false,
+      slotReplacedMidAttempt: false,
+      canFailoverStochasticFilter: false,
+      canFailoverBuiltInFilter: true,
+      emptyResponseFailoverCount: 0,
+    });
+    assert.equal(decision.slotPenalty, "none", "BUILT_IN failover must NEVER penalize or cool a healthy account");
+    assert.equal(decision.computeCanFailover(false).canFailover, true, "canFailoverBuiltInFilter must allow 1 bounded failover");
   });
 
   it("maybeNormalizeDeterministicClientError converts deterministic 5xx/oversized payloads to 400", () => {

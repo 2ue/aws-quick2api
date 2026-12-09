@@ -28,6 +28,7 @@ import {
 import {
   evaluatePostAttemptFailoverPolicy,
   evaluateStickyEscapePolicy,
+  isRetryableBuiltInContentFilterError,
   isStochasticContentFilterError,
   maybeNormalizeDeterministicClientError,
   shouldRunStage5WarmToColdFallback,
@@ -87,9 +88,13 @@ export async function* executeTurnWithPoolCore(
   let retriedTransientSameSlot = false;
   const stochasticFilterRecoveryEnabled =
     process.env.CONTENT_FILTER_RECOVERY?.trim().toLowerCase() === "true";
+  const builtInFilterRecoveryEnabled =
+    process.env.RETRY_BUILTIN_CONTENT_FILTER?.trim().toLowerCase() !== "false";
   let retriedContentFilterOobFallback = false;
   let retriedSameSlotStochasticFilter = false;
   let stochasticFilterFailoverCount = 0;
+  let builtInFilterRecoveryCount = 0;
+  let forceColdOnNextFailover = false;
   let emptyResponseFailoverCount = 0;
   let yieldedOutput = false;
   let hasEmittedClientText = false;
@@ -301,9 +306,12 @@ export async function* executeTurnWithPoolCore(
         if (turn.signal?.aborted) {
           throw new GatewayError("Request aborted before starting upstream turn.", 499, "client_aborted");
         }
+        const useForceColdForAttempt = forceColdOnNextFailover;
+        forceColdOnNextFailover = false;
         const initialLeaseOpts: TurnLeaseOptions = {
           attachmentCache,
           expectedWarmGeneration,
+          ...(useForceColdForAttempt ? { forceColdReplay: true } : {}),
           ...(retriedSoftRefusal ? { isSoftRefusalRetry: true, forceStripSystemPrompt: true } : {}),
           suppressRoutedHeader: routedHeaderState.emitted,
           prependThinkingRetrySeparator: Boolean(turn.stream && hasEmittedThinking),
@@ -342,15 +350,19 @@ export async function* executeTurnWithPoolCore(
         let gwErr = mapSdkError(err);
 
         // Stage 1: Zero-mutation S3 OOB archive fallback when a long (>=24KB) inline cold/chunked turn hits
-        // `content_filter` — moves the verbatim transcript into a single `conversation_history.txt`
-        // frame without rewriting or altering a single character.
-        // Deterministic DLP policy rejections on attachments are excluded from OOB retry and failover.
+        // `content_filter` (including AWS Quick's generic probabilistic `BUILT_IN` automated check) — moves
+        // the verbatim transcript into a single `conversation_history.txt` frame without rewriting a single
+        // character. Deterministic DLP policy rejections and custom `GUARDRAIL_BLOCKED` are strictly excluded.
         const isDlpPolicyRejection = /\bdlp\s+policy\b/i.test(gwErr.message);
         const fullTranscriptJsonBytes = jsonStringUtf8Bytes(turn.fullTranscriptText || "");
         const credMode = parseQuickCredential(lease.apiKey).mode;
+        const isRetryableBuiltInForStage1 =
+          builtInFilterRecoveryEnabled &&
+          isRetryableBuiltInContentFilterError(gwErr) &&
+          builtInFilterRecoveryCount < 1;
         if (
           (gwErr.code === "content_filter" || gwErr.code === "content_filtered") &&
-          !(gwErr as GatewayError & { isHardGuardrail?: boolean }).isHardGuardrail &&
+          (!(gwErr as GatewayError & { isHardGuardrail?: boolean }).isHardGuardrail || isRetryableBuiltInForStage1) &&
           !isDlpPolicyRejection &&
           (credMode === "oauth" || credMode === "web") &&
           !retriedContentFilterOobFallback &&
@@ -361,12 +373,16 @@ export async function* executeTurnWithPoolCore(
           fullTranscriptJsonBytes >= 24_000
         ) {
           retriedContentFilterOobFallback = true;
+          if (isRetryableBuiltInForStage1) {
+            builtInFilterRecoveryCount += 1;
+          }
           recordRecoveryEvent("oob_archive_retry");
           console.warn(
             JSON.stringify({
               event: "content_filter_oob_archive_retry",
               slotId: lease.slotId,
               transcriptBytes: fullTranscriptJsonBytes,
+              ...(isRetryableBuiltInForStage1 ? { trigger: "built_in_automated_check" } : {}),
             }),
           );
           try {
@@ -429,6 +445,55 @@ export async function* executeTurnWithPoolCore(
             disarmFlushEarly();
             err = sameSlotCfErr;
             gwErr = mapSdkError(sameSlotCfErr);
+          }
+        }
+
+        // Stage 2b: Single-account bounded 1-shot cold retry for AWS Quick's generic probabilistic
+        // `BUILT_IN` automated check (`Try asking again`) when Stage 1 OOB did not apply (e.g. `<24KB`,
+        // already-OOB, or `warm_incremental`). Multi-account pools handle this via 1-shot cross-slot
+        // failover below instead, sharing the same hard cap (`builtInFilterRecoveryCount < 1`).
+        if (
+          builtInFilterRecoveryEnabled &&
+          isRetryableBuiltInContentFilterError(gwErr) &&
+          builtInFilterRecoveryCount < 1 &&
+          maxAttempts === 1 &&
+          (!hasEmittedClientText || !turn.stream) &&
+          !turn.signal?.aborted
+        ) {
+          builtInFilterRecoveryCount += 1;
+          recordRecoveryEvent("builtin_filter_retry");
+          console.warn(
+            JSON.stringify({
+              event: "builtin_content_filter_retry",
+              slotId: lease.slotId,
+              mode: "same_slot_cold_retry",
+              prevExecMode: lastExecMode || "unknown",
+              usedOob: lastAttemptUsedOob,
+            }),
+          );
+          try {
+            if (!turn.stream && (hasEmittedClientText || hasEmittedThinking)) {
+              yield resetBufferedNonStreamState();
+            }
+            yield* runLeaseAttempt({
+              attachmentCache,
+              expectedWarmGeneration,
+              forceColdReplay: true,
+              ...(lastAttemptUsedOob ? { forceOobArchive: true } : {}),
+              suppressRoutedHeader: routedHeaderState.emitted,
+              prependThinkingRetrySeparator: Boolean(turn.stream && hasEmittedThinking),
+              onRecoveryEvent: recordRecoveryEvent,
+              onOobArchiveUsed: () => {
+                lastAttemptUsedOob = true;
+              },
+            });
+            markTurnSuccess();
+            deps.scheduleStandbyWarmup(keyPool, lease.slotId, 300, { ignoreBackoff: true });
+            return;
+          } catch (builtInRetryErr) {
+            disarmFlushEarly();
+            err = builtInRetryErr;
+            gwErr = mapSdkError(builtInRetryErr);
           }
         }
 
@@ -651,11 +716,15 @@ export async function* executeTurnWithPoolCore(
           isStochasticContentFilterError(finalErr) &&
           lastExecMode !== "warm_incremental" &&
           stochasticFilterFailoverCount < 1;
+        const canFailoverBuiltInFilter =
+          builtInFilterRecoveryEnabled &&
+          isRetryableBuiltInContentFilterError(finalErr) &&
+          builtInFilterRecoveryCount < 1;
         const deterministicClientErr = maybeNormalizeDeterministicClientError({
           finalErr,
           classification: finalClass,
           canRecoverBeforeText,
-          canFailoverStochasticFilter,
+          canFailoverStochasticFilter: canFailoverStochasticFilter || canFailoverBuiltInFilter,
         });
         if (deterministicClientErr) {
           recordStickyEscapeIfRepeated(deterministicClientErr);
@@ -758,6 +827,7 @@ export async function* executeTurnWithPoolCore(
           retriedTransientSameSlot,
           slotReplacedMidAttempt,
           canFailoverStochasticFilter,
+          canFailoverBuiltInFilter,
           emptyResponseFailoverCount,
         });
         const willRetrySingleSlotTransient = postDecision.willRetrySingleSlotTransient;
@@ -814,6 +884,20 @@ export async function* executeTurnWithPoolCore(
                 !excluded.has(k.rawKey),
             );
           if (hasUntriedEnabledKey) {
+            if (canFailoverBuiltInFilter) {
+              builtInFilterRecoveryCount += 1;
+              forceColdOnNextFailover = true;
+              recordRecoveryEvent("builtin_filter_retry");
+              console.warn(
+                JSON.stringify({
+                  event: "builtin_content_filter_retry",
+                  slotId: lease.slotId,
+                  mode: "cross_slot_failover",
+                  prevExecMode: lastExecMode || "unknown",
+                  usedOob: lastAttemptUsedOob,
+                }),
+              );
+            }
             if (yieldedOutput && !turn.stream) {
               yield resetBufferedNonStreamState();
             }

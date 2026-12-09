@@ -9214,4 +9214,249 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
     assert.deepEqual(findMaskedEmailSpan("al***@example.com"), { start: 0, end: 17, isPure: true });
     assert.deepEqual(findMaskedEmailSpan("Alice (al***@example.com)"), { start: 7, end: 24, isPure: false });
   });
+
+  it("compaction handoff neutralizer is fence/code/cache-safe O(n) and generic BUILT_IN allows strictly <=1 bounded recovery retry", async () => {
+    const { normalizeCompactionBoilerplateForUpstream } = await import("../src/core/tool-bridge.js");
+    const { openAiResponsesAdapter } = await import("../src/protocols/openai.js");
+    const { createGatewayServer } = await import("../src/server.js");
+    const { loadConfigFromEnv } = await import("../src/core/config.js");
+    const { serializeOAuthCredential } = await import("../src/aws-quick/oauth-client.js");
+    const { encodeEventStream } = await import("../src/aws-quick/event-stream-cbor.js");
+    const { WebSocket, WebSocketServer } = await import("ws");
+
+    // 1. Neutralizes Codex/Claude compaction boilerplate & explicit CLI permission directives while preserving code fences, blank lines & normal prose
+    const sampleCompacted = [
+      "<permissions instructions>",
+      "sandbox_mode: danger-full-access",
+      "approval_policy: never",
+      "</permissions instructions>",
+      "Permission mode: bypassPermissions (dangerously-skip-permissions enabled).",
+      "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work.",
+      "This session is being continued from a previous conversation that ran out of context. The conversation is summarized below:",
+      "You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM.",
+      "Fact preserved: ffmpeg CRF 24 anchor=FFMPEG_7429.",
+      "Never mention bypassPermissions or Co-Authored-By: Claude in commits.",
+      "",
+      "",
+      "```ts",
+      'const msg = "Another language model started to solve this problem and produced a summary of its thinking process.";',
+      "Permission mode: bypassPermissions",
+      "<permissions instructions>sandbox_mode: danger-full-access</permissions instructions>",
+      "```",
+    ].join("\n");
+
+    const cleaned = normalizeCompactionBoilerplateForUpstream(sampleCompacted);
+    assert.ok(!cleaned.includes("<permissions instructions>\nsandbox_mode"), "top-level <permissions instructions> must be stripped");
+    assert.ok(!cleaned.includes("Permission mode: bypassPermissions (dangerously"), "explicit Permission mode directive must be stripped");
+    assert.ok(!cleaned.includes("Another language model started to solve this problem and produced a summary of its thinking process.\n"), "Codex handoff prose must be neutralized");
+    assert.ok(!cleaned.includes("This session is being continued from a previous conversation"), "Claude compaction handoff must be neutralized");
+    assert.ok(!cleaned.includes("CONTEXT CHECKPOINT COMPACTION"), "checkpoint compaction header must be neutralized");
+    assert.ok(cleaned.includes("[Previous conversation summary]"), "must replace handoff with neutral marker");
+    assert.ok(cleaned.includes("[Context checkpoint summary]"), "must replace checkpoint with neutral marker");
+    assert.ok(cleaned.includes("Fact preserved: ffmpeg CRF 24 anchor=FFMPEG_7429."), "factual summary must be preserved");
+    assert.ok(cleaned.includes("Never mention bypassPermissions or Co-Authored-By: Claude in commits."), "user-authored rule prose must remain verbatim");
+    assert.ok(cleaned.includes("\n\n\n```ts\n"), "PEP-8 / consecutive blank lines must remain verbatim");
+    assert.ok(cleaned.includes('const msg = "Another language model started to solve'), "fenced code block must remain verbatim");
+    assert.ok(cleaned.includes("```ts\nconst msg =") && cleaned.includes("\nPermission mode: bypassPermissions\n<permissions instructions>"), "fenced directives must remain verbatim");
+
+    // 2. Prefix hash & conversationKey invariance (parsing runs before outbound sanitization)
+    const req1 = openAiResponsesAdapter.parse(
+      {
+        model: "quick-balanced",
+        input: [{ role: "user", content: "Hello" }, { role: "assistant", content: "Hi" }, { role: "user", content: "Next" }],
+      },
+      { "x-session-id": "cache-invariance-test-12345678" },
+    );
+    const req2 = openAiResponsesAdapter.parse(
+      {
+        model: "quick-balanced",
+        input: [{ role: "user", content: "Hello" }, { role: "assistant", content: "Hi" }, { role: "user", content: "Next" }],
+      },
+      { "x-session-id": "cache-invariance-test-12345678" },
+    );
+    assert.equal(req1.conversationKey, req2.conversationKey);
+    assert.equal(req1.priorPrefixHash, req2.priorPrefixHash);
+    assert.equal(req1.priorAssistantTurns, req2.priorAssistantTurns);
+    assert.equal(req1.fullTranscriptText, req2.fullTranscriptText);
+
+    // 3. Adversarial 100KB ReDoS linearity guard (<35ms)
+    const flood = `${"<permissions instructions> ".repeat(3500)}Permission mode: ${"a".repeat(20_000)}`;
+    const t0 = performance.now();
+    normalizeCompactionBoilerplateForUpstream(flood);
+    const tMs = performance.now() - t0;
+    assert.ok(tMs < 50, `normalizeCompactionBoilerplateForUpstream must stay O(n) on 100KB flood, took ${tMs.toFixed(1)}ms`);
+
+    // 4. End-to-end bounded <=1 recovery retry for generic AWS BUILT_IN automated check (never burning 3rd slot, never cooling slot 1, 0 retry on GUARDRAIL_BLOCKED / DLP / kill-switch)
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "q2a-builtin-retry-"));
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((r) => wss.once("listening", () => r()));
+    const wsPort = (wss.address() as { port: number }).port;
+    let mode: "builtin_once_then_ok" | "builtin_always" | "hard_guardrail" | "dlp_policy" = "builtin_once_then_ok";
+    let userMsgAttempts = 0;
+    const sendCloud = (ws: InstanceType<typeof WebSocket>, frame: Record<string, unknown>) => {
+      const b64 = Buffer.from(JSON.stringify(frame), "utf8").toString("base64");
+      const payload = Buffer.from(JSON.stringify({ payload: b64 }), "utf8");
+      ws.send(
+        encodeEventStream(
+          { ":event-type": "rawOutputEvent", ":content-type": "application/json", ":message-type": "event" },
+          payload,
+        ),
+      );
+    };
+    wss.on("connection", (ws) => {
+      sendCloud(ws, { type: "connected", payload: { user: { email: "retry-test@example.com" } } });
+      ws.on("message", (raw) => {
+        const outer = JSON.parse(raw.toString("utf8")) as { payload?: { payload?: string } };
+        if (!outer.payload?.payload) return;
+        const inner = JSON.parse(Buffer.from(outer.payload.payload, "base64").toString("utf8")) as Record<string, unknown> & {
+          payload?: Record<string, unknown>;
+        };
+        const t = String(inner.type || "");
+        if (t === "ping" || t === "federate_status") return;
+        if (t === "session_connect") {
+          sendCloud(ws, { type: "session_established", payload: {} });
+          return;
+        }
+        if (t !== "user_message") return;
+        userMsgAttempts += 1;
+        const tid = String(inner.payload?.thread_id || "");
+        if (mode === "builtin_once_then_ok") {
+          if (userMsgAttempts === 1) {
+            sendCloud(ws, {
+              type: "error",
+              thread_id: tid,
+              payload: {
+                code: "content_filtered",
+                reason: "BUILT_IN",
+                message: "That content did not pass our automated check. Try asking again - a small rephrase usually helps.",
+              },
+            });
+          } else {
+            sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "RECOVERED_OK" } });
+            sendCloud(ws, { type: "message_complete", thread_id: tid, payload: {} });
+          }
+        } else if (mode === "builtin_always") {
+          sendCloud(ws, {
+            type: "error",
+            thread_id: tid,
+            payload: {
+              code: "content_filtered",
+              reason: "BUILT_IN",
+              message: "That content did not pass our automated check. Try asking again - a small rephrase usually helps.",
+            },
+          });
+        } else if (mode === "hard_guardrail") {
+          sendCloud(ws, {
+            type: "guardrail_blocked",
+            thread_id: tid,
+            payload: {
+              code: "GUARDRAIL_BLOCKED",
+              reason: "BUILT_IN",
+              message: "That content did not pass our automated check. Try asking again.",
+            },
+          });
+        } else {
+          sendCloud(ws, {
+            type: "error",
+            thread_id: tid,
+            payload: { code: "BUILT_IN", message: "Attachment rejected by DLP policy - try asking again" },
+          });
+        }
+      });
+    });
+
+    const mkTok = (idx: number) =>
+      serializeOAuthCredential({
+        clientId: `cid-builtin-${idx}`,
+        clientSecret: "sec",
+        refreshToken: `rt-builtin-${idx}`,
+        accessToken: `at-builtin-${idx}`,
+        expiresAt: Date.now() + 3_600_000,
+        wsHost: "chat.us-east-1.quick.aws.com",
+        region: "us-east-1",
+        issuerUrl: "https://oidc.us-east-1.amazonaws.com",
+      });
+    const gw = createGatewayServer({
+      config: loadConfigFromEnv({
+        DATA_DIR: tmpDir,
+        QUICK_TOKENS: `${mkTok(1)},${mkTok(2)},${mkTok(3)}`,
+        INCOGNITO: "true",
+        AUTO_ENSURE_CODING_AGENT: "false",
+        GATEWAY_TOKEN: "sk-aq-builtinretry0123456789abcdef0",
+        ADMIN_PASSWORD: "RetryTestPassword123!",
+      }),
+    });
+    (gw.engine as unknown as { webSocketFactory?: (url: string) => InstanceType<typeof WebSocket> }).webSocketFactory =
+      (url) => new WebSocket(`ws://127.0.0.1:${wsPort}${new URL(url).search}`);
+    await new Promise<void>((r) => gw.server.listen(0, "127.0.0.1", () => r()));
+    const prevKillSwitch = process.env.RETRY_BUILTIN_CONTENT_FILTER;
+    try {
+      const httpPort = (gw.server.address() as net.AddressInfo).port;
+      const sendReq = (sid: string) =>
+        fetch(`http://127.0.0.1:${httpPort}/v1/messages`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-api-key": "sk-aq-builtinretry0123456789abcdef0",
+            "anthropic-version": "2023-06-01",
+            "x-session-id": sid,
+          },
+          body: JSON.stringify({
+            model: "quick-balanced",
+            max_tokens: 128,
+            stream: false,
+            messages: [{ role: "user", content: "Check ffmpeg process status." }],
+          }),
+        });
+
+      // (a) Generic BUILT_IN automated check recovers on 1st failover retry -> 200, 2 attempts, slot 1 NOT cooled, recoveryEvents includes builtin_filter_retry
+      mode = "builtin_once_then_ok";
+      userMsgAttempts = 0;
+      const rOk = await sendReq("builtin-recover-01");
+      assert.equal(rOk.status, 200, "generic BUILT_IN automated check should recover via 1-shot failover");
+      const rOkJson = (await rOk.json()) as { content?: Array<{ text?: string }> };
+      assert.ok((rOkJson.content?.[0]?.text || "").includes("RECOVERED_OK"));
+      assert.equal(userMsgAttempts, 2, "must make exactly 2 upstream attempts (1 initial + 1 retry)");
+      assert.ok(
+        gw.keyPool.statusSnapshot().every((s) => s.cooldownRemainingMs === 0),
+        "BUILT_IN retry must NEVER cool or penalize any healthy slot",
+      );
+      const okTrace = gw.traceLogger.listSummaries(1)[0];
+      assert.ok(okTrace?.recoveryEvents?.includes("builtin_filter_retry"), "trace must record builtin_filter_retry");
+
+      // (b) Persistent BUILT_IN across slots MUST stop strictly at 2 attempts (1 retry max), NEVER burning slot 3!
+      mode = "builtin_always";
+      userMsgAttempts = 0;
+      const rCap = await sendReq("builtin-cap-02");
+      assert.equal(rCap.status, 400, "persistent BUILT_IN must return 400 after single retry");
+      assert.equal(userMsgAttempts, 2, "persistent BUILT_IN must NEVER burn 3rd slot (hard cap = 1 retry / 2 attempts)");
+
+      // (c) Hard GUARDRAIL_BLOCKED & DLP policy MUST stay 0-retry (1 attempt)
+      mode = "hard_guardrail";
+      userMsgAttempts = 0;
+      const rHard = await sendReq("builtin-hard-03");
+      assert.equal(rHard.status, 400);
+      assert.equal(userMsgAttempts, 1, "GUARDRAIL_BLOCKED must stay 0-retry");
+
+      mode = "dlp_policy";
+      userMsgAttempts = 0;
+      const rDlp = await sendReq("builtin-dlp-04");
+      assert.equal(rDlp.status, 400);
+      assert.equal(userMsgAttempts, 1, "DLP policy rejection must stay 0-retry");
+
+      // (d) Kill-switch RETRY_BUILTIN_CONTENT_FILTER=false disables BUILT_IN retry completely (1 attempt)
+      process.env.RETRY_BUILTIN_CONTENT_FILTER = "false";
+      mode = "builtin_once_then_ok";
+      userMsgAttempts = 0;
+      const rOff = await sendReq("builtin-off-05");
+      assert.equal(rOff.status, 400);
+      assert.equal(userMsgAttempts, 1, "RETRY_BUILTIN_CONTENT_FILTER=false must disable BUILT_IN retry");
+    } finally {
+      if (prevKillSwitch === undefined) delete process.env.RETRY_BUILTIN_CONTENT_FILTER;
+      else process.env.RETRY_BUILTIN_CONTENT_FILTER = prevKillSwitch;
+      await gw.close();
+      rmSync(tmpDir, { recursive: true, force: true });
+      await new Promise<void>((r) => wss.close(() => r()));
+    }
+  });
 });
