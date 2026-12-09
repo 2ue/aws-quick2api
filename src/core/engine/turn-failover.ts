@@ -10,7 +10,7 @@ import type { ExecutionModeTag } from "../../services/usage-tracker.js";
 import type { UpstreamKeyPool } from "../key-pool.js";
 import { jsonStringUtf8Bytes } from "../media-utils.js";
 import { RequestAttachmentCache } from "../request-attachment-cache.js";
-import type { CloudToolBlockedError } from "../stream/cloud-tool-guard.js";
+import { isCloudWebFetchTool, type CloudToolBlockedError } from "../stream/cloud-tool-guard.js";
 import { isCloudLocalHijackTool } from "../tool-bridge.js";
 import { GatewayError, type GatewayStreamEvent, type ParsedProtocolTurn } from "../types.js";
 import { classifyUpstreamError, mapSdkError } from "../upstream-errors.js";
@@ -515,7 +515,8 @@ export async function* executeTurnWithPoolCore(
           // Only surface built-in cloud tool names in global admin telemetry; never echo arbitrary
           // tenant-declared client tool names into `/v1/admin/overview` `topBreakdown`.
           const hijackBreakdownKey =
-            cloudToolMatch?.[1] && isCloudLocalHijackTool(cloudToolMatch[1])
+            cloudToolMatch?.[1] &&
+            (isCloudLocalHijackTool(cloudToolMatch[1]) || isCloudWebFetchTool(cloudToolMatch[1]))
               ? cloudToolMatch[1]
               : nativeToolMatch
                 ? "client_native_salvage_miss"

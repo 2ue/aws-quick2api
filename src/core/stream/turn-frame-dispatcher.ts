@@ -209,6 +209,7 @@ export interface MainTurnEventFrameContext {
   allowNativeToolSalvage: boolean;
   guardCloudToolStartEarlyStop?: boolean;
   guardSandboxHijackWithAttachments: boolean;
+  preferClientWebFetchRetry?: boolean;
   warmPool: WarmSessionPool;
   drainManager: WsDrainManager;
   proto: TurnProtocolTracker;
@@ -332,6 +333,7 @@ export function handleMainTurnEventFrame(
       allowNativeToolSalvage: ctx.allowNativeToolSalvage,
       guardCloudToolStartEarlyStop: ctx.guardCloudToolStartEarlyStop,
       guardSandboxHijackWithAttachments: ctx.guardSandboxHijackWithAttachments,
+      preferClientWebFetchRetry: ctx.preferClientWebFetchRetry,
       onRecoveryEvent: ctx.onRecoveryEvent,
       isEnded: ctx.isEnded,
       getHasEmittedText: ctx.getHasEmittedText,

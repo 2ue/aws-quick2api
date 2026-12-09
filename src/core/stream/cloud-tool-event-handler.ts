@@ -14,6 +14,7 @@ import {
   type CloudToolBlockedError,
   type CloudToolGuard,
   createCloudToolBlockedError,
+  isCloudWebFetchTool,
 } from "./cloud-tool-guard.js";
 import type { NativeToolTracker } from "./native-tool-tracker.js";
 import type { StreamLeadGuard } from "./stream-lead-guard.js";
@@ -36,6 +37,7 @@ export interface CloudToolEventHandlerContext {
   allowNativeToolSalvage: boolean;
   guardCloudToolStartEarlyStop?: boolean;
   guardSandboxHijackWithAttachments: boolean;
+  preferClientWebFetchRetry?: boolean;
   onRecoveryEvent?: (tag: TurnRecoveryEventTag) => void;
   isEnded: () => boolean;
   getHasEmittedText: () => boolean;
@@ -144,7 +146,8 @@ export function handleCloudToolLifecycleEvent(
     );
     if (
       !hasEmittedToolCall &&
-      isCloudLocalHijackTool(cloudToolName) &&
+      (isCloudLocalHijackTool(cloudToolName) ||
+        (ctx.preferClientWebFetchRetry && isCloudWebFetchTool(cloudToolName))) &&
       !isSalvageCandidate &&
       canEarlyStopCloudTool
     ) {

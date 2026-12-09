@@ -167,6 +167,31 @@ const WEB_FETCH_TOOLS: ReadonlySet<string> = new Set([
   "url_fetch",
 ]);
 
+/** Returns true when `toolName` is one of AWS Quick's built-in web-fetch tools (`url_fetch`/`web_fetch`/`fetch_url`). */
+export function isCloudWebFetchTool(toolName: string | undefined): boolean {
+  const norm = (toolName || "").trim().toLowerCase();
+  return Boolean(norm && WEB_FETCH_TOOLS.has(norm));
+}
+
+const CLIENT_WEB_FETCH_TOOL_NAME_RE =
+  /^(?:web[_-]?fetch|fetch[_-]?url|url[_-]?fetch|fetch|http[_-]?fetch|fetch[_-]?webpage|read[_-]?url[_-]?content|browse[_-]?url)$/i;
+
+/**
+ * Detects whether the client declared its own WebFetch-class tool (e.g. Claude Code's `WebFetch`,
+ * `fetch_url`, `read_url_content`, `mcp__fetch__fetch`), intentionally excluding unrelated tools
+ * like `git_fetch`. Used to prefer `fast_cloud_hijack_retry` before streaming text starts.
+ */
+export function hasClientWebFetchTool(tools: ReadonlyArray<{ name?: string }> | undefined): boolean {
+  if (!tools || tools.length === 0) return false;
+  for (const t of tools) {
+    const raw = (t?.name || "").trim();
+    if (!raw) continue;
+    const base = raw.startsWith("mcp__") ? raw.slice(raw.lastIndexOf("__") + 2) : raw;
+    if (CLIENT_WEB_FETCH_TOOL_NAME_RE.test(base)) return true;
+  }
+  return false;
+}
+
 /** Single source of truth for cloud web-search + web-fetch tool names (reused by `tool-bridge/schema-budget.ts`). */
 export const CLOUD_WEB_TOOL_NAMES: readonly string[] = [
   ...PUBLIC_WEB_SEARCH_TOOLS,

@@ -22,6 +22,7 @@ import { ApprovalAutoDenier } from "./stream/approval-auto-denier.js";
 import {
   CloudToolGuard,
   extractThreadAttachmentRefs,
+  hasClientWebFetchTool,
   mergeThreadAttachmentRefs,
   type CloudToolBlockedError,
   type ThreadAttachmentRef,
@@ -656,9 +657,21 @@ export async function* runTurnStream(
     !effectiveWebSearchForGuard &&
     !params.allowTaskStreamScope;
   const allowNativeToolSalvage = Boolean(allowCloudSandboxTools) || effectiveDirectChatForGuard;
+  // Align `url_fetch`/`web_fetch`/`fetch_url` with `web_search`: when the gateway globally enables
+  // web search (`WEB_SEARCH_ENABLED !== "false"`), let `url_fetch` enter `CloudToolGuard`'s strict
+  // public-URL SSRF audit instead of hard-killing live streams as a "cloud workspace tool".
+  // If the client declared its own WebFetch tool and no text has been streamed yet,
+  // `preferClientWebFetchRetry` still triggers `fast_cloud_hijack_retry` first.
+  const allowAuditedWebFetchInGuard = isInternalHelperCall
+    ? false
+    : Boolean(effectiveWebSearchForGuard || webSearchEnabled);
+  const preferClientWebFetchRetry =
+    hasActiveClientToolsForGuard &&
+    !effectiveWebSearchForGuard &&
+    hasClientWebFetchTool(turn.tools);
   const cloudToolGuard = new CloudToolGuard({
     allowCloudSandboxTools: Boolean(allowCloudSandboxTools),
-    webSearchEnabled: effectiveWebSearchForGuard,
+    webSearchEnabled: allowAuditedWebFetchInGuard,
     attachments: mergedThreadAttachmentRefs,
     getOwnThreadIds: () => [
       threadId,
@@ -1159,6 +1172,7 @@ export async function* runTurnStream(
     allowNativeToolSalvage,
     guardCloudToolStartEarlyStop,
     guardSandboxHijackWithAttachments: Boolean(guardSandboxHijackWithAttachments),
+    preferClientWebFetchRetry,
     warmPool,
     drainManager,
     proto,

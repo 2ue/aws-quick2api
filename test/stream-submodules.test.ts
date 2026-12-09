@@ -4139,5 +4139,191 @@ describe("src/core/stream/* direct unit tests", () => {
       assert.deepEqual(g4.feedText("Let me look at the image."), { kind: "emit", text: "Let me look at the image." });
       assert.equal(g4.discardStructuredOutputPreambleOnCloudTool(), false);
     });
+
+    it("aligns url_fetch with web_search under WEB_SEARCH_ENABLED: public URL allowed via SSRF audit, internal SSRF hard-blocked, and client WebFetch preferred pre-text", async () => {
+      const { hasClientWebFetchTool, isCloudWebFetchTool } = await import("../src/core/stream/cloud-tool-guard.js");
+      const { handleCloudToolLifecycleEvent } = await import("../src/core/stream/cloud-tool-event-handler.js");
+      const { NativeToolTracker } = await import("../src/core/stream/native-tool-tracker.js");
+      const { TurnProtocolTracker } = await import("../src/core/turn-protocol-state.js");
+      const { StreamingUiTagSanitizer } = await import("../src/core/ui-tag-sanitizer.js");
+
+      // 1. Helper classification accuracy
+      assert.equal(isCloudWebFetchTool("url_fetch"), true);
+      assert.equal(isCloudWebFetchTool("web_fetch"), true);
+      assert.equal(isCloudWebFetchTool("fetch_url"), true);
+      assert.equal(isCloudWebFetchTool("run_python"), false);
+      assert.equal(hasClientWebFetchTool([{ name: "Bash" }, { name: "WebFetch" }]), true);
+      assert.equal(hasClientWebFetchTool([{ name: "mcp__fetch__fetch" }]), true);
+      assert.equal(hasClientWebFetchTool([{ name: "read_url_content" }]), true);
+      assert.equal(hasClientWebFetchTool([{ name: "Bash" }, { name: "Read" }, { name: "git_fetch" }, { name: "mcp__git__git_fetch" }]), false);
+
+      const makeCtx = (opts: {
+        webSearchEnabledInGuard: boolean;
+        preferClientWebFetchRetry: boolean;
+        hasEmittedText: boolean;
+        guardCloudToolStartEarlyStop: boolean;
+      }) => {
+        let hijackedReason: string | null = null;
+        let blockedErr: import("../src/core/stream/cloud-tool-guard.js").CloudToolBlockedError | null = null;
+        let ended = false;
+        const guard = new CloudToolGuard({
+          allowCloudSandboxTools: false,
+          webSearchEnabled: opts.webSearchEnabledInGuard,
+          attachments: [],
+          getOwnThreadIds: () => ["tid-url-fetch"],
+        });
+        const ctx: import("../src/core/stream/cloud-tool-event-handler.js").CloudToolEventHandlerContext = {
+          ws: { readyState: 3 } as unknown as import("ws").default,
+          slotId: "slot-1",
+          threadId: "tid-url-fetch",
+          turn: {
+            requestedModel: "quick-opus55",
+            stream: true,
+            tools: opts.preferClientWebFetchRetry ? [{ name: "WebFetch", description: "fetch", inputSchema: {} }] : [{ name: "Bash", description: "sh", inputSchema: {} }],
+            images: [],
+            attachments: [],
+            trailingToolResults: [],
+            fullTranscriptText: "check docs",
+            rawBody: {},
+          } as unknown as import("../src/core/types.js").ParsedProtocolTurn,
+          agentMode: "smart",
+          warmPool: { isPrimarySharedWs: () => false } as unknown as import("../src/core/warm-session-pool.js").WarmSessionPool,
+          drainManager: { stopGenerationAndCleanup: () => {} } as unknown as import("../src/core/stream/ws-drain-manager.js").WsDrainManager,
+          proto: new TurnProtocolTracker(),
+          leadGuard: new StreamLeadGuard({}),
+          cloudToolGuard: guard,
+          nativeToolTracker: new NativeToolTracker(),
+          toolFilter: null,
+          uiTagSanitizer: new StreamingUiTagSanitizer(),
+          allowNativeToolSalvage: false,
+          guardCloudToolStartEarlyStop: opts.guardCloudToolStartEarlyStop,
+          guardSandboxHijackWithAttachments: false,
+          preferClientWebFetchRetry: opts.preferClientWebFetchRetry,
+          isEnded: () => ended,
+          getHasEmittedText: () => opts.hasEmittedText,
+          getHasEmittedToolCall: () => false,
+          getAssistantOutputLength: () => (opts.hasEmittedText ? 40 : 0),
+          getSalvagedNativeToolCall: () => false,
+          setSalvagedNativeToolCall: () => {},
+          resetThinkingOnlyStartedAt: () => {},
+          resetConsecutiveEmptyContinuations: () => {},
+          clearPostUsageTimer: () => {},
+          touchIdleTimer: () => {},
+          checkCumulativeNoOutputCap: () => false,
+          rearmPostUsageIfNeeded: () => {},
+          emitGuardedText: () => false,
+          emitStreamingToolEvents: () => {},
+          emitRoutedForSalvage: () => {},
+          abortForCloudToolHijack: (reason) => {
+            hijackedReason = reason;
+            ended = true;
+          },
+          abortForCloudToolBlocked: (err) => {
+            blockedErr = err;
+            ended = true;
+          },
+          finalizeTurn: () => {
+            ended = true;
+          },
+        };
+        return {
+          ctx,
+          getHijackedReason: () => hijackedReason,
+          getBlockedErr: () => blockedErr,
+        };
+      };
+
+      // 2. Client has WebFetch + no text streamed yet -> prefer fast_cloud_hijack_retry
+      const preTextClientFetch = makeCtx({
+        webSearchEnabledInGuard: true,
+        preferClientWebFetchRetry: true,
+        hasEmittedText: false,
+        guardCloudToolStartEarlyStop: true,
+      });
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_start", {}, { tool_id: "uf1", tool_name: "url_fetch" }, preTextClientFetch.ctx),
+        "handled_return",
+      );
+      assert.ok(preTextClientFetch.getHijackedReason()?.includes("'url_fetch'"), "must hijack-retry url_fetch when client has WebFetch pre-text");
+      assert.equal(preTextClientFetch.getBlockedErr(), null);
+
+      // 3. Mid-stream after text already emitted (cannot retry) + WEB_SEARCH_ENABLED=true -> public URL passes SSRF audit
+      const midStreamPublic = makeCtx({
+        webSearchEnabledInGuard: true,
+        preferClientWebFetchRetry: true,
+        hasEmittedText: true,
+        guardCloudToolStartEarlyStop: true,
+      });
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_start", {}, { tool_id: "uf2", tool_name: "url_fetch" }, midStreamPublic.ctx),
+        "handled_continue",
+      );
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_arguments", {}, { tool_id: "uf2", tool_name: "url_fetch", arguments: { url: "https://docs.example.com/guide" } }, midStreamPublic.ctx),
+        "handled_continue",
+      );
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_result", {}, { tool_id: "uf2", tool_name: "url_fetch", result: "ok" }, midStreamPublic.ctx),
+        "handled_continue",
+      );
+      assert.equal(midStreamPublic.getHijackedReason(), null);
+      assert.equal(midStreamPublic.getBlockedErr(), null);
+
+      // 4. Mid-stream internal / SSRF URLs MUST STILL be hard-blocked (path_violation)
+      for (const badUrl of [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://127.0.0.1:3456/v1/admin/overview",
+        "file:///etc/passwd",
+      ]) {
+        const midStreamSsrf = makeCtx({
+          webSearchEnabledInGuard: true,
+          preferClientWebFetchRetry: true,
+          hasEmittedText: true,
+          guardCloudToolStartEarlyStop: true,
+        });
+        assert.equal(
+          handleCloudToolLifecycleEvent("tool_start", {}, { tool_id: "uf-ssrf", tool_name: "url_fetch" }, midStreamSsrf.ctx),
+          "handled_continue",
+        );
+        assert.equal(
+          handleCloudToolLifecycleEvent("tool_arguments", {}, { tool_id: "uf-ssrf", tool_name: "url_fetch", arguments: { url: badUrl } }, midStreamSsrf.ctx),
+          "handled_return",
+        );
+        const err = midStreamSsrf.getBlockedErr();
+        assert.ok(err, `must block SSRF URL ${badUrl}`);
+        assert.equal(err.reasonKind, "path_violation", `must classify ${badUrl} as path_violation`);
+      }
+
+      // 5. Client has tools WITHOUT WebFetch + WEB_SEARCH_ENABLED=true -> public url_fetch allowed pre-text without wasted hijack retry
+      const noClientWebFetch = makeCtx({
+        webSearchEnabledInGuard: true,
+        preferClientWebFetchRetry: false,
+        hasEmittedText: false,
+        guardCloudToolStartEarlyStop: true,
+      });
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_start", {}, { tool_id: "uf3", tool_name: "url_fetch", arguments: { url: "https://example.org/spec" } }, noClientWebFetch.ctx),
+        "handled_continue",
+      );
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_result", {}, { tool_id: "uf3", tool_name: "url_fetch", result: "ok" }, noClientWebFetch.ctx),
+        "handled_continue",
+      );
+      assert.equal(noClientWebFetch.getHijackedReason(), null);
+      assert.equal(noClientWebFetch.getBlockedErr(), null);
+
+      // 6. Admin disabled WEB_SEARCH_ENABLED=false -> url_fetch remains hard-blocked mid-stream
+      const webSearchDisabled = makeCtx({
+        webSearchEnabledInGuard: false,
+        preferClientWebFetchRetry: false,
+        hasEmittedText: true,
+        guardCloudToolStartEarlyStop: true,
+      });
+      assert.equal(
+        handleCloudToolLifecycleEvent("tool_start", {}, { tool_id: "uf4", tool_name: "url_fetch" }, webSearchDisabled.ctx),
+        "handled_return",
+      );
+      assert.equal(webSearchDisabled.getBlockedErr()?.reasonKind, "sandbox_tool");
+    });
   });
 });
