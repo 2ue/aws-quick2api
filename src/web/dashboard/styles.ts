@@ -436,26 +436,34 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     @media (max-width: 1080px) { .anom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
     @media (max-width: 560px) { .anom-grid { grid-template-columns: 1fr; } }
-    .anom-cell {
+    button.anom-cell {
       background: var(--panel);
-      padding: 13px 16px;
+      padding: 14px 16px;
       min-width: 0;
       width: 100%;
+      height: auto;
+      min-height: 0;
       border: 0;
+      border-radius: 0;
       font: inherit;
+      font-weight: 400;
       color: inherit;
       text-align: left;
+      white-space: normal;
       cursor: pointer;
       display: flex;
       flex-direction: column;
+      align-items: stretch;
+      justify-content: flex-start;
       gap: 8px;
       transition: background 0.14s ease;
     }
-    .anom-cell:hover {
-      background: var(--subtle);
+    button.anom-cell:hover {
+      background: var(--panel-hover);
+      border-color: transparent;
     }
-    .anom-cell:focus-visible {
-      outline: 2px solid var(--accent);
+    button.anom-cell:focus-visible {
+      outline: 2px solid var(--fg-muted);
       outline-offset: -2px;
     }
     .anom-head {

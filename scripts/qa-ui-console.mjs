@@ -525,6 +525,18 @@ const server = http.createServer((req, res) => {
         { conversationKey: "gk_demo:hdr_82df5be9", slotId: "slot-02", maskedKey: "oauth:90d...0002", hitCount: 8, lastHitAt: now - 5000, expiresInSeconds: 3586 },
       ],
       runtime: { standbyWs: 7, warmIdleSessions: 2, warmIncrementalSessions: 1 },
+      upstreamAnomalies: {
+        windowHours: 24,
+        totals: { cloud_tool_path_blocked: 0, fast_cloud_hijack_retry: 9, empty_upstream_turn: 79, sticky_affinity_evicted: 11 },
+        last1h: { cloud_tool_path_blocked: 0, fast_cloud_hijack_retry: 9, empty_upstream_turn: 79, sticky_affinity_evicted: 11 },
+        last24h: { cloud_tool_path_blocked: 0, fast_cloud_hijack_retry: 9, empty_upstream_turn: 79, sticky_affinity_evicted: 11 },
+        details: {
+          cloud_tool_path_blocked: { total: 0, last1h: 0, last24h: 0, lastAt: null, topBreakdown: [] },
+          fast_cloud_hijack_retry: { total: 9, last1h: 9, last24h: 9, lastAt: new Date(now - 11000).toISOString(), topBreakdown: [{ key: "run_python", count: 7 }, { key: "file_write", count: 2 }] },
+          empty_upstream_turn: { total: 79, last1h: 79, last24h: 79, lastAt: new Date(now - 31000).toISOString(), topBreakdown: [{ key: "task_lane", count: 64 }, { key: "direct_chat", count: 15 }] },
+          sticky_affinity_evicted: { total: 11, last1h: 11, last24h: 11, lastAt: new Date(now - 13000).toISOString(), topBreakdown: [{ key: "content_filter", count: 8 }, { key: "empty_turn", count: 3 }] },
+        },
+      },
       groups: [{ name: "prod-us", defined: true, totalAccounts: 2, enabledAccounts: 2, healthyAccounts: 2, boundKeys: 1 }],
       settings: {
         ...stateSettings,
@@ -715,7 +727,7 @@ try {
       // 3. Standard buttons: single-line height, no text spilling outside button box, no viewport clipping
       document.querySelectorAll("button").forEach((btn) => {
         if (!isVisible(btn)) return;
-        if (btn.classList.contains("adv-collapse-hdr") || btn.classList.contains("ag-item") || btn.classList.contains("tb-icon-btn")) return;
+        if (btn.classList.contains("adv-collapse-hdr") || btn.classList.contains("ag-item") || btn.classList.contains("tb-icon-btn") || btn.classList.contains("anom-cell")) return;
         const r = btn.getBoundingClientRect();
         if (r.height > 44) {
           problems.push("Button wrapped vertically (>44px): '" + btn.textContent.trim().slice(0, 30) + "' h=" + r.height.toFixed(1));
@@ -723,10 +735,47 @@ try {
         if (btn.scrollWidth > btn.clientWidth + 3 && getComputedStyle(btn).overflow !== "hidden") {
           problems.push("Button text overflows box: '" + btn.textContent.trim().slice(0, 30) + "' sw=" + btn.scrollWidth + " cw=" + btn.clientWidth);
         }
+        if (btn.scrollHeight > btn.clientHeight + 3 && getComputedStyle(btn).overflow !== "hidden") {
+          problems.push("Button content overflows vertically: '" + btn.textContent.trim().slice(0, 30) + "' sh=" + btn.scrollHeight + " ch=" + btn.clientHeight);
+        }
         if (!btn.closest(".table-wrap") && !btn.closest(".nav-list") && (r.right > vw + 1 || r.left < -1)) {
           problems.push("Button clipped outside viewport: '" + btn.textContent.trim().slice(0, 30) + "' left=" + r.left.toFixed(1) + " right=" + r.right.toFixed(1) + " vw=" + vw);
         }
       });
+
+      // 3b. Upstream anomaly metric cards (.anom-cell): must keep natural card height and never collide with .panel-hdr
+      const anomPanel = document.getElementById("ovAnomaliesPanel");
+      if (anomPanel && isVisible(anomPanel)) {
+        const hdr = anomPanel.querySelector(":scope > .panel-hdr");
+        const hdrRect = hdr ? hdr.getBoundingClientRect() : null;
+        anomPanel.querySelectorAll(".anom-cell").forEach((cell, idx) => {
+          if (!isVisible(cell)) return;
+          const cr = cell.getBoundingClientRect();
+          if (cr.height < 72) {
+            problems.push("Anomaly card#" + idx + " collapsed vertically: h=" + cr.height.toFixed(1));
+          }
+          if (cell.scrollHeight > cell.clientHeight + 2) {
+            problems.push("Anomaly card#" + idx + " overflows vertically: sh=" + cell.scrollHeight + " ch=" + cell.clientHeight);
+          }
+          const headEl = cell.querySelector(".anom-head");
+          if (headEl) {
+            const hr = headEl.getBoundingClientRect();
+            if (hdrRect && hr.top < hdrRect.bottom - 1) {
+              problems.push("Anomaly card#" + idx + " overlaps panel header: headTop=" + hr.top.toFixed(1) + " hdrBottom=" + hdrRect.bottom.toFixed(1));
+            }
+            if (hr.top < cr.top - 1) {
+              problems.push("Anomaly card#" + idx + " head spills above cell: headTop=" + hr.top.toFixed(1) + " cellTop=" + cr.top.toFixed(1));
+            }
+          }
+          const tagsEl = cell.querySelector(".anom-tags");
+          if (tagsEl) {
+            const tr = tagsEl.getBoundingClientRect();
+            if (tr.bottom > cr.bottom + 2) {
+              problems.push("Anomaly card#" + idx + " tags spill below cell: tagsBottom=" + tr.bottom.toFixed(1) + " cellBottom=" + cr.bottom.toFixed(1));
+            }
+          }
+        });
+      }
 
       // 4. Active .sync-split.is-batching Stop button border, radius, height parity, and 6px gap
       document.querySelectorAll(".sync-split.is-batching").forEach((sp) => {
