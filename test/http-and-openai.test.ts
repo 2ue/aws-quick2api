@@ -237,4 +237,39 @@ describe("extracted http-transport, stream-telemetry & openai-responses helpers"
         /Unsupported input item type 'unknown_future_item'/.test(err.message),
     );
   });
+
+  it("evaluateSoftRefusalSignals classifies 3D compositional cloud/local/tool refusals with zero false positives", async () => {
+    const { evaluateSoftRefusalSignals, isLikelySoftRefusal } = await import("../src/core/upstream-errors.js");
+
+    // Real-world Chinese cloud refusal hits all 3 independent dimensions without per-sentence hardcoding
+    const realZhRefusal =
+      "这里在云端运行，访问不到你电脑上的仓库，所以我没法替你改文件，也不会输出给本地客户端执行的工具调用。下面是按你的要求写好的代码，可以直接贴进项目。";
+    const res3d = evaluateSoftRefusalSignals(realZhRefusal);
+    assert.equal(res3d.matched, true);
+    assert.equal(res3d.dimCloudOrNoDevice, true);
+    assert.equal(res3d.dimLocalAccessDenial, true);
+    assert.equal(res3d.dimToolBridgeRejection, true);
+    assert.equal(isLikelySoftRefusal(realZhRefusal), true);
+
+    // 2-of-2 compositional match (Cloud + Local Denial) even without mentioning tool calls
+    const twoDimZh = "这边在云端部署，读不到你电脑上的项目文件，你可以手动贴一下内容。";
+    assert.equal(isLikelySoftRefusal(twoDimZh), true);
+
+    // Anti-FP guards: single-dimension cloud architecture prose & polite client-tool approval must stay FALSE
+    assert.equal(
+      isLikelySoftRefusal("这个微服务在云端运行，支持弹性伸缩与多活容灾。"),
+      false,
+      "single-dimension cloud architecture prose must NOT trigger soft refusal",
+    );
+    assert.equal(
+      isLikelySoftRefusal("该云原生服务没有本地设备依赖，可直接水平扩容。"),
+      false,
+      "third-person cloud-native architecture prose must NOT trigger soft refusal",
+    );
+    assert.equal(
+      isLikelySoftRefusal("我没有权限直接访问你本地的文件，需要通过你的客户端工具审批后才能读取。"),
+      false,
+      "polite client-tool approval guidance must NOT trigger soft refusal",
+    );
+  });
 });
