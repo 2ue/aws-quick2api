@@ -222,6 +222,47 @@ export function parseResponsesRequest(
         }
         continue;
       }
+      if (itemType === "agent_message") {
+        // Codex / multi-agent Responses clients replay assistant/agent turns as `agent_message`
+        // (carrying `content`, `text`, or `message` without a `role` field). Preserve text cleanly
+        // as an assistant turn (or user turn if `role: "user"`) instead of failing with HTTP 400.
+        const rawAgentContent =
+          item.content !== undefined
+            ? item.content
+            : typeof item.text === "string"
+              ? item.text
+              : typeof item.message === "string"
+                ? item.message
+                : "";
+        const { text, images, files } = extractContentParts(rawAgentContent, allFiles.length);
+        allImages.push(...images);
+        allFiles.push(...files);
+        const agentRole = typeof item.role === "string" ? item.role.toLowerCase() : "assistant";
+        if (agentRole === "user") {
+          sawNonSystemTurn = true;
+          const placeholder = images.length ? "[Image]" : files.length ? `[File: ${files.map((f) => f.filename).join(", ")}]` : "[empty]";
+          const userLine = `[USER]:\n${text || placeholder}`;
+          transcriptLines.push(userLine);
+          items.push({ role: "user", text, images, ...(files.length > 0 ? { files } : {}), hasTools: false, formattedLine: userLine });
+          if (trailingToolResults.length > 0) {
+            if (text.trim()) trailingUserText = [trailingUserText, text.trim()].filter(Boolean).join("\n");
+            trailingImages.push(...images);
+          } else {
+            trailingUserText = undefined;
+            trailingImages.length = 0;
+          }
+        } else {
+          sawNonSystemTurn = true;
+          sawAssistantTurn = true;
+          perTurnSystemParts.length = 0;
+          trailingToolResults.length = 0;
+          trailingUserText = undefined;
+          trailingImages.length = 0;
+          if (text.trim()) transcriptLines.push(`[ASSISTANT]:\n${text}`);
+          items.push({ role: "assistant", text, images, hasTools: false });
+        }
+        continue;
+      }
       if (itemType !== "message" && !("role" in item)) {
         // Non-user/server-side Responses items carry no actionable client text to replay.
         if (

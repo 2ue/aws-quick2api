@@ -11,7 +11,10 @@ import {
   pipeSseStream,
 } from "../src/http/http-transport.js";
 import { tapStreamWithLedger, tapStreamWithTrace } from "../src/http/stream-telemetry.js";
-import { buildApplyPatchOperation } from "../src/protocols/openai-responses.js";
+import {
+  buildApplyPatchOperation,
+  parseResponsesRequest,
+} from "../src/protocols/openai-responses.js";
 
 function makeFakeReq(headers: Record<string, string | undefined>): http.IncomingMessage {
   return { headers } as unknown as http.IncomingMessage;
@@ -201,5 +204,37 @@ describe("extracted http-transport, stream-telemetry & openai-responses helpers"
       type: "delete_file",
       path: "src/obsolete.ts",
     });
+  });
+
+  it("parseResponsesRequest preserves agent_message items across content/text/message shapes while rejecting unknown types", () => {
+    const parsed = parseResponsesRequest({
+      model: "quick-opus55",
+      input: [
+        { type: "message", role: "user", content: "Inspect src/server.ts" },
+        { type: "agent_message", content: [{ type: "output_text", text: "Subagent inspected src/server.ts." }] },
+        { type: "agent_message", text: "Second plain-text agent turn." },
+        { type: "agent_message", message: "Third message-field agent turn." },
+        { type: "agent_message", role: "user", text: "Follow-up user-role agent item." },
+        { type: "message", role: "user", content: "Summarize findings." },
+      ],
+    });
+    assert.ok(parsed.fullTranscriptText.includes("[ASSISTANT]:\nSubagent inspected src/server.ts."));
+    assert.ok(parsed.fullTranscriptText.includes("[ASSISTANT]:\nSecond plain-text agent turn."));
+    assert.ok(parsed.fullTranscriptText.includes("[ASSISTANT]:\nThird message-field agent turn."));
+    assert.ok(parsed.fullTranscriptText.includes("[USER]:\nFollow-up user-role agent item."));
+    assert.ok(parsed.fullTranscriptText.includes("[USER]:\nSummarize findings."));
+
+    // Unknown item types without role must still fail closed with HTTP 400
+    assert.throws(
+      () =>
+        parseResponsesRequest({
+          model: "quick-opus55",
+          input: [{ type: "unknown_future_item", payload: "abc" }],
+        }),
+      (err: unknown) =>
+        err instanceof GatewayError &&
+        err.status === 400 &&
+        /Unsupported input item type 'unknown_future_item'/.test(err.message),
+    );
   });
 });
