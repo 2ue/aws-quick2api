@@ -117,6 +117,8 @@ export type ToolChoiceMode =
 export interface ParsedProtocolTurn {
   requestedModel: string;
   rawBody: Record<string, unknown>;
+  /** Exact input message/item count captured before stripping heavy arrays from `rawBody`. */
+  messageCount?: number;
   /** Deterministic or header-derived conversation key for sticky session affinity. */
   conversationKey?: string;
   systemPrompt?: string;
@@ -278,6 +280,12 @@ export interface GatewayConfig {
   recordClientIp?: boolean;
   runIdleTimeoutMs: number;
   runMaxTimeoutMs: number;
+  /** Per-request HTTP upload timeout for OAuth/Web attachment uploads (`UPLOAD_TIMEOUT_MS`, default 60000ms). */
+  uploadTimeoutMs?: number;
+  /** Wall-clock deadline for AWS Quick OAuth DLP scan polling (`ATTACHMENT_DLP_DEADLINE_MS`, default 60000ms). */
+  attachmentDlpDeadlineMs?: number;
+  /** Optional explicit overall attachment build phase timeout override (`ATTACHMENT_BUILD_TIMEOUT_MS`; unset preserves 90s/105s phase defaults and auto-scaling). */
+  attachmentBuildTimeoutMs?: number;
   warmSessionTtlMs: number;
   /** Max idle lifetime for a parked/shared WebSocket (default 30 min; `PARKED_WS_IDLE_TTL_MS`). */
   parkedWsIdleTtlMs?: number;

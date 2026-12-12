@@ -8,9 +8,10 @@ import { resolveEffectiveProxyUrl } from "../../utils/proxy-agent.js";
 import type { ExecutionLaneRegistry, ExecutionLaneTurnHandle } from "../execution-lanes.js";
 import type { UpstreamKeyPool } from "../key-pool.js";
 import { isInlineableNormalizedFile, jsonStringUtf8Bytes, MAX_INLINE_CUSTOM_PROMPT_BYTES, type QuickAttachment } from "../media-utils.js";
-import { applyTransientFastRetryHint, defaultPromptPipeline } from "../prompt-pipeline.js";
+import { defaultPromptPipeline } from "../prompt-pipeline.js";
 import type { RequestAttachmentCache } from "../request-attachment-cache.js";
 import {
+  buildFastClientToolPromptReminder,
   buildToolBridgePrompt,
   compactOverflowingSystemPromptForCustomSlot,
   extractWhitelistClientSystemPrompt,
@@ -212,6 +213,23 @@ export function prepareTurnPrompts(params: {
     const candidate = finalCustomPrompt ? `${finalCustomPrompt}\n\n${sandboxNote}` : sandboxNote;
     if (jsonStringUtf8Bytes(candidate) <= MAX_INLINE_CUSTOM_PROMPT_BYTES) {
       finalCustomPrompt = candidate;
+    }
+  }
+  if (
+    !allowCloudSandboxTools &&
+    hasActiveClientTools &&
+    turnOpts?.isHijackRetry &&
+    (hasTurnImagesForNote || hasTurnFilesForNote)
+  ) {
+    const hijackAttachmentPref =
+      "Response preference: Please do not call run_python, shell, code execution, or directory listing tools; inspect only files attached to this message directly (e.g. file_read, file_read_pdf, or ripgrep) and format local repository, script, or command actions as <tool_call> blocks.";
+    if (!finalCustomPrompt || !finalCustomPrompt.includes(hijackAttachmentPref)) {
+      const candidate = finalCustomPrompt
+        ? `${finalCustomPrompt}\n\n${hijackAttachmentPref}`
+        : hijackAttachmentPref;
+      if (jsonStringUtf8Bytes(candidate) <= MAX_INLINE_CUSTOM_PROMPT_BYTES) {
+        finalCustomPrompt = candidate;
+      }
     }
   }
   return {
@@ -455,6 +473,10 @@ export async function prepareTurnPayloadAndChunks(params: {
   customPrompt: string | null;
   effectiveOverridePromptText?: string;
   inlineCustomPromptMode?: "caller_context" | "raw";
+  allowCloudSandboxTools?: boolean;
+  uploadTimeoutMs?: number;
+  attachmentDlpDeadlineMs?: number;
+  attachmentBuildTimeoutMs?: number;
   reqAttCache?: RequestAttachmentCache;
   turnOpts?: Pick<
     TurnLeaseOptions,
@@ -497,6 +519,10 @@ export async function prepareTurnPayloadAndChunks(params: {
     customPrompt,
     effectiveOverridePromptText,
     inlineCustomPromptMode,
+    allowCloudSandboxTools,
+    uploadTimeoutMs,
+    attachmentDlpDeadlineMs,
+    attachmentBuildTimeoutMs,
     reqAttCache,
     turnOpts,
     onExecMeta,
@@ -530,6 +556,9 @@ export async function prepareTurnPayloadAndChunks(params: {
     reqAttCache,
     agentMode: selection.agentMode,
     forceOobArchive: turnOpts?.forceOobArchive,
+    uploadTimeoutMs,
+    attachmentDlpDeadlineMs,
+    attachmentBuildTimeoutMs,
   });
 
   let prompt: string;
@@ -599,13 +628,23 @@ export async function prepareTurnPayloadAndChunks(params: {
   // or Stage 3b retried after a blocked cloud sandbox tool (e.g. `run_python` on a small PNG).
   const effectiveHasNonInlineableFiles =
     hasNonInlineableFiles ?? (turn.files ?? []).some((f) => !isInlineableNormalizedFile(f));
-  const withFastToolReminder = (basePrompt: string): string =>
-    applyTransientFastRetryHint(basePrompt, turn.tools, {
-      agentMode: selection.agentMode,
-      hasActiveClientTools,
-      isInternalHelperCall: false,
-      isHijackRetry: Boolean(turnOpts?.isHijackRetry),
-    });
+  const clientToolHijackRetryNote = (() => {
+    if (!turnOpts?.isHijackRetry || !hasActiveClientTools) return undefined;
+    const baseReminder = buildFastClientToolPromptReminder(turn.tools, true);
+    if (!baseReminder) return undefined;
+    const hasImages = (turn.images?.length ?? 0) > 0;
+    const attachmentNoPythonNote =
+      "[Note: Built-in cloud Python/code execution, shell, and directory listing tools are unavailable in this workspace. Please inspect only the attached file directly via file_read, file_read_pdf, or ripgrep" +
+      (hasImages ? " (and file_read_image for attached images)" : "") +
+      " without calling run_python, then emit <tool_call> blocks for local workspace actions.]";
+    return {
+      inline:
+        effectiveHasNonInlineableFiles || hasImages
+          ? `${attachmentNoPythonNote}\n\n${baseReminder}`
+          : baseReminder,
+      withOob: `${attachmentNoPythonNote}\n\n${baseReminder}`,
+    };
+  })();
   const sandboxRetryNote = (() => {
     if (!turnOpts?.forceDisableCloudToolsNote || hasActiveClientTools) return undefined;
     const hasImages = (turn.images?.length ?? 0) > 0;
@@ -659,7 +698,7 @@ export async function prepareTurnPayloadAndChunks(params: {
       threadId,
       isWarmIncremental: false,
       overridePromptText: turnOpts?.overridePromptText,
-      prompt: withFastToolReminder(coldBuilt.promptText),
+      prompt: coldBuilt.promptText,
       customPrompt,
       attachments: coldBuilt.attachments,
       isOAuthAccount,
@@ -671,6 +710,12 @@ export async function prepareTurnPayloadAndChunks(params: {
       agentMode: selection.agentMode,
       forceOobArchive: turnOpts?.forceOobArchive,
       sandboxRetryNote,
+      clientToolHijackRetryNote,
+      isHijackRetry: Boolean(turnOpts?.isHijackRetry),
+      allowCloudSandboxTools,
+      uploadTimeoutMs,
+      attachmentDlpDeadlineMs,
+      attachmentBuildTimeoutMs,
     });
     if (coldPrepared.usedOobArchive) turnOpts?.onOobArchiveUsed?.();
     return coldPrepared;
@@ -685,7 +730,7 @@ export async function prepareTurnPayloadAndChunks(params: {
       threadId,
       isWarmIncremental,
       overridePromptText: effectiveOverridePromptText,
-      prompt: withFastToolReminder(prompt),
+      prompt,
       customPrompt,
       attachments,
       isOAuthAccount,
@@ -698,6 +743,12 @@ export async function prepareTurnPayloadAndChunks(params: {
       forceOobArchive: turnOpts?.forceOobArchive,
       inlineCustomPromptMode,
       sandboxRetryNote,
+      clientToolHijackRetryNote,
+      isHijackRetry: Boolean(turnOpts?.isHijackRetry),
+      allowCloudSandboxTools,
+      uploadTimeoutMs,
+      attachmentDlpDeadlineMs,
+      attachmentBuildTimeoutMs,
     });
     chunks = prepared.chunks;
     effectiveCustomPrompt = prepared.effectiveCustomPrompt;

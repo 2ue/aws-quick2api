@@ -73,7 +73,8 @@ export type LedgerRange = "today" | "7d" | "30d";
 
 const HOUR = 3_600_000;
 const RETENTION_HOURS = 24 * 30;
-const MAX_BUCKETS = 40_000;
+const MAX_BUCKETS = 15_000;
+const FLUSH_DEBOUNCE_MS = 60_000;
 const RECENT_LIMIT = 100;
 const UNKNOWN = "-";
 
@@ -302,7 +303,7 @@ export class UsageLedger {
     this.timer = setTimeout(() => {
       this.timer = null;
       this.enqueueAsyncFlush();
-    }, 30_000);
+    }, FLUSH_DEBOUNCE_MS);
     this.timer.unref?.();
   }
 
@@ -354,6 +355,9 @@ export class UsageLedger {
           ip: this.recordIp ? rawIp : UNKNOWN,
         };
       });
+      if (this.buckets.size > MAX_BUCKETS) {
+        this.prune(Math.floor(Date.now() / HOUR));
+      }
       if (scrubbedIpOnLoad) {
         this.markDirty();
       }

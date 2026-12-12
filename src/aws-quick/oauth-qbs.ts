@@ -31,6 +31,7 @@ export async function callOAuthQbsEvent(
   proxyUrl?: string,
   signal?: AbortSignal,
   extraQueryParams?: Record<string, string>,
+  timeoutMs?: number,
 ): Promise<unknown> {
   let forceRefresh = false;
   let failedAccessToken: string | undefined;
@@ -39,7 +40,12 @@ export async function callOAuthQbsEvent(
   const maxAttempts = 3;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (signal?.aborted) throw new Error(`qbs-event ${path} aborted by client.`);
+    if (signal?.aborted) {
+      if (signal.reason instanceof Error && signal.reason.name === "TimeoutError") {
+        throw signal.reason;
+      }
+      throw new Error(`qbs-event ${path} aborted by client.`);
+    }
     const { accessToken } = await resolveOAuthAccessToken(
       cred,
       forceRefresh,
@@ -82,7 +88,7 @@ export async function callOAuthQbsEvent(
         ...(signal ? { signal } : {}),
       },
       proxyUrl,
-      { maxRetries: attempt === 0 ? 1 : 0 },
+      { maxRetries: attempt === 0 ? 1 : 0, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
     );
     if (resp.status === 401 && !refreshedOn401) {
       await resp.text().catch(() => "");

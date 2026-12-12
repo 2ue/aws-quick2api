@@ -19,6 +19,8 @@ import {
   type StandbyDialFailureRecord,
 } from "./engine-helpers.js";
 
+const EMPTY_BUF = Buffer.alloc(0);
+
 export interface StandbyPrewarmerOptions {
   warmPool: WarmSessionPool;
   getWebSocketFactory: () => QuickWebSocketFactory | undefined;
@@ -307,7 +309,7 @@ export class StandbyWsPrewarmer {
 
       const established = await new Promise<boolean>((resolve) => {
         let settled = false;
-        let recvBuf = Buffer.alloc(0);
+        let recvBuf: Buffer = EMPTY_BUF;
         const ws = dialed!.ws;
         const finish = (ok: boolean) => {
           if (settled) return;
@@ -318,6 +320,7 @@ export class StandbyWsPrewarmer {
           ws.off("message", onMessage);
           ws.off("error", onDead);
           ws.off("close", onDead);
+          recvBuf = EMPTY_BUF;
           resolve(ok);
         };
         cancelHandshake = () => finish(false);
@@ -337,9 +340,11 @@ export class StandbyWsPrewarmer {
           if (settled) return;
           const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
           try {
-            recvBuf = Buffer.concat([recvBuf, chunk]);
+            recvBuf = recvBuf.length === 0 ? chunk : Buffer.concat([recvBuf, chunk]);
             const drained = drainEventStream(recvBuf, 0);
-            if (drained.consumed > 0) recvBuf = recvBuf.subarray(drained.consumed);
+            if (drained.consumed > 0) {
+              recvBuf = drained.consumed >= recvBuf.length ? EMPTY_BUF : recvBuf.subarray(drained.consumed);
+            }
             for (const esMsg of drained.messages) {
               const dec = dialed!.decodeFrame(esMsg);
               if (dec?.type === "error") {

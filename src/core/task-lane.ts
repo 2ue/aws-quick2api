@@ -52,7 +52,9 @@ export const TASK_LANE_ANCHOR_PREFIX = "scheduled-";
 
 /** Rotate a conversation onto a fresh upstream thread after this many completed assistant turns. */
 const MAX_TURNS_PER_THREAD = 200;
-const DEFAULT_MAX_ENTRIES = 4096;
+const DEFAULT_MAX_ENTRIES = 2048;
+const MAX_ACCOUNT_META_ENTRIES = 1024;
+const ORPHAN_SWEEP_TTL_MS = 60 * 60_000;
 const DEFAULT_IDLE_TTL_MS = 30 * 60_000;
 const DEFAULT_TOOL_SPEC_EVERY = 6;
 
@@ -93,7 +95,7 @@ interface ThreadState {
   threadId: string;
   expectedNextPriorTurns: number;
   expectedPrefixHashes?: ReadonlySet<string>;
-  toolSignature?: string;
+  toolSignatureHash?: string;
   turnsSinceToolSpec: number;
   drifted?: boolean;
   updatedAt: number;
@@ -168,6 +170,11 @@ function randomSuffix(): string {
 
 function buildThreadId(anchorAgentId: string, suffix: string): string {
   return `${TASK_LANE_ANCHOR_PREFIX}${anchorAgentId}--${suffix}`;
+}
+
+function hashToolSignature(toolSignature?: string): string | undefined {
+  if (toolSignature === undefined) return undefined;
+  return crypto.createHash("sha256").update(toolSignature).digest("hex").slice(0, 32);
 }
 
 export class TaskLaneRegistry {
@@ -345,10 +352,11 @@ export class TaskLaneRegistry {
       if (params.retireMeta !== undefined) state.retireMeta = params.retireMeta;
       this.setState(key, state);
       this.acquireInflight(key, state.threadId, true);
+      const incomingToolSigHash = hashToolSignature(params.toolSignature);
       const toolSignatureUnchanged =
-        params.toolSignature !== undefined &&
-        state.toolSignature !== undefined &&
-        params.toolSignature === state.toolSignature;
+        incomingToolSigHash !== undefined &&
+        state.toolSignatureHash !== undefined &&
+        incomingToolSigHash === state.toolSignatureHash;
       const specEvery = params.toolSpecEvery ?? getTaskLaneToolSpecEvery();
       const needsToolSpecRefresh =
         !toolSignatureUnchanged ||
@@ -381,7 +389,7 @@ export class TaskLaneRegistry {
     this.setState(key, {
       threadId,
       expectedNextPriorTurns: priorTurns + 1,
-      toolSignature: params.toolSignature,
+      toolSignatureHash: hashToolSignature(params.toolSignature),
       turnsSinceToolSpec: 0,
       drifted: false,
       updatedAt: now,
@@ -442,7 +450,7 @@ export class TaskLaneRegistry {
       threadId,
       expectedNextPriorTurns: priorTurns + 1,
       expectedPrefixHashes: new Set(nextPrefixHashes),
-      toolSignature: toolSignature ?? prev.toolSignature,
+      toolSignatureHash: toolSignature !== undefined ? hashToolSignature(toolSignature) : prev.toolSignatureHash,
       turnsSinceToolSpec: nextTurnsSinceToolSpec,
       drifted: Boolean(toolSpecMeta?.drifted),
       updatedAt: now,
@@ -467,9 +475,50 @@ export class TaskLaneRegistry {
     return state.threadId;
   }
 
+  private hasTrackedAccountReferences(accountKey: string): boolean {
+    for (const state of this.states.values()) {
+      if (state.accountKey === accountKey) return true;
+    }
+    for (const deferred of this.deferredRetires.values()) {
+      if (deferred.accountKey === accountKey) return true;
+    }
+    return false;
+  }
+
+  private trimAccountGenerations(keepKey?: string): void {
+    if (this.accountGenerations.size <= MAX_ACCOUNT_META_ENTRIES) return;
+    const activeAccounts = new Set<string>();
+    for (const state of this.states.values()) {
+      if (state.accountKey) activeAccounts.add(state.accountKey);
+    }
+    for (const deferred of this.deferredRetires.values()) {
+      if (deferred.accountKey) activeAccounts.add(deferred.accountKey);
+    }
+    for (const key of this.accountGenerations.keys()) {
+      if (this.accountGenerations.size <= MAX_ACCOUNT_META_ENTRIES) break;
+      if (key === keepKey || activeAccounts.has(key)) continue;
+      this.accountGenerations.delete(key);
+    }
+    while (this.accountGenerations.size > MAX_ACCOUNT_META_ENTRIES) {
+      const oldest = this.accountGenerations.keys().next().value;
+      if (oldest === undefined || oldest === keepKey) break;
+      this.accountGenerations.delete(oldest);
+    }
+  }
+
+  /** Removes a per-account generation entry when no live or deferred threads remain for that account. */
+  pruneAccountGenerationIfIdle(accountKey: string): void {
+    if (!this.hasTrackedAccountReferences(accountKey)) {
+      this.accountGenerations.delete(accountKey);
+    }
+  }
+
   /** Drops all cached threads for a single account (e.g. after `clear-cloud-sessions`) without invalidating other accounts. */
   invalidateByAccountKey(accountKey: string): number {
-    this.accountGenerations.set(accountKey, (this.accountGenerations.get(accountKey) ?? 0) + 1);
+    const nextGen = (this.accountGenerations.get(accountKey) ?? 0) + 1;
+    this.accountGenerations.delete(accountKey);
+    this.accountGenerations.set(accountKey, nextGen);
+    this.trimAccountGenerations(accountKey);
     let removed = 0;
     for (const [key, state] of [...this.states.entries()]) {
       if (state.accountKey === accountKey) {
@@ -486,22 +535,38 @@ export class TaskLaneRegistry {
 
   /** Retires all entries idle for at least `idleTtlMs` (skipping actively streaming threads). */
   sweepExpired(now = Date.now(), idleTtlMs = getTaskLaneIdleTtlMs()): RetiredTaskThread[] {
-    if (idleTtlMs <= 0) return [];
     const retired: RetiredTaskThread[] = [];
-    for (const [key, state] of [...this.states.entries()]) {
-      if ((this.inflightThreads.get(state.threadId) ?? 0) > 0) continue;
-      if (now - state.updatedAt >= idleTtlMs) {
-        this.deleteState(key);
-        const item: RetiredTaskThread = {
-          key,
-          threadId: state.threadId,
-          accountKey: state.accountKey,
-          retireMeta: state.retireMeta,
-          reason: "expired",
-        };
-        retired.push(item);
-        this.onRetire?.(item);
+    if (idleTtlMs > 0) {
+      for (const [key, state] of [...this.states.entries()]) {
+        if ((this.inflightThreads.get(state.threadId) ?? 0) > 0) continue;
+        if (now - state.updatedAt >= idleTtlMs) {
+          this.deleteState(key);
+          const item: RetiredTaskThread = {
+            key,
+            threadId: state.threadId,
+            accountKey: state.accountKey,
+            retireMeta: state.retireMeta,
+            reason: "expired",
+          };
+          retired.push(item);
+          this.onRetire?.(item);
+        }
       }
+    }
+    if (this.accountGenerations.size > 0) {
+      const referenced = new Set<string>();
+      for (const state of this.states.values()) {
+        if (state.accountKey) referenced.add(state.accountKey);
+      }
+      for (const deferred of this.deferredRetires.values()) {
+        if (deferred.accountKey) referenced.add(deferred.accountKey);
+      }
+      for (const acctKey of this.accountGenerations.keys()) {
+        if (!referenced.has(acctKey)) {
+          this.accountGenerations.delete(acctKey);
+        }
+      }
+      this.trimAccountGenerations();
     }
     return retired;
   }
@@ -509,6 +574,7 @@ export class TaskLaneRegistry {
   /** Retires and removes all cached threads (e.g. on runtime hot-disable), respecting in-flight deferral. */
   retireAll(reason: RetiredTaskThread["reason"] = "invalidated"): number {
     this.generation += 1;
+    this.accountGenerations.clear();
     const entries = [...this.states.entries()];
     this.clearStates();
     for (const [key, state] of entries) {
@@ -520,6 +586,7 @@ export class TaskLaneRegistry {
   /** Drains all remaining cached and deferred-retire threads for shutdown without firing async background retires. */
   drainAllForShutdown(): RetiredTaskThread[] {
     this.generation += 1;
+    this.accountGenerations.clear();
     const retired: RetiredTaskThread[] = [];
     const seen = new Set<string>();
     const entries = [...this.states.entries()];
@@ -546,6 +613,7 @@ export class TaskLaneRegistry {
 
   reset(): void {
     this.generation += 1;
+    this.accountGenerations.clear();
     this.clearStates();
   }
 
@@ -669,11 +737,30 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
     retireOAuthTaskSessionAsync(meta.cred, retired.threadId, meta.proxyUrl);
   }
 
+  private pruneOrphanSweepAt(now = Date.now()): void {
+    for (const [acctKey, ts] of this.orphanSweepAt.entries()) {
+      if (now - ts >= ORPHAN_SWEEP_TTL_MS) {
+        this.orphanSweepAt.delete(acctKey);
+      }
+    }
+    while (this.orphanSweepAt.size > MAX_ACCOUNT_META_ENTRIES) {
+      const oldest = this.orphanSweepAt.keys().next().value;
+      if (oldest === undefined) break;
+      this.orphanSweepAt.delete(oldest);
+    }
+  }
+
+  sweepExpired(now = Date.now(), idleTtlMs = getTaskLaneIdleTtlMs()): RetiredTaskThread[] {
+    const retired = this.registry.sweepExpired(now, idleTtlMs);
+    this.pruneOrphanSweepAt(now);
+    return retired;
+  }
+
   private ensureSweepTimer(): void {
     if (this.sweepTimer || this.disposed) return;
     const timer = setInterval(() => {
       if (this.disposed) return;
-      this.registry.sweepExpired();
+      this.sweepExpired();
     }, 5 * 60_000);
     timer.unref?.();
     this.sweepTimer = timer;
@@ -693,8 +780,17 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
     if (this.disposed || !isTaskLaneAutoCleanupEnabled()) return;
     const now = Date.now();
     const lastSweep = this.orphanSweepAt.get(accountKey) ?? 0;
-    if (now - lastSweep < 60 * 60_000) return;
+    if (now - lastSweep < ORPHAN_SWEEP_TTL_MS) return;
+    if (this.orphanSweepAt.size >= MAX_ACCOUNT_META_ENTRIES) {
+      this.pruneOrphanSweepAt(now);
+    }
+    this.orphanSweepAt.delete(accountKey);
     this.orphanSweepAt.set(accountKey, now);
+    while (this.orphanSweepAt.size > MAX_ACCOUNT_META_ENTRIES) {
+      const oldest = this.orphanSweepAt.keys().next().value;
+      if (oldest === undefined || oldest === accountKey) break;
+      this.orphanSweepAt.delete(oldest);
+    }
     const delayMs = 5_000 + Math.floor(Math.random() * 25_000);
     const timer = setTimeout(() => {
       this.orphanTimers.delete(timer);
@@ -894,7 +990,11 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
   invalidateAccount(rawKey: string): number {
     const cred = parseQuickCredential(rawKey);
     if (cred.mode === "oauth" && cred.oauth) {
-      return this.registry.invalidateByAccountKey(`${cred.oauth.wsHost}::${cred.oauth.clientId}`);
+      const accountKey = `${cred.oauth.wsHost}::${cred.oauth.clientId}`;
+      this.orphanSweepAt.delete(accountKey);
+      const removed = this.registry.invalidateByAccountKey(accountKey);
+      this.registry.pruneAccountGenerationIfIdle(accountKey);
+      return removed;
     }
     return 0;
   }
@@ -919,6 +1019,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
       clearTimeout(t);
     }
     this.orphanTimers.clear();
+    this.orphanSweepAt.clear();
     const drained = this.registry.drainAllForShutdown();
     const ephemerals = [...this.activeEphemerals.entries()];
     this.activeEphemerals.clear();

@@ -287,8 +287,16 @@ class HttpConnectTunnelAgent extends https.Agent {
   private readonly proxyUrl: URL;
 
   constructor(proxyUrl: string) {
-    // 20s idle free-socket timeout prevents reusing NAT-dropped sockets on residential proxies.
-    super({ keepAlive: true, keepAliveMsecs: 15_000, timeout: 20_000, maxSockets: 64, maxFreeSockets: 16 });
+    // 15s idle free-socket timeout prevents reusing NAT-dropped sockets on residential proxies,
+    // while bounding free sockets and OpenSSL TLS session cache per proxy agent.
+    super({
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      timeout: 15_000,
+      maxSockets: 64,
+      maxFreeSockets: 4,
+      maxCachedSessions: 16,
+    });
     this.proxyUrl = new URL(proxyUrl);
   }
 
@@ -541,8 +549,16 @@ class Socks5TunnelAgent extends https.Agent {
   private readonly proxyUrl: URL;
 
   constructor(proxyUrl: string) {
-    // 20s idle free-socket timeout prevents reusing NAT-dropped sockets on residential proxies.
-    super({ keepAlive: true, keepAliveMsecs: 15_000, timeout: 20_000, maxSockets: 64, maxFreeSockets: 16 });
+    // 15s idle free-socket timeout prevents reusing NAT-dropped sockets on residential proxies,
+    // while bounding free sockets and OpenSSL TLS session cache per proxy agent.
+    super({
+      keepAlive: true,
+      keepAliveMsecs: 15_000,
+      timeout: 15_000,
+      maxSockets: 64,
+      maxFreeSockets: 4,
+      maxCachedSessions: 16,
+    });
     this.proxyUrl = new URL(proxyUrl);
   }
 
@@ -574,33 +590,106 @@ class Socks5TunnelAgent extends https.Agent {
   }
 }
 
-const agentCache = new Map<string, https.Agent>();
-const MAX_PROXY_AGENT_CACHE = 512;
+interface CachedProxyAgentEntry {
+  agent: https.Agent;
+  lastUsedAt: number;
+}
+
+const agentCache = new Map<string, CachedProxyAgentEntry>();
+const MAX_PROXY_AGENT_CACHE = 64;
+const PROXY_AGENT_IDLE_SWEEP_INTERVAL_MS = 5 * 60_000;
+const PROXY_AGENT_IDLE_MAX_AGE_MS = 10 * 60_000;
+const PROXY_AGENT_EVICT_CHECK_INTERVAL_MS = 5_000;
+const PROXY_AGENT_EVICT_MAX_WAIT_MS = 30_000;
+let proxyAgentSweeperStarted = false;
+
+function hasActiveAgentSockets(agent: https.Agent): boolean {
+  const sockets = agent.sockets as Record<string, unknown[] | undefined> | undefined;
+  if (sockets) {
+    for (const list of Object.values(sockets)) {
+      if (Array.isArray(list) && list.length > 0) return true;
+    }
+  }
+  const requests = agent.requests as Record<string, unknown[] | undefined> | undefined;
+  if (requests) {
+    for (const list of Object.values(requests)) {
+      if (Array.isArray(list) && list.length > 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deferred clean destruction for LRU-evicted proxy agents: waits briefly so any caller
+ * holding the freshly-returned reference or mid-CONNECT/SOCKS5 handshake finishes cleanly,
+ * then calls `.destroy()` once active sockets drain (or after at most 30s).
+ */
+function scheduleEvictedAgentDestroy(agent: https.Agent): void {
+  const deadline = Date.now() + PROXY_AGENT_EVICT_MAX_WAIT_MS;
+  const check = () => {
+    if (!hasActiveAgentSockets(agent) || Date.now() >= deadline) {
+      try {
+        agent.destroy();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    const next = setTimeout(check, PROXY_AGENT_EVICT_CHECK_INTERVAL_MS);
+    next.unref?.();
+  };
+  const timer = setTimeout(check, PROXY_AGENT_EVICT_CHECK_INTERVAL_MS);
+  timer.unref?.();
+}
+
+function ensureProxyAgentSweeper(): void {
+  if (proxyAgentSweeperStarted) return;
+  proxyAgentSweeperStarted = true;
+  const timer = setInterval(() => {
+    const cutoff = Date.now() - PROXY_AGENT_IDLE_MAX_AGE_MS;
+    for (const [key, entry] of agentCache.entries()) {
+      if (entry.lastUsedAt < cutoff && !hasActiveAgentSockets(entry.agent)) {
+        agentCache.delete(key);
+        try {
+          entry.agent.destroy();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, PROXY_AGENT_IDLE_SWEEP_INTERVAL_MS);
+  timer.unref?.();
+}
 
 export function getProxyAgent(proxyUrl: string | undefined): https.Agent | undefined {
   const effective = validateProxyUrl(proxyUrl);
   if (!effective) return undefined;
-  let agent = agentCache.get(effective);
-  if (agent) {
+  const now = Date.now();
+  const cached = agentCache.get(effective);
+  if (cached) {
     // Refresh LRU recency without recreating or destroying active connections.
+    cached.lastUsedAt = now;
     agentCache.delete(effective);
-    agentCache.set(effective, agent);
-    return agent;
+    agentCache.set(effective, cached);
+    return cached.agent;
   }
   if (agentCache.size >= MAX_PROXY_AGENT_CACHE) {
     const oldestKey = agentCache.keys().next().value;
     if (oldestKey) {
-      // Do NOT call .destroy() on eviction — an in-flight TLS/WS connection may still be active;
-      // removing from cache lets idle sockets drain and GC naturally.
+      const evicted = agentCache.get(oldestKey);
       agentCache.delete(oldestKey);
+      if (evicted) {
+        scheduleEvictedAgentDestroy(evicted.agent);
+      }
     }
   }
   const parsed = new URL(effective);
-  agent =
+  const agent =
     parsed.protocol === "socks5:" || parsed.protocol === "socks5h:"
       ? new Socks5TunnelAgent(effective)
       : new HttpConnectTunnelAgent(effective);
-  agentCache.set(effective, agent);
+  agentCache.set(effective, { agent, lastUsedAt: now });
+  ensureProxyAgentSweeper();
   return agent;
 }
 

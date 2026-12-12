@@ -134,6 +134,12 @@ function countMessages(rawBody: Record<string, unknown>): number {
 }
 
 const TRACE_PERSIST_DEBOUNCE_MS = 1_000;
+const MAX_STORED_TOOL_NAMES = 64;
+
+/** Detaches V8 SlicedString references so short retained slices never pin multi-KB parent strings. */
+function detachString(s: string): string {
+  return s ? Buffer.from(s, "utf8").toString("utf8") : "";
+}
 
 export class RequestTraceLogger {
   private readonly maxEntries: number;
@@ -189,12 +195,17 @@ export class RequestTraceLogger {
       httpStatus: 200,
       protocol,
       stream: turn.stream,
-      requestedModel: String(turn.requestedModel || "").slice(0, 256),
+      requestedModel: detachString(String(turn.requestedModel || "").slice(0, 256)),
       ...(clientKeyMeta?.keyId ? { clientKeyId: clientKeyMeta.keyId } : {}),
       ...(clientKeyMeta?.keyName ? { clientKeyName: clientKeyMeta.keyName } : {}),
       ...(clientKeyMeta?.accountGroup ? { accountGroup: clientKeyMeta.accountGroup } : {}),
       ...(this.recordClientIp && clientKeyMeta?.clientIp ? { clientIp: clientKeyMeta.clientIp } : {}),
-      ...(clientKeyMeta?.userAgent ? { userAgent: clientKeyMeta.userAgent, client: classifyClient(clientKeyMeta.userAgent) } : {}),
+      ...(clientKeyMeta?.userAgent
+        ? (() => {
+            const ua = detachString(clientKeyMeta.userAgent);
+            return { userAgent: ua, client: classifyClient(ua) };
+          })()
+        : {}),
       ttftMs: null,
       durationMs: null,
       toolCount: turn.tools.length,
@@ -204,9 +215,11 @@ export class RequestTraceLogger {
       fullPromptChars: turn.fullTranscriptText.length + (turn.systemPrompt?.length ?? 0),
       transcriptTotalChars: turn.fullTranscriptText.length,
       outputChars: 0,
-      messageCount: countMessages(turn.rawBody),
+      messageCount: typeof turn.messageCount === "number" ? turn.messageCount : countMessages(turn.rawBody),
       imageCount: turn.images.length,
-      toolNames: turn.tools.slice(0, 512).map((t) => String(t.name || "").slice(0, 128)),
+      toolNames: turn.tools
+        .slice(0, MAX_STORED_TOOL_NAMES)
+        .map((t) => detachString(String(t.name || "").slice(0, 128))),
       fingerprint: {
         ...(conversation ? { conversation } : {}),
         ...(priorPrefix ? { priorPrefix } : {}),
@@ -358,7 +371,8 @@ export class RequestTraceLogger {
     rec.status = "error";
     rec.httpStatus = httpStatus;
     rec.durationMs = Date.now() - rec.startedAtMs;
-    rec.errorMessage = redactSecrets(String(errorMessage || "").slice(0, 2048)).slice(0, 300);
+    const truncated = redactSecrets(String(errorMessage || "").slice(0, 2048)).slice(0, 300);
+    rec.errorMessage = detachString(truncated);
     this.schedulePersist();
   }
 
@@ -563,7 +577,9 @@ export class RequestTraceLogger {
           ...(r.metrics && typeof r.metrics === "object" && !Array.isArray(r.metrics) ? { metrics: r.metrics } : {}),
           messageCount: typeof r.messageCount === "number" ? r.messageCount : 0,
           imageCount: typeof r.imageCount === "number" ? r.imageCount : 0,
-          toolNames: Array.isArray(r.toolNames) ? r.toolNames.filter((x): x is string => typeof x === "string") : [],
+          toolNames: Array.isArray(r.toolNames)
+            ? r.toolNames.filter((x): x is string => typeof x === "string").slice(0, MAX_STORED_TOOL_NAMES)
+            : [],
           ...(typeof r.stopReason === "string" ? { stopReason: r.stopReason } : {}),
           ...(typeof r.errorMessage === "string" ? { errorMessage: r.errorMessage } : {}),
           fingerprint:

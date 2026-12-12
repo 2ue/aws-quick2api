@@ -123,6 +123,7 @@ export async function checkLatestVersion(force = false): Promise<VersionCheckRes
       signal: AbortSignal.timeout(8_000),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`GitHub API ${resp.status}`);
     }
     const data = (await resp.json()) as {

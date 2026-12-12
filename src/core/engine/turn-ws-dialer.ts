@@ -39,6 +39,8 @@ import {
   type TurnEditBranch,
 } from "./engine-helpers.js";
 
+const EMPTY_BUF = Buffer.alloc(0);
+
 export interface WarmBorrowState {
   activeEditBranch?: TurnEditBranch;
   warmThreadId?: string;
@@ -454,7 +456,7 @@ export function startStandbyAndSpeculativeDial(params: {
           bufferedFrames: [],
           detach: () => { },
         };
-        let specRecvBuf = Buffer.alloc(0);
+        let specRecvBuf: Buffer = EMPTY_BUF;
         const onSpecDead = () => {
           state.dead = true;
         };
@@ -471,9 +473,12 @@ export function startStandbyAndSpeculativeDial(params: {
           const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
           if (!state.handshakeEstablished) {
             try {
-              specRecvBuf = Buffer.concat([specRecvBuf, chunk]);
+              specRecvBuf = specRecvBuf.length === 0 ? chunk : Buffer.concat([specRecvBuf, chunk]);
               const drained = drainEventStream(specRecvBuf, 0);
-              if (drained.consumed > 0) specRecvBuf = specRecvBuf.subarray(drained.consumed);
+              if (drained.consumed > 0) {
+                specRecvBuf =
+                  drained.consumed >= specRecvBuf.length ? EMPTY_BUF : specRecvBuf.subarray(drained.consumed);
+              }
               for (const esMsg of drained.messages) {
                 const dec = dialed.decodeFrame(esMsg);
                 if (dec?.type === "error") {
@@ -510,7 +515,7 @@ export function startStandbyAndSpeculativeDial(params: {
           dialed.ws.off("close", onSpecDead);
           if (specRecvBuf.length > 0) {
             state.bufferedFrames.unshift(specRecvBuf);
-            specRecvBuf = Buffer.alloc(0);
+            specRecvBuf = EMPTY_BUF;
           }
         };
         dialed.ws.on("error", onSpecDead);

@@ -91,7 +91,21 @@ interface CachedQuotaEntry {
 
 const summaryCache = new Map<string, CachedQuotaEntry>();
 const inFlightQuotaFetch = new Map<string, Promise<AccountQuotaReport>>();
+const MAX_SUMMARY_CACHE_ENTRIES = 1024;
 const SUMMARY_CACHE_TTL_MS = 30_000;
+
+function setSummaryCacheEntry(cacheKey: string, entry: CachedQuotaEntry): void {
+  if (summaryCache.has(cacheKey)) {
+    summaryCache.delete(cacheKey);
+  } else {
+    while (summaryCache.size >= MAX_SUMMARY_CACHE_ENTRIES) {
+      const oldest = summaryCache.keys().next().value;
+      if (oldest === undefined) break;
+      summaryCache.delete(oldest);
+    }
+  }
+  summaryCache.set(cacheKey, entry);
+}
 /**
  * Anti-risk-control floor: even explicit `forceRefresh` clicks (top-bar sync or batch recheck)
  * reuse any fresh per-account probe result fetched within the last 15s, preventing repeated button
@@ -156,9 +170,13 @@ async function fetchSingleAwsQuickQuota(
   const cached = summaryCache.get(cacheKey);
   if (cached && !bypassCooldown) {
     if (!force && cached.expiresAtMs > now) {
+      summaryCache.delete(cacheKey);
+      summaryCache.set(cacheKey, cached);
       return withCurrentMaskedKey(cached.report);
     }
     if (force && now - cached.fetchedAtMs < FORCE_REFRESH_MIN_INTERVAL_MS) {
+      summaryCache.delete(cacheKey);
+      summaryCache.set(cacheKey, cached);
       return withCurrentMaskedKey(cached.report);
     }
   }
@@ -323,7 +341,7 @@ async function fetchSingleAwsQuickQuota(
       };
 
       const doneAt = Date.now();
-      summaryCache.set(cacheKey, {
+      setSummaryCacheEntry(cacheKey, {
         report,
         expiresAtMs: doneAt + SUMMARY_CACHE_TTL_MS,
         fetchedAtMs: doneAt,
@@ -338,7 +356,7 @@ async function fetchSingleAwsQuickQuota(
       };
       // Cache error results for `FORCE_REFRESH_MIN_INTERVAL_MS` too so spamming Check/Refresh
       // on a broken or revoked account cannot hammer AWS OIDC / QBS.
-      summaryCache.set(cacheKey, {
+      setSummaryCacheEntry(cacheKey, {
         report: errReport,
         expiresAtMs: doneAt + FORCE_REFRESH_MIN_INTERVAL_MS,
         fetchedAtMs: doneAt,

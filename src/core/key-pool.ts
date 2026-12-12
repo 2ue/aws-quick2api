@@ -31,6 +31,7 @@ import {
   serializeOAuthCredential,
   type QuickAccountCapabilities,
 } from "../aws-quick/oauth-client.js";
+import { evictScheduledAnchorCache } from "../aws-quick/scheduled-anchor.js";
 import type { BotQuotaView, QuickPlanQuotaView } from "../services/quota-service.js";
 import { evictQuotaCachesForKey } from "../services/quota-service.js";
 import { validateProxyUrl } from "../utils/proxy-agent.js";
@@ -1037,15 +1038,36 @@ export class UpstreamKeyPool {
     let identityRemoved = false;
     if (removed) {
       removed.enabled = false;
+      if (this.seenEnvKeyHashes.size >= 2048) {
+        const oldestHash = this.seenEnvKeyHashes.values().next().value;
+        if (oldestHash !== undefined) this.seenEnvKeyHashes.delete(oldestHash);
+      }
       this.seenEnvKeyHashes.add(hashEnvKeyForSeedTracking(removed.rawKey));
       if (removed.authType === "oauth") {
-        const cid = parseOAuthCredential(removed.rawKey)?.clientId;
-        if (cid) evictOAuthTokenCache(cid);
+        const parsedOAuth = parseOAuthCredential(removed.rawKey);
+        if (parsedOAuth?.clientId) {
+          evictOAuthTokenCache(parsedOAuth.clientId);
+          evictScheduledAnchorCache(parsedOAuth.clientId);
+        }
       }
       this.affinityTable.evictAllForKey(removed.rawKey);
       this.quotaProbeCooldownBySlot.delete(removed.slotId);
       this.lastAuthFailureBySlot.delete(removed.slotId);
       this.lastRateLimitEscalatedBySlot.delete(removed.slotId);
+      if (rawSlotId !== removed.slotId) {
+        this.quotaProbeCooldownBySlot.delete(rawSlotId);
+        this.lastAuthFailureBySlot.delete(rawSlotId);
+        this.lastRateLimitEscalatedBySlot.delete(rawSlotId);
+      }
+      this.slotIdAliases.delete(removed.slotId);
+      for (const [alias, target] of this.slotIdAliases.entries()) {
+        if (target === removed.slotId) {
+          this.slotIdAliases.delete(alias);
+          this.quotaProbeCooldownBySlot.delete(alias);
+          this.lastAuthFailureBySlot.delete(alias);
+          this.lastRateLimitEscalatedBySlot.delete(alias);
+        }
+      }
       if (Object.prototype.hasOwnProperty.call(this.savedIdentities, removed.slotId)) {
         delete this.savedIdentities[removed.slotId];
         identityRemoved = true;

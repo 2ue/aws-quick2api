@@ -3,10 +3,12 @@ import { jsonStringUtf8Bytes, MAX_INLINE_CUSTOM_PROMPT_BYTES } from "../media-ut
 import { CLOUD_ATTACHMENT_READ_TOOLS, CLOUD_WEB_TOOL_NAMES } from "../stream/cloud-tool-guard.js";
 import { aliasToolNameForUpstream } from "../tool-call-normalizer.js";
 import type { NormalizedTool, ToolChoiceMode } from "../types.js";
-import { lruGet, lruSet, TOOL_CALL_CLOSE, TOOL_CALL_OPEN } from "./shared.js";
+import { TOOL_CALL_CLOSE, TOOL_CALL_OPEN } from "./shared.js";
+import { detachSlicedString } from "./prompt-sanitize.js";
 
 const COMPACT_SCHEMA_TRIGGER_BYTES = 12_000;
-const MAX_TOOL_SCHEMA_CACHE = 128;
+const MAX_TOOL_SCHEMA_CACHE = 64;
+const MAX_TOOL_SCHEMA_CACHE_TOTAL_CHARS = 2_000_000;
 
 /**
  * Single source of truth for built-in AWS Quick cloud/workspace/skill/memory tools shared between
@@ -238,6 +240,43 @@ export function buildWarmTaskToolIndexReminder(tools: readonly NormalizedTool[])
 
 const toolSchemaRefCache = new WeakMap<readonly NormalizedTool[], Map<number, string>>();
 const toolSchemaHashCache = new Map<string, string>();
+let toolSchemaHashCacheChars = 0;
+
+function toolSchemaCacheDelete(key: string): void {
+  const existing = toolSchemaHashCache.get(key);
+  if (existing === undefined) return;
+  toolSchemaHashCache.delete(key);
+  toolSchemaHashCacheChars = Math.max(0, toolSchemaHashCacheChars - existing.length);
+}
+
+function toolSchemaCacheGet(key: string): string | undefined {
+  const hit = toolSchemaHashCache.get(key);
+  if (hit !== undefined) {
+    toolSchemaHashCache.delete(key);
+    toolSchemaHashCache.set(key, hit);
+  }
+  return hit;
+}
+
+function toolSchemaCacheSet(key: string, value: string): string {
+  const flat = detachSlicedString(value);
+  const entryChars = flat.length;
+  if (entryChars > MAX_TOOL_SCHEMA_CACHE_TOTAL_CHARS) {
+    return flat;
+  }
+  toolSchemaCacheDelete(key);
+  while (
+    toolSchemaHashCache.size >= MAX_TOOL_SCHEMA_CACHE ||
+    toolSchemaHashCacheChars + entryChars > MAX_TOOL_SCHEMA_CACHE_TOTAL_CHARS
+  ) {
+    const oldest = toolSchemaHashCache.keys().next().value;
+    if (oldest === undefined) break;
+    toolSchemaCacheDelete(oldest);
+  }
+  toolSchemaHashCache.set(key, flat);
+  toolSchemaHashCacheChars += entryChars;
+  return flat;
+}
 
 function utf8ByteLengthExceeds(str: string, threshold: number): boolean {
   if (str.length > threshold) return true;
@@ -637,7 +676,7 @@ function serializeCompactedToolSchemas(
     .update(serialized)
     .update(`\0${budgetBucket}\0${deferMask}`)
     .digest("hex");
-  const cached = lruGet(toolSchemaHashCache, hashKey);
+  const cached = toolSchemaCacheGet(hashKey);
   if (cached !== undefined) {
     if (canUseRefCache) setToolSchemaRefCache(tools, budgetBucket, cached);
     return cached;
@@ -785,9 +824,9 @@ function serializeCompactedToolSchemas(
     );
   }
 
-  lruSet(toolSchemaHashCache, hashKey, serialized, MAX_TOOL_SCHEMA_CACHE);
-  if (canUseRefCache) setToolSchemaRefCache(tools, budgetBucket, serialized);
-  return serialized;
+  const cachedSerialized = toolSchemaCacheSet(hashKey, serialized);
+  if (canUseRefCache) setToolSchemaRefCache(tools, budgetBucket, cachedSerialized);
+  return cachedSerialized;
 }
 
 function compactJsonSchemaFlatTypes(schema: unknown): Record<string, unknown> {

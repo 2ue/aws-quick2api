@@ -242,6 +242,7 @@ export async function* runTurnStream(
   } = params;
 
   const totalChunks = chunks.length;
+  let pendingCustomPrompt: string | null = effectiveCustomPrompt;
   const frameGuard = new WsFrameGuard({
     threadId,
     effectiveRootThreadId: params.effectiveRootThreadId,
@@ -919,12 +920,13 @@ export async function* runTurnStream(
     const isFinal = idx >= totalChunks - 1;
     awaitingChunkAck = !isFinal;
     intermediateChunkTextBuf = "";
+    const rawChunk = chunks[idx] ?? "";
     const chunkText =
       totalChunks === 1
-        ? chunks[idx]!
+        ? rawChunk
         : isFinal
-          ? `[Context segment ${idx + 1}/${totalChunks} — final segment.]\n\n${chunks[idx]!}`
-          : `[Context segment ${idx + 1}/${totalChunks} uploaded; awaiting remaining segments. Reply "OK" only and wait for the final segment.]\n\n${chunks[idx]!}`;
+          ? `[Context segment ${idx + 1}/${totalChunks} — final segment.]\n\n${rawChunk}`
+          : `[Context segment ${idx + 1}/${totalChunks} uploaded; awaiting remaining segments. Reply "OK" only and wait for the final segment.]\n\n${rawChunk}`;
     const msgId = `msg-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
     if (isFinal) {
       lastSentMessageId = msgId;
@@ -944,7 +946,7 @@ export async function* runTurnStream(
       thinkingEffort: selection.thinkingEffort,
       explicitThinkingEffort: selection.explicitThinkingEffort,
       chatAgentId,
-      effectiveCustomPrompt,
+      effectiveCustomPrompt: pendingCustomPrompt,
       attachments,
       surfaceType,
       outpostId,
@@ -959,6 +961,14 @@ export async function* runTurnStream(
       ws.send(encodeFrame(frame));
     } catch (sendErr) {
       onWsError(sendErr instanceof Error ? sendErr : new Error(String(sendErr)));
+    } finally {
+      // Release dispatched chunk strings immediately so multi-chunk / large prompts are not
+      // pinned in V8 Old Space while the WS/SSE response streams for 1-15 minutes.
+      chunks[idx] = "";
+      if (isFinal) {
+        chunks.length = 0;
+        pendingCustomPrompt = null;
+      }
     }
   };
 
@@ -1447,6 +1457,7 @@ export async function* runTurnStream(
       for (const frameBuf of preBufferedFrames) {
         if (!ended) onWsMessage(frameBuf);
       }
+      preBufferedFrames.length = 0;
     }
     if (!ended) {
       if (isReusedOpenWs && ws.readyState === WebSocket.OPEN) {
@@ -1551,6 +1562,9 @@ export async function* runTurnStream(
       if (ended) return;
     }
   } finally {
+    chunks.length = 0;
+    pendingCustomPrompt = null;
+    if (preBufferedFrames) preBufferedFrames.length = 0;
     if (!drainManager.isActiveWsEndDeferred()) {
       endActiveWsOnce();
     }

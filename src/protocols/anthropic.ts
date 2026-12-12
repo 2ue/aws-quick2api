@@ -363,6 +363,81 @@ export function estimateAnthropicTokens(body: unknown): number {
   return Math.max(1, textTokens) + estimateImageTokens(state.images);
 }
 
+const SLIM_IGNORED_PARAM_KEYS = [
+  "temperature",
+  "top_p",
+  "top_k",
+  "max_tokens",
+  "max_completion_tokens",
+  "max_output_tokens",
+  "seed",
+  "presence_penalty",
+  "frequency_penalty",
+  "logit_bias",
+  "logprobs",
+] as const;
+
+function buildSlimRawBody(body: Record<string, unknown>): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  if (typeof body.model === "string") slim.model = body.model;
+  if (typeof body.stream === "boolean") slim.stream = body.stream;
+  if (typeof body.parallel_tool_calls === "boolean") slim.parallel_tool_calls = body.parallel_tool_calls;
+  if (body.tool_choice !== undefined) slim.tool_choice = body.tool_choice;
+
+  if (typeof body.thinking === "boolean") {
+    slim.thinking = body.thinking;
+  } else if (isRecord(body.thinking)) {
+    const t: Record<string, unknown> = {};
+    if (body.thinking.type !== undefined) t.type = body.thinking.type;
+    if (body.thinking.budget_tokens !== undefined) t.budget_tokens = body.thinking.budget_tokens;
+    if (body.thinking.enabled !== undefined) t.enabled = body.thinking.enabled;
+    if (body.thinking.display !== undefined) t.display = body.thinking.display;
+    slim.thinking = t;
+  }
+
+  if (body.reasoning === false || body.reasoning === null) {
+    slim.reasoning = body.reasoning;
+  } else if (isRecord(body.reasoning)) {
+    const r: Record<string, unknown> = {};
+    if (body.reasoning.effort !== undefined) r.effort = body.reasoning.effort;
+    slim.reasoning = r;
+  }
+
+  if (isRecord(body.output_config) && body.output_config.effort !== undefined) {
+    slim.output_config = { effort: body.output_config.effort };
+  }
+
+  if (typeof body.reasoning_effort === "string") slim.reasoning_effort = body.reasoning_effort;
+  if (typeof body.effort === "string") slim.effort = body.effort;
+  if (typeof body.enable_thinking === "boolean") slim.enable_thinking = body.enable_thinking;
+
+  if (Array.isArray(body.tools)) {
+    const slimTools: Array<Record<string, unknown>> = [];
+    for (const rawT of body.tools) {
+      if (!isRecord(rawT)) continue;
+      const entry: Record<string, unknown> = {};
+      if (typeof rawT.type === "string") entry.type = rawT.type;
+      if (typeof rawT.name === "string") entry.name = rawT.name;
+      if (isRecord(rawT.function) && typeof rawT.function.name === "string") {
+        entry.function = { name: rawT.function.name };
+      }
+      if (entry.type !== undefined || entry.name !== undefined || entry.function !== undefined) {
+        slimTools.push(entry);
+      }
+    }
+    if (slimTools.length > 0) slim.tools = slimTools;
+  }
+
+  for (const key of SLIM_IGNORED_PARAM_KEYS) {
+    const val = body[key];
+    if (val != null) {
+      slim[key] = typeof val === "object" ? true : val;
+    }
+  }
+
+  return slim;
+}
+
 interface AnthropicTurnLine extends HashableDialogItem {
   formattedLine: string;
 }
@@ -388,8 +463,6 @@ export function parseAnthropicMessagesRequest(
     ? buildStructuredOutputBridgePrompt(body.output_config.format, "output_config.format")
     : null;
   const stopSequences = parseStopSequences(body.stop_sequences, "stop_sequences", { allowSingleString: false });
-
-  const rawBody: Record<string, unknown> = { ...body };
 
   const requestedModel = requireModelField(body);
   const rawSystemPrompt = flattenAnthropicSystem(body.system);
@@ -646,14 +719,19 @@ export function parseAnthropicMessagesRequest(
   const affinitySystemPrompt = [systemPromptStable, systemPromptInitialMid].filter(Boolean).join("\n\n");
   const conversationKey = deriveConversationAffinityKey({
     headers,
-    rawBody,
+    rawBody: body,
     systemPrompt: sawNonSystemTurn ? affinitySystemPrompt : (affinitySystemPrompt || systemPrompt),
     firstUserText: extractFirstUserTurnText(items)
   });
 
+  const estimatedInputTokens = estimateAnthropicTokens(body);
+  const messageCount = Array.isArray(body.messages) ? body.messages.length : 0;
+  const slimRawBody = buildSlimRawBody(body);
+
   return {
     requestedModel,
-    rawBody,
+    rawBody: slimRawBody,
+    messageCount,
     ...(conversationKey ? { conversationKey } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
     systemPromptStable,
@@ -673,7 +751,7 @@ export function parseAnthropicMessagesRequest(
     hasToolResults: items.some((it) => it.hasTools) || trailingToolResults.length > 0,
     stream: body.stream === true,
     ...(stopSequences ? { stopSequences } : {}),
-    estimatedInputTokens: estimateAnthropicTokens(body),
+    estimatedInputTokens,
     signal
   };
 }

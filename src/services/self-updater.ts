@@ -322,15 +322,18 @@ async function fetchBoundedBytes(
     });
     if (resp.status >= 300 && resp.status < 400) {
       const loc = resp.headers.get("location");
+      await resp.body?.cancel().catch(() => {});
       if (!loc) throw new GatewayError(`Redirect without Location (${resp.status}).`, 502, "update_download_failed");
       currentUrl = new URL(loc, currentUrl).toString();
       continue;
     }
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new GatewayError(`Failed to download update asset (HTTP ${resp.status}).`, 502, "update_download_failed");
     }
     const clHeader = resp.headers.get("content-length");
     if (clHeader && Number.parseInt(clHeader, 10) > maxBytes) {
+      await resp.body?.cancel().catch(() => {});
       throw new GatewayError(`Update asset exceeds maximum size limit (${maxBytes} bytes).`, 413, "update_asset_too_large");
     }
     const reader = resp.body?.getReader();
@@ -343,16 +346,24 @@ async function fetchBoundedBytes(
     }
     const chunks: Buffer[] = [];
     let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          try { await reader.cancel(); } catch { }
-          throw new GatewayError(`Update asset exceeds maximum size limit (${maxBytes} bytes).`, 413, "update_asset_too_large");
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new GatewayError(`Update asset exceeds maximum size limit (${maxBytes} bytes).`, 413, "update_asset_too_large");
+          }
+          chunks.push(Buffer.from(value));
         }
-        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
       }
     }
     return Buffer.concat(chunks);

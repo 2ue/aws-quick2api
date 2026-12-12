@@ -45,6 +45,7 @@ const MAX_STANDBY_WS_GLOBAL = 16;
 export const MAX_PARKED_WS_PER_SLOT = 3;
 export const MAX_THREADS_PER_SHARED_WS = 16;
 const MAX_AUX_PARKED_WS_WHEN_PRIMARY_WARM = 2;
+const MAX_SLOT_METADATA_ENTRIES = 1024;
 
 export type StandbyRemovalReason = "expired" | "closed" | "error" | "pong_timeout" | "token_refresh_failed";
 
@@ -470,6 +471,45 @@ export class WarmSessionPool {
     return shared.handle;
   }
 
+  private pruneExpiredEvictSettling(now = Date.now()): void {
+    for (const [sid, until] of this.evictSettlingUntilBySlot.entries()) {
+      if (until <= now) {
+        this.evictSettlingUntilBySlot.delete(sid);
+      }
+    }
+    while (this.evictSettlingUntilBySlot.size > MAX_SLOT_METADATA_ENTRIES) {
+      const oldest = this.evictSettlingUntilBySlot.keys().next().value;
+      if (oldest === undefined) break;
+      this.evictSettlingUntilBySlot.delete(oldest);
+    }
+  }
+
+  private pruneSlotGenerations(keepSlotId?: string): void {
+    if (this.slotGeneration.size <= MAX_SLOT_METADATA_ENTRIES) return;
+    const activeSlots = new Set<string>();
+    for (const s of this.primaryBySlot.keys()) activeSlots.add(s);
+    for (const s of this.standbyBySlot.keys()) activeSlots.add(s);
+    for (const s of this.activeWsBySlot.keys()) activeSlots.add(s);
+    for (const e of this.warmThreads.values()) activeSlots.add(e.slotId);
+    for (const sid of this.slotGeneration.keys()) {
+      if (this.slotGeneration.size <= MAX_SLOT_METADATA_ENTRIES) break;
+      if (sid === keepSlotId || activeSlots.has(sid)) continue;
+      this.slotGeneration.delete(sid);
+    }
+    while (this.slotGeneration.size > MAX_SLOT_METADATA_ENTRIES) {
+      const oldest = this.slotGeneration.keys().next().value;
+      if (oldest === undefined || oldest === keepSlotId) break;
+      this.slotGeneration.delete(oldest);
+    }
+  }
+
+  private bumpSlotGeneration(slotId: string): void {
+    const next = (this.slotGeneration.get(slotId) || 0) + 1;
+    this.slotGeneration.delete(slotId);
+    this.slotGeneration.set(slotId, next);
+    this.pruneSlotGenerations(slotId);
+  }
+
   /**
    * Immediately closes parked WebSockets and drops warm threads for `slotId`,
    * bumping its generation so in-flight turns started before this change will not park stale sockets.
@@ -478,7 +518,8 @@ export class WarmSessionPool {
    */
   invalidateSlot(rawSlotId: string, opts?: { keepStandby?: boolean }): number {
     const slotId = this.resolveSlotId(rawSlotId);
-    this.slotGeneration.set(slotId, (this.slotGeneration.get(slotId) || 0) + 1);
+    const now = Date.now();
+    this.bumpSlotGeneration(slotId);
     let invalidated = 0;
     let closedParked = 0;
     for (const entry of new Set(this.warmThreads.values())) {
@@ -514,11 +555,15 @@ export class WarmSessionPool {
         closedParked += 1;
         invalidated += 1;
       }
+      if ((this.activeWsBySlot.get(slotId) || 0) <= 0) {
+        this.activeWsBySlot.delete(slotId);
+      }
     }
+    this.pruneExpiredEvictSettling(now);
     if (closedParked > 0) {
       this.evictSettlingUntilBySlot.set(
         slotId,
-        Math.max(this.evictSettlingUntilBySlot.get(slotId) || 0, Date.now() + 150),
+        Math.max(this.evictSettlingUntilBySlot.get(slotId) || 0, now + 150),
       );
     }
     return invalidated;
@@ -1631,6 +1676,8 @@ export class WarmSessionPool {
         }
       }
     }
+    this.pruneExpiredEvictSettling(now);
+    this.pruneSlotGenerations();
   }
 
   disposeAll(): void {
@@ -1653,6 +1700,9 @@ export class WarmSessionPool {
     this.standbyPendingCancels.clear();
     this.standbyPendingTokens.clear();
     this.slotIdAliases.clear();
+    this.evictSettlingUntilBySlot.clear();
+    this.slotGeneration.clear();
+    this.activeWsBySlot.clear();
   }
 
   stats(): { warmIncrementalSessions: number; warmIdleSessions: number; standbyWs: number } {

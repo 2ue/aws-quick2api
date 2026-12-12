@@ -231,6 +231,7 @@ export class OutpostHandle {
       signal: AbortSignal.timeout(15_000),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`Outpost /local/outpost-id failed (${resp.status})`);
     }
     const body = (await resp.json()) as { outpostId?: string };
@@ -270,6 +271,7 @@ export class OutpostHandle {
       }),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`profile/usage failed with HTTP ${resp.status}`);
     }
     const envelope = (await resp.json()) as {
@@ -318,6 +320,7 @@ export class OutpostHandle {
       }),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`session_list failed with HTTP ${resp.status}`);
     }
     const envelope = (await resp.json()) as {

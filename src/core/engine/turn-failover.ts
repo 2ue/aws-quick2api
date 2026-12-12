@@ -12,7 +12,12 @@ import { jsonStringUtf8Bytes } from "../media-utils.js";
 import { RequestAttachmentCache } from "../request-attachment-cache.js";
 import { isCloudWebFetchTool, type CloudToolBlockedError } from "../stream/cloud-tool-guard.js";
 import { isCloudLocalHijackTool } from "../tool-bridge.js";
-import { GatewayError, type GatewayStreamEvent, type ParsedProtocolTurn } from "../types.js";
+import {
+  GatewayError,
+  parseSanitizeClientSystemPromptMode,
+  type GatewayStreamEvent,
+  type ParsedProtocolTurn,
+} from "../types.js";
 import { classifyUpstreamError, mapSdkError } from "../upstream-errors.js";
 import type { WarmSessionPool } from "../warm-session-pool.js";
 import {
@@ -99,11 +104,13 @@ export async function* executeTurnWithPoolCore(
   let yieldedOutput = false;
   let hasEmittedClientText = false;
   let hasEmittedThinking = false;
+  let clearedRawAttachmentBuffers = false;
   const routedHeaderState = { emitted: false };
   const resetBufferedNonStreamState = (): GatewayStreamEvent => {
     yieldedOutput = false;
     hasEmittedClientText = false;
     hasEmittedThinking = false;
+    clearedRawAttachmentBuffers = false;
     routedHeaderState.emitted = false;
     return { type: "reset" };
   };
@@ -117,11 +124,21 @@ export async function* executeTurnWithPoolCore(
     ) {
       yieldedOutput = true;
       hasEmittedClientText = true;
+      if (!clearedRawAttachmentBuffers) {
+        clearedRawAttachmentBuffers = true;
+        attachmentCache.clearRawBuffers();
+      }
     } else if (ev.type === "thinking") {
       yieldedOutput = true;
       hasEmittedThinking = true;
-      if (ev.text.startsWith("[AWS Quick] ") || ev.text.includes("\n[AWS Quick] mode=")) {
+      const isRoutedHeader =
+        ev.text.startsWith("[AWS Quick] ") || ev.text.includes("\n[AWS Quick] mode=");
+      if (isRoutedHeader) {
         routedHeaderState.emitted = true;
+      }
+      if (!clearedRawAttachmentBuffers && !isRoutedHeader) {
+        clearedRawAttachmentBuffers = true;
+        attachmentCache.clearRawBuffers();
       }
     }
   };
@@ -530,6 +547,24 @@ export async function* executeTurnWithPoolCore(
               fallbackBalanced,
             }),
           );
+          const hijackToolLower = hijackBreakdownKey.toLowerCase();
+          const isCloudCodeExecTool =
+            hijackToolLower === "run_python" ||
+            hijackToolLower === "run_python_with_write" ||
+            hijackToolLower === "run_javascript";
+          const effectiveSanitizeMode = parseSanitizeClientSystemPromptMode(
+            poolSettings.sanitizeClientSystemPrompt,
+          );
+          const preserveWhitelistOnOobCodeExec =
+            lastAttemptUsedOob && isCloudCodeExecTool && effectiveSanitizeMode === "whitelist";
+          const shouldForceStripSystemPrompt =
+            !preserveWhitelistOnOobCodeExec &&
+            Boolean(
+              (gwErr as { forceStripSystemPrompt?: boolean }).forceStripSystemPrompt ??
+                (gwErr.message.includes("smart mode") ||
+                  gwErr.message.includes("balanced mode") ||
+                  gwErr.message.includes("advanced mode")),
+            );
           try {
             if (!turn.stream && (hasEmittedClientText || hasEmittedThinking)) {
               yield resetBufferedNonStreamState();
@@ -545,12 +580,7 @@ export async function* executeTurnWithPoolCore(
               onOobArchiveUsed: () => {
                 lastAttemptUsedOob = true;
               },
-              ...(((gwErr as { forceStripSystemPrompt?: boolean }).forceStripSystemPrompt ??
-                (gwErr.message.includes("smart mode") ||
-                  gwErr.message.includes("balanced mode") ||
-                  gwErr.message.includes("advanced mode")))
-                ? { forceStripSystemPrompt: true }
-                : {}),
+              ...(shouldForceStripSystemPrompt ? { forceStripSystemPrompt: true } : {}),
               ...(fallbackBalanced ? { overrideAgentMode: "balanced" as const } : {}),
             });
             markTurnSuccess();
@@ -942,6 +972,7 @@ export async function* executeTurnWithPoolCore(
       }
     }
   } finally {
+    attachmentCache.clearRawBuffers();
     unsubscribeGroupRename?.();
   }
 }

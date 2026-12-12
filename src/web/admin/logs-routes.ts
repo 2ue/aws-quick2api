@@ -151,11 +151,21 @@ export async function tryHandleAdminLogsRoutes(
         ? { ...rec, traceAvailable: Boolean(traceLogger.getDetail(rec.traceId)) }
         : rec,
     );
+    const toMb1 = (bytes: number): number => Math.round((bytes / (1024 * 1024)) * 10) / 10;
+    const mu = process.memoryUsage();
+    const runtimeMemory = {
+      rssMb: toMb1(mu.rss),
+      heapUsedMb: toMb1(mu.heapUsed),
+      heapTotalMb: toMb1(mu.heapTotal),
+      externalMb: toMb1(mu.external),
+      arrayBuffersMb: toMb1(mu.arrayBuffers),
+    };
     sendJson(res, 200, {
       object: "gateway.overview",
       ...overview,
       recent: enrichedRecent,
       runtime: engine.runtimeStats(),
+      runtimeMemory,
       upstreamAnomalies: getUpstreamAnomaliesSnapshot(),
       ipRecorded: config.recordClientIp !== false,
       ...(persistenceError ? { storageWarning: persistenceError } : {}),

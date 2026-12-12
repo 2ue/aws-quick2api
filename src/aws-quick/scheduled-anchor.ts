@@ -256,6 +256,7 @@ async function updateAnchorAgent(
 }
 
 const anchorCache = new Map<string, Promise<EnsuredScheduledAnchor>>();
+const MAX_ANCHOR_CACHE_ENTRIES = 1024;
 
 let anchorCacheEpoch = 0;
 
@@ -266,6 +267,31 @@ function anchorCacheKey(cred: OAuthCredential): string {
 export function clearAllScheduledAnchorCaches(): void {
   anchorCacheEpoch += 1;
   anchorCache.clear();
+}
+
+/**
+ * Evicts cached scheduled-anchor promises matching a `wsHost::clientId` key, key prefix,
+ * or OAuth `clientId` (or clears the entire cache when called with no argument).
+ */
+export function evictScheduledAnchorCache(keyPrefixOrClientId?: string): number {
+  if (keyPrefixOrClientId === undefined) {
+    const count = anchorCache.size;
+    clearAllScheduledAnchorCaches();
+    return count;
+  }
+  const target = keyPrefixOrClientId.trim();
+  if (!target) return 0;
+  let removed = 0;
+  for (const k of Array.from(anchorCache.keys())) {
+    if (k === target || k.endsWith(`::${target}`) || k.startsWith(target)) {
+      anchorCache.delete(k);
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    anchorCacheEpoch += 1;
+  }
+  return removed;
 }
 
 /**
@@ -283,7 +309,11 @@ export async function ensureScheduledAnchor(
     anchorCache.delete(key);
   }
   const cached = anchorCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    anchorCache.delete(key);
+    anchorCache.set(key, cached);
+    return cached;
+  }
 
   const startEpoch = anchorCacheEpoch;
   const targetPrompt =
@@ -355,6 +385,11 @@ export async function ensureScheduledAnchor(
     return { agentId: createdId, name: wanted, created: true, repaired: false };
   })();
 
+  while (anchorCache.size >= MAX_ANCHOR_CACHE_ENTRIES) {
+    const oldest = anchorCache.keys().next().value;
+    if (oldest === undefined) break;
+    anchorCache.delete(oldest);
+  }
   anchorCache.set(key, pending);
   try {
     const res = await pending;

@@ -10,6 +10,35 @@ import { isPrivateOrReservedIp } from "../utils/ip-safety.js";
 import { sanitizeAttachmentFilename } from "./stream/cloud-tool-guard.js";
 import { GatewayError, type NormalizedFile, type NormalizedImage } from "./types.js";
 
+// Bound libvips native memory under high concurrency: disable cross-call op cache,
+// cap per-pipeline thread fan-out to 1, and gate concurrent sharp pipelines process-wide.
+sharp.cache(false);
+sharp.concurrency(1);
+
+export const MAX_CONCURRENT_SHARP_PIPELINES = 6;
+let activeSharpPipelines = 0;
+const sharpWaitQueue: Array<() => void> = [];
+
+async function withSharpConcurrencySlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeSharpPipelines >= MAX_CONCURRENT_SHARP_PIPELINES) {
+    await new Promise<void>((resolve) => {
+      sharpWaitQueue.push(resolve);
+    });
+  } else {
+    activeSharpPipelines += 1;
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = sharpWaitQueue.shift();
+    if (next) {
+      next();
+    } else {
+      activeSharpPipelines -= 1;
+    }
+  }
+}
+
 export interface QuickImageAttachment {
   type: "image";
   name: string;
@@ -82,19 +111,19 @@ export function buildOutOfBandContextPrompt(
     : "";
   if (maxInlineChars <= 0) {
     if (hasClientTools && !isIncremental) {
-      return `[Earlier transcript archive of this session (${totalChars.toLocaleString()} chars; attached for reference only, not a file in the user's local repository). Inspect the attached transcript archive directly if needed to recover earlier turns or the user's request, then answer or emit \`<tool_call>\` blocks for requested actions.]${toolFooter}`;
+      return `[Earlier transcript archive of this session (${totalChars.toLocaleString()} chars; attached for reference only, not a file in the user's local repository). Read or search the attached transcript directly as plain text (without running Python or scripts) if needed to recover earlier turns or the user's request, then answer or emit \`<tool_call>\` blocks for requested actions.]${toolFooter}`;
     }
     if (hasClientTools && isIncremental) {
-      return `[The ${label} (${totalChars.toLocaleString()} chars, such as large current-turn tool output) is attached for reference only (not a file on the user's local machine). Inspect the attached context archive directly to read the omitted content, then answer or emit \`<tool_call>\` blocks for any next actions.]${toolFooter}`;
+      return `[The ${label} (${totalChars.toLocaleString()} chars, such as large current-turn tool output) is attached for reference only (not a file on the user's local machine). Read or search the attached context directly as plain text (without running Python or scripts) to inspect the omitted content, then answer or emit \`<tool_call>\` blocks for any next actions.]${toolFooter}`;
     }
     return `[The ${label} (${totalChars.toLocaleString()} chars) is attached as \`${filename}\`. Inspect the attached \`${filename}\` directly in a single targeted search/read without narrating the file read, then respond directly.]`;
   }
 
   const header =
     hasClientTools && !isIncremental
-      ? `[Earlier transcript archive of this session (${totalChars.toLocaleString()} chars; attached for reference only, not a file in the user's local repository). Session start, recent turns, and the latest request are excerpted below. Answer directly from the excerpt if sufficient; if middle turns not shown below are needed, inspect the attached transcript archive first, then emit \`<tool_call>\` blocks for requested actions.]`
+      ? `[Earlier transcript archive of this session (${totalChars.toLocaleString()} chars; attached for reference only, not a file in the user's local repository). Session start, recent turns, and the latest request are excerpted below. Answer directly from the excerpt if sufficient; if middle turns not shown below are needed, read or search the attached transcript directly as plain text (without running Python or scripts) first, then emit \`<tool_call>\` blocks for requested actions.]`
       : hasClientTools && isIncremental
-        ? `[The ${label} (${totalChars.toLocaleString()} chars, including large current-turn input or tool output) is attached for reference only (not a file on the user's local machine), with the opening and tail excerpted below. Answer directly if the excerpt below is sufficient; otherwise inspect the attached context archive directly for the middle portion, and use \`<tool_call>\` blocks for any next tool actions.]`
+        ? `[The ${label} (${totalChars.toLocaleString()} chars, including large current-turn input or tool output) is attached for reference only (not a file on the user's local machine), with the opening and tail excerpted below. Answer directly if the excerpt below is sufficient; otherwise read or search the attached context directly as plain text (without running Python or scripts) for the middle portion, and use \`<tool_call>\` blocks for any next tool actions.]`
         : `[The ${label} (${totalChars.toLocaleString()} chars) is attached as \`${filename}\`, with the latest request and recent context excerpted below. Answer directly if the excerpt below already has everything needed; if earlier details, code, or facts are missing or referenced, inspect the attached \`${filename}\` directly in a single targeted search/read without narrating the file read, then respond directly.]`;
 
   if (totalChars <= maxInlineChars) {
@@ -221,25 +250,27 @@ export async function validateDecodableImageBuffer(
     return cached;
   }
   try {
-    const meta = await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
-    const width = meta.width || 0;
-    const height = meta.height || 0;
-    if (
-      width <= 0 ||
-      height <= 0 ||
-      width > MAX_IMAGE_DIMENSION ||
-      height > MAX_IMAGE_DIMENSION ||
-      width * height > MAX_IMAGE_PIXELS
-    ) {
-      throw new Error("invalid or excessive image dimensions");
-    }
-    // Full-stream integrity decode across ALL image sizes (no <=128KB exemption):
-    // resizing to <=16x16 allocates <=1KB output while forcing libvips to verify full IDAT CRCs / SOS-EOI / WebP stream.
-    await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
-      .resize(16, 16, { fit: "inside" })
-      .raw()
-      .toBuffer();
-    const dims = { width, height };
+    const dims = await withSharpConcurrencySlot(async () => {
+      const meta = await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS }).metadata();
+      const width = meta.width || 0;
+      const height = meta.height || 0;
+      if (
+        width <= 0 ||
+        height <= 0 ||
+        width > MAX_IMAGE_DIMENSION ||
+        height > MAX_IMAGE_DIMENSION ||
+        width * height > MAX_IMAGE_PIXELS
+      ) {
+        throw new Error("invalid or excessive image dimensions");
+      }
+      // Full-stream integrity decode across ALL image sizes (no <=128KB exemption):
+      // resizing to <=16x16 allocates <=1KB output while forcing libvips to verify full IDAT CRCs / SOS-EOI / WebP stream.
+      await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
+        .resize(16, 16, { fit: "inside" })
+        .raw()
+        .toBuffer();
+      return { width, height };
+    });
     validatedImageLru.set(digestKey, dims);
     if (validatedImageLru.size > VALIDATED_IMAGE_LRU_MAX) {
       const oldestKey = validatedImageLru.keys().next().value;
@@ -510,12 +541,14 @@ async function compressImageForQuickFrame(
   const encodeStep = async (idx: number): Promise<Buffer | null> => {
     const [maxDim, quality] = steps[idx]!;
     try {
-      return await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
-        .rotate()
-        .resize({ width: maxDim, height: maxDim, fit: "inside", withoutEnlargement: true })
-        .flatten({ background: { r: 255, g: 255, b: 255 } })
-        .jpeg({ quality, mozjpeg: true })
-        .toBuffer();
+      return await withSharpConcurrencySlot(() =>
+        sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
+          .rotate()
+          .resize({ width: maxDim, height: maxDim, fit: "inside", withoutEnlargement: true })
+          .flatten({ background: { r: 255, g: 255, b: 255 } })
+          .jpeg({ quality, mozjpeg: true })
+          .toBuffer(),
+      );
     } catch {
       return null;
     }
@@ -661,19 +694,8 @@ export async function prepareHighResImageForOutOfBand(
   try {
     // Standard libjpeg-turbo q=92 is ~8x faster than mozjpeg on 4K WebP/PNG while visually identical;
     // fall back to mozjpeg only if the encoded output still exceeds MAX_HIGHRES_RAW_BYTES (8MB).
-    let outBuf = await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
-      .rotate()
-      .resize({
-        width: MAX_HIGHRES_IMAGE_DIMENSION,
-        height: MAX_HIGHRES_IMAGE_DIMENSION,
-        fit: "inside",
-        withoutEnlargement: true,
-      })
-      .flatten({ background: { r: 255, g: 255, b: 255 } })
-      .jpeg({ quality: 92 })
-      .toBuffer();
-    if (outBuf.byteLength > MAX_HIGHRES_RAW_BYTES) {
-      outBuf = await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
+    const outBuf = await withSharpConcurrencySlot(async () => {
+      let encoded = await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
         .rotate()
         .resize({
           width: MAX_HIGHRES_IMAGE_DIMENSION,
@@ -682,9 +704,23 @@ export async function prepareHighResImageForOutOfBand(
           withoutEnlargement: true,
         })
         .flatten({ background: { r: 255, g: 255, b: 255 } })
-        .jpeg({ quality: 88, mozjpeg: true })
+        .jpeg({ quality: 92 })
         .toBuffer();
-    }
+      if (encoded.byteLength > MAX_HIGHRES_RAW_BYTES) {
+        encoded = await sharp(buf, { failOn: "error", limitInputPixels: MAX_IMAGE_PIXELS })
+          .rotate()
+          .resize({
+            width: MAX_HIGHRES_IMAGE_DIMENSION,
+            height: MAX_HIGHRES_IMAGE_DIMENSION,
+            fit: "inside",
+            withoutEnlargement: true,
+          })
+          .flatten({ background: { r: 255, g: 255, b: 255 } })
+          .jpeg({ quality: 88, mozjpeg: true })
+          .toBuffer();
+      }
+      return encoded;
+    });
     return { buf: outBuf, mimeType: "image/jpeg" };
   } catch {
     throw new GatewayError(
@@ -778,11 +814,17 @@ export function mapAttachmentUploadError(
     return new GatewayError("Request aborted by client.", 499, "client_aborted");
   }
   if (err instanceof Error) {
+    const errCause = (err as { cause?: unknown }).cause;
+    const isCauseTimeout =
+      errCause instanceof Error &&
+      (errCause.name === "TimeoutError" || /aborted due to timeout|timed out/i.test(errCause.message));
     const isTimeoutAbort =
       err.name === "TimeoutError" ||
-      /aborted due to timeout|timed out/i.test(err.message);
+      /aborted due to timeout|timed out/i.test(err.message) ||
+      isCauseTimeout;
     if (isTimeoutAbort) {
-      return new GatewayError(`${contextLabel}: ${redactSecrets(err.message || "timed out")}`, 504, "timeout_error");
+      const timeoutMsg = isCauseTimeout && errCause instanceof Error ? errCause.message : err.message;
+      return new GatewayError(`${contextLabel}: ${redactSecrets(timeoutMsg || "timed out")}`, 504, "timeout_error");
     }
     if (err.name === "AbortError" || /this operation was aborted|the operation was aborted/i.test(err.message)) {
       return new GatewayError("Request aborted by client.", 499, "client_aborted");

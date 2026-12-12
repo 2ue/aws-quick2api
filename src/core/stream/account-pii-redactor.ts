@@ -1064,6 +1064,33 @@ class StreamingCloudPatternFilter {
   }
 }
 
+const CALLER_SCAN_CHUNK_CHARS = 16_384;
+
+/**
+ * Case-insensitive substring check over potentially 350KB+ caller prompt strings using tiny
+ * 16KB overlapping windows so temporary lowercased chunks die immediately in V8 Young Space
+ * instead of pinning full duplicate lowercased copies in Old Space for the stream lifetime.
+ */
+function containsIgnoreCase(haystack: string, needleLower: string): boolean {
+  if (!needleLower) return true;
+  const hLen = haystack.length;
+  if (hLen === 0) return false;
+  if (hLen <= CALLER_SCAN_CHUNK_CHARS) {
+    return haystack.toLowerCase().includes(needleLower);
+  }
+  const overlap = needleLower.length + 2;
+  const windowSize = Math.max(CALLER_SCAN_CHUNK_CHARS, overlap * 2);
+  const step = windowSize - overlap;
+  for (let pos = 0; pos < hLen; pos += step) {
+    const end = Math.min(hLen, pos + windowSize);
+    if (haystack.slice(pos, end).toLowerCase().includes(needleLower)) {
+      return true;
+    }
+    if (end >= hLen) break;
+  }
+  return false;
+}
+
 /**
  * Per-slot, O(N) streaming upstream account PII redactor.
  *
@@ -1076,7 +1103,8 @@ class StreamingCloudPatternFilter {
 export class StreamingAccountPiiRedactor {
   private readonly enabled: boolean;
   private readonly callerRawParts: string[];
-  private callerLowerParts: string[] | null = null;
+  private callerHasArnHint: boolean | null = null;
+  private callerHasS3Hint: boolean | null = null;
   private identity: UpstreamAccountIdentity = {};
   private targets: RedactionTarget[] = [];
   private maxTargetLen = 0;
@@ -1107,11 +1135,19 @@ export class StreamingAccountPiiRedactor {
 
   private readonly callerContainsLower = (needleLower: string): boolean => {
     if (!needleLower || this.callerRawParts.length === 0) return false;
-    if (this.callerLowerParts === null) {
-      this.callerLowerParts = this.callerRawParts.map((p) => p.toLowerCase());
+    if (needleLower.startsWith("arn:aws")) {
+      if (this.callerHasArnHint === null) {
+        this.callerHasArnHint = this.callerRawParts.some((p) => containsIgnoreCase(p, "arn:aws"));
+      }
+      if (!this.callerHasArnHint) return false;
+    } else if (needleLower.startsWith("/data/s3files/")) {
+      if (this.callerHasS3Hint === null) {
+        this.callerHasS3Hint = this.callerRawParts.some((p) => containsIgnoreCase(p, "/data/s3files/"));
+      }
+      if (!this.callerHasS3Hint) return false;
     }
-    for (const part of this.callerLowerParts) {
-      if (part.includes(needleLower)) return true;
+    for (const part of this.callerRawParts) {
+      if (containsIgnoreCase(part, needleLower)) return true;
     }
     return false;
   };

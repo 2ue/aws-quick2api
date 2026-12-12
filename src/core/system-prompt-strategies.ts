@@ -4,6 +4,7 @@ import { jsonStringUtf8Bytes } from "./media-utils.js";
 import {
   cleanHighRiskMcpServersContent,
   deepSanitizeClientSystemPrompt,
+  detachSlicedString,
   extractCompactCustomSkillsFromRaw,
   normalizeSystemReminderTagsForUpstream,
   sanitizeClientSystemPromptForQuick,
@@ -50,7 +51,24 @@ export interface SystemPromptStrategy {
 }
 
 const MAX_WHITELIST_CACHE = 64;
-const whitelistPromptCache = new Map<string, { text: string; isForeignIdeWrapper: boolean }>();
+const MAX_WHITELIST_CACHE_ENTRY_CHARS = 64_000;
+const MAX_WHITELIST_CACHE_TOTAL_CHARS = 4_000_000;
+
+type WhitelistPromptCacheEntry =
+  | { unchanged: true; isForeignIdeWrapper: boolean }
+  | { unchanged: false; text: string; isForeignIdeWrapper: boolean; chars: number };
+
+const whitelistPromptCache = new Map<string, WhitelistPromptCacheEntry>();
+let whitelistPromptCacheChars = 0;
+
+function whitelistCacheDelete(key: string): void {
+  const existing = whitelistPromptCache.get(key);
+  if (!existing) return;
+  whitelistPromptCache.delete(key);
+  if (!existing.unchanged) {
+    whitelistPromptCacheChars = Math.max(0, whitelistPromptCacheChars - existing.chars);
+  }
+}
 
 function truncateAtLineBoundary(text: string, maxChars: number): string {
   const trimmed = text.trim();
@@ -203,15 +221,47 @@ export function extractWhitelistClientSystemPrompt(systemPrompt: string): {
   if (cached) {
     whitelistPromptCache.delete(cacheKey);
     whitelistPromptCache.set(cacheKey, cached);
-    return { ...cached };
+    return {
+      text: cached.unchanged ? raw : cached.text,
+      isForeignIdeWrapper: cached.isForeignIdeWrapper,
+    };
   }
 
   const storeCache = (result: { text: string; isForeignIdeWrapper: boolean }) => {
-    if (whitelistPromptCache.size >= MAX_WHITELIST_CACHE) {
-      const oldest = whitelistPromptCache.keys().next().value;
-      if (oldest) whitelistPromptCache.delete(oldest);
+    if (result.text === raw) {
+      whitelistCacheDelete(cacheKey);
+      while (whitelistPromptCache.size >= MAX_WHITELIST_CACHE) {
+        const oldest = whitelistPromptCache.keys().next().value;
+        if (oldest === undefined) break;
+        whitelistCacheDelete(oldest);
+      }
+      whitelistPromptCache.set(cacheKey, {
+        unchanged: true,
+        isForeignIdeWrapper: result.isForeignIdeWrapper,
+      });
+      return { text: raw, isForeignIdeWrapper: result.isForeignIdeWrapper };
     }
-    whitelistPromptCache.set(cacheKey, result);
+    if (result.text.length <= MAX_WHITELIST_CACHE_ENTRY_CHARS) {
+      const flatText = detachSlicedString(result.text);
+      const entryChars = flatText.length;
+      whitelistCacheDelete(cacheKey);
+      while (
+        whitelistPromptCache.size >= MAX_WHITELIST_CACHE ||
+        whitelistPromptCacheChars + entryChars > MAX_WHITELIST_CACHE_TOTAL_CHARS
+      ) {
+        const oldest = whitelistPromptCache.keys().next().value;
+        if (oldest === undefined) break;
+        whitelistCacheDelete(oldest);
+      }
+      whitelistPromptCache.set(cacheKey, {
+        unchanged: false,
+        text: flatText,
+        isForeignIdeWrapper: result.isForeignIdeWrapper,
+        chars: entryChars,
+      });
+      whitelistPromptCacheChars += entryChars;
+      return { text: flatText, isForeignIdeWrapper: result.isForeignIdeWrapper };
+    }
     return { ...result };
   };
 
@@ -496,10 +546,11 @@ export function extractWhitelistClientSystemPrompt(systemPrompt: string): {
     pushUnique(customSkills);
   }
 
-  const joined = kept.join("\n\n").trim();
-  if (!joined) {
+  const joinedRaw = kept.join("\n\n").trim();
+  if (!joinedRaw) {
     return storeCache({ text: "", isForeignIdeWrapper: true });
   }
+  const joined = kept.length === 1 ? detachSlicedString(joinedRaw) : joinedRaw;
   const cleaned = sanitizeClientSystemPromptForQuick(normalizeSystemReminderTagsForUpstream(joined), true);
   return storeCache({ text: cleaned, isForeignIdeWrapper: true });
 }
@@ -617,16 +668,31 @@ export function createDefaultSystemPromptStrategyRegistry(): SystemPromptStrateg
 
 export const defaultSystemPromptStrategyRegistry = createDefaultSystemPromptStrategyRegistry();
 
-const MAX_IDE_BOILERPLATE_CACHE = 256;
-const ideBoilerplateTrimCache = new Map<
-  string,
-  { sysText: string; compactionEvent?: SystemPromptStrategyCompaction }
->();
+const MAX_IDE_BOILERPLATE_CACHE = 64;
+const MAX_IDE_BOILERPLATE_CACHE_ENTRY_CHARS = 64_000;
+const MAX_IDE_BOILERPLATE_CACHE_TOTAL_CHARS = 4_000_000;
+
+type IdeBoilerplateTrimCacheEntry =
+  | { unchanged: true }
+  | { unchanged: false; sysText: string; compactionEvent?: SystemPromptStrategyCompaction; chars: number };
+
+const ideBoilerplateTrimCache = new Map<string, IdeBoilerplateTrimCacheEntry>();
+let ideBoilerplateTrimCacheChars = 0;
+
+function ideBoilerplateCacheDelete(key: string): void {
+  const existing = ideBoilerplateTrimCache.get(key);
+  if (!existing) return;
+  ideBoilerplateTrimCache.delete(key);
+  if (!existing.unchanged) {
+    ideBoilerplateTrimCacheChars = Math.max(0, ideBoilerplateTrimCacheChars - existing.chars);
+  }
+}
 
 /**
  * Helper used by the budget stage (`fingerprint_trim_ide_boilerplate`) for modes that keep
  * full IDE prose (`false` / `true`) rather than allowlist extraction (`whitelist`).
- * Uses a bounded SHA-256 LRU cache so repeated >=6KB IDE system prompts avoid per-turn regex & JSON sizing churn.
+ * Uses a byte-budgeted SHA-256 LRU cache (with unchanged-passthrough sentinels) so repeated
+ * >=6KB IDE system prompts avoid per-turn regex & JSON sizing churn without pinning 350KB+ strings.
  */
 export function runIdeBoilerplateTrim(sysText: string): {
   sysText: string;
@@ -641,28 +707,52 @@ export function runIdeBoilerplateTrim(sysText: string): {
     if (cached) {
       ideBoilerplateTrimCache.delete(cacheKey);
       ideBoilerplateTrimCache.set(cacheKey, cached);
-      return cached;
+      if (cached.unchanged) return { sysText };
+      return {
+        sysText: cached.sysText,
+        ...(cached.compactionEvent ? { compactionEvent: cached.compactionEvent } : {}),
+      };
     }
   }
   const beforeBytes = jsonStringUtf8Bytes(sysText);
   const trimmed = trimRedundantIdeBoilerplateWhenToolsActive(sysText);
-  const result =
-    trimmed.length < sysText.length
-      ? {
-          sysText: trimmed,
-          compactionEvent: {
-            reason: "ide_boilerplate_trimmed" as const,
-            beforeBytes,
-            afterBytes: jsonStringUtf8Bytes(trimmed),
-          },
-        }
-      : { sysText };
-  if (cacheKey) {
-    if (ideBoilerplateTrimCache.size >= MAX_IDE_BOILERPLATE_CACHE) {
-      const oldest = ideBoilerplateTrimCache.keys().next().value;
-      if (oldest !== undefined) ideBoilerplateTrimCache.delete(oldest);
+  if (trimmed.length < sysText.length) {
+    const compactionEvent: SystemPromptStrategyCompaction = {
+      reason: "ide_boilerplate_trimmed",
+      beforeBytes,
+      afterBytes: jsonStringUtf8Bytes(trimmed),
+    };
+    if (cacheKey && trimmed.length <= MAX_IDE_BOILERPLATE_CACHE_ENTRY_CHARS) {
+      const flatTrimmed = detachSlicedString(trimmed);
+      const entryChars = flatTrimmed.length;
+      ideBoilerplateCacheDelete(cacheKey);
+      while (
+        ideBoilerplateTrimCache.size >= MAX_IDE_BOILERPLATE_CACHE ||
+        ideBoilerplateTrimCacheChars + entryChars > MAX_IDE_BOILERPLATE_CACHE_TOTAL_CHARS
+      ) {
+        const oldest = ideBoilerplateTrimCache.keys().next().value;
+        if (oldest === undefined) break;
+        ideBoilerplateCacheDelete(oldest);
+      }
+      ideBoilerplateTrimCache.set(cacheKey, {
+        unchanged: false,
+        sysText: flatTrimmed,
+        compactionEvent,
+        chars: entryChars,
+      });
+      ideBoilerplateTrimCacheChars += entryChars;
+      return { sysText: flatTrimmed, compactionEvent };
     }
-    ideBoilerplateTrimCache.set(cacheKey, result);
+    return { sysText: trimmed, compactionEvent };
   }
-  return result;
+  if (cacheKey) {
+    ideBoilerplateCacheDelete(cacheKey);
+    while (ideBoilerplateTrimCache.size >= MAX_IDE_BOILERPLATE_CACHE) {
+      const oldest = ideBoilerplateTrimCache.keys().next().value;
+      if (oldest === undefined) break;
+      ideBoilerplateCacheDelete(oldest);
+    }
+    ideBoilerplateTrimCache.set(cacheKey, { unchanged: true });
+  }
+  return { sysText };
 }

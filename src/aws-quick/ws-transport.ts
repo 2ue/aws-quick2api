@@ -82,6 +82,9 @@ function isWs401HandshakeError(err: unknown): boolean {
   return /\b401\b|Unexpected server response:\s*401/i.test(msg);
 }
 
+const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const EMPTY_BUF = Buffer.alloc(0);
+
 const noopWsErrorListener = () => { };
 
 function ensureWsErrorGuard(ws: WebSocket): void {
@@ -205,6 +208,8 @@ export async function dialQuickWebSocket(params: {
       headers: conn.headers,
       handshakeTimeout: 15_000,
       agent: wsAgent,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
+      perMessageDeflate: false,
     });
     ws.on("error", noopWsErrorListener);
     return {
@@ -255,6 +260,8 @@ export async function dialQuickWebSocket(params: {
           "X-Working-Session-Id": workingSessionId,
         },
         agent: wsAgent,
+        maxPayload: MAX_WS_PAYLOAD_BYTES,
+        perMessageDeflate: false,
       };
       const ws = webSocketFactory ? webSocketFactory(wsUrl, oauthWsOpts) : new WebSocket(wsUrl, oauthWsOpts);
       ws.on("error", noopWsErrorListener);
@@ -339,6 +346,8 @@ export async function dialQuickWebSocket(params: {
       "X-Working-Session-Id": workingSessionId,
     },
     agent: wsAgent,
+    maxPayload: MAX_WS_PAYLOAD_BYTES,
+    perMessageDeflate: false,
   });
   ws.on("error", noopWsErrorListener);
   return {
@@ -364,14 +373,16 @@ function attachControlMessageListener(
   onError: (err: Error) => void,
   earlyFrames?: Buffer[],
 ): () => void {
-  let recvBuf = Buffer.alloc(0);
+  let recvBuf = EMPTY_BUF;
   const chunked = new ChunkedFrameAssembler();
   const handler = (data: Buffer) => {
     let messages: EventStreamMessage[];
     try {
       recvBuf = appendWsRecvBuf(recvBuf, data);
       const drained = drainEventStream(recvBuf, 0);
-      if (drained.consumed > 0) recvBuf = recvBuf.subarray(drained.consumed);
+      if (drained.consumed > 0) {
+        recvBuf = drained.consumed >= recvBuf.length ? EMPTY_BUF : recvBuf.subarray(drained.consumed);
+      }
       messages = drained.messages;
     } catch (err) {
       onError(err instanceof Error ? err : new Error(String(err)));
@@ -404,6 +415,7 @@ function attachControlMessageListener(
   }
   return () => {
     ws.off("message", handler);
+    recvBuf = EMPTY_BUF;
     chunked.clear();
   };
 }

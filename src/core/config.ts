@@ -22,6 +22,11 @@ import {
   type SanitizeClientSystemPromptMode,
   type TrustProxyPolicy,
 } from "./types.js";
+import {
+  parseExplicitAttachmentBuildTimeoutMs,
+  resolveAttachmentDlpDeadlineMs,
+  resolveUploadTimeoutMs,
+} from "./upload-timeouts.js";
 
 export function readDotEnvRaw(explicitPath?: string): {
   envFilePath?: string;
@@ -210,6 +215,7 @@ export function loadConfigFromEnv(
   const dashboardPath = normalizeDashboardPath(env.DASHBOARD_PATH);
 
   const resolvedDataDir = resolveGatewayDataDir(env, envFilePath);
+  const attachmentBuildTimeoutMs = parseExplicitAttachmentBuildTimeoutMs(env);
 
   return {
     host: env.HOST?.trim() || "127.0.0.1",
@@ -267,6 +273,9 @@ export function loadConfigFromEnv(
     recordClientIp: parseBoolEnv(env.RECORD_CLIENT_IP, true),
     runIdleTimeoutMs: parseIntEnv(env.RUN_IDLE_TIMEOUT_MS, 10 * 60 * 1000) || 600_000,
     runMaxTimeoutMs: parseIntEnv(env.RUN_MAX_TIMEOUT_MS, 15 * 60 * 1000) || 900_000,
+    uploadTimeoutMs: resolveUploadTimeoutMs(undefined, env),
+    attachmentDlpDeadlineMs: resolveAttachmentDlpDeadlineMs(undefined, env),
+    ...(attachmentBuildTimeoutMs !== undefined ? { attachmentBuildTimeoutMs } : {}),
     warmSessionTtlMs: parseIntEnv(env.WARM_SESSION_TTL_MS, 60 * 60 * 1000) || 3_600_000,
     parkedWsIdleTtlMs: parseIntEnv(env.PARKED_WS_IDLE_TTL_MS, 60 * 60 * 1000) || 3_600_000,
     maxWarmSessions: Math.max(1, parseIntEnv(env.MAX_WARM_SESSIONS, 256)),

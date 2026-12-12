@@ -23,6 +23,7 @@ import {
   WS_FRAME_ENVELOPE_MARGIN_BYTES,
   type QuickAttachment,
 } from "./media-utils.js";
+import { stripTransientRetryHint } from "./prompt-pipeline.js";
 import type { RequestAttachmentCache } from "./request-attachment-cache.js";
 import {
   normalizeCompactionBoilerplateForUpstream,
@@ -30,6 +31,12 @@ import {
   stripHighRiskClientHeaders,
 } from "./tool-bridge.js";
 import { GatewayError, type ParsedProtocolTurn } from "./types.js";
+import {
+  createUploadTimeoutSignal,
+  DEFAULT_ATTACHMENT_BUILD_FILE_TIMEOUT_MS,
+  DEFAULT_ATTACHMENT_BUILD_OOB_TIMEOUT_MS,
+  resolveAttachmentBuildTimeoutMs,
+} from "./upload-timeouts.js";
 
 export const MAX_INLINE_CHUNKS = 12;
 // Empirically calibrated OOB vs inline-first split (Stage 1 PK-4 56-req real-codebase A/B curve):
@@ -84,10 +91,6 @@ export function shouldOffloadPromptToOob(params: {
   return promptJsonBytes > toolThreshold;
 }
 
-function makeUploadTimeoutSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  return signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
-}
-
 function uploadBinaryViaCred(opts: {
   isOAuthAccount: boolean;
   oauthCred?: OAuthCredential;
@@ -98,6 +101,8 @@ function uploadBinaryViaCred(opts: {
   mimeType: string;
   effectiveProxy?: string;
   signal: AbortSignal;
+  uploadTimeoutMs?: number;
+  dlpDeadlineMs?: number;
 }): Promise<QuickFileAttachment> {
   return opts.isOAuthAccount && opts.oauthCred
     ? uploadOAuthBinaryAttachment(
@@ -108,6 +113,7 @@ function uploadBinaryViaCred(opts: {
         opts.mimeType,
         opts.effectiveProxy,
         opts.signal,
+        { uploadTimeoutMs: opts.uploadTimeoutMs, dlpDeadlineMs: opts.dlpDeadlineMs },
       )
     : uploadWebBinaryAttachment(
         opts.webCred!,
@@ -117,6 +123,7 @@ function uploadBinaryViaCred(opts: {
         opts.threadId,
         opts.effectiveProxy,
         opts.signal,
+        { uploadTimeoutMs: opts.uploadTimeoutMs },
       );
 }
 
@@ -130,6 +137,8 @@ function uploadTextViaCred(opts: {
   bytes: Buffer;
   effectiveProxy?: string;
   signal: AbortSignal;
+  uploadTimeoutMs?: number;
+  dlpDeadlineMs?: number;
 }): Promise<QuickFileAttachment> {
   return opts.isOAuthAccount && opts.oauthCred
     ? uploadOAuthTextAttachment(
@@ -139,6 +148,7 @@ function uploadTextViaCred(opts: {
         opts.text,
         opts.effectiveProxy,
         opts.signal,
+        { uploadTimeoutMs: opts.uploadTimeoutMs, dlpDeadlineMs: opts.dlpDeadlineMs },
       )
     : uploadWebBinaryAttachment(
         opts.webCred!,
@@ -148,6 +158,7 @@ function uploadTextViaCred(opts: {
         opts.threadId,
         opts.effectiveProxy,
         opts.signal,
+        { uploadTimeoutMs: opts.uploadTimeoutMs },
       );
 }
 
@@ -166,6 +177,9 @@ export interface TurnAttachmentBuildInput {
   reqAttCache?: RequestAttachmentCache;
   agentMode?: string;
   forceOobArchive?: boolean;
+  uploadTimeoutMs?: number;
+  attachmentDlpDeadlineMs?: number;
+  attachmentBuildTimeoutMs?: number;
 }
 
 export async function buildPromptAndAttachmentsForTurn(
@@ -186,6 +200,9 @@ export async function buildPromptAndAttachmentsForTurn(
     reqAttCache,
     agentMode,
     forceOobArchive,
+    uploadTimeoutMs,
+    attachmentDlpDeadlineMs,
+    attachmentBuildTimeoutMs,
   } = input;
 
   const rawSourceImages = incremental ? (turn.incrementalImages ?? []) : turn.images;
@@ -251,7 +268,15 @@ export async function buildPromptAndAttachmentsForTurn(
       )
       : await resolveNormalizedFiles(sourceFiles, turn.signal);
     if ((isOAuthAccount && oauthCred) || (isWeb && webCred)) {
-      const uploadTimeoutSignal = makeUploadTimeoutSignal(turn.signal, 90_000);
+      const fileBuildTimeoutMs = resolveAttachmentBuildTimeoutMs(DEFAULT_ATTACHMENT_BUILD_FILE_TIMEOUT_MS, {
+        override: attachmentBuildTimeoutMs,
+        uploadTimeoutMs,
+        dlpDeadlineMs: attachmentDlpDeadlineMs,
+      });
+      const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = createUploadTimeoutSignal(
+        turn.signal,
+        fileBuildTimeoutMs,
+      );
       try {
         const uploaded = await mapWithConcurrency(resolvedFiles, 5, async (f) => {
           const doUpload = () =>
@@ -265,6 +290,8 @@ export async function buildPromptAndAttachmentsForTurn(
               mimeType: f.mimeType,
               effectiveProxy,
               signal: uploadTimeoutSignal,
+              uploadTimeoutMs,
+              dlpDeadlineMs: attachmentDlpDeadlineMs,
             });
           return reqAttCache
             ? reqAttCache.getOrUploadAttachment(slotId, threadId, f.buf, doUpload, f.filename, f.mimeType)
@@ -274,6 +301,8 @@ export async function buildPromptAndAttachmentsForTurn(
         for (const fa of uploaded) uploadedNames.push(fa.name);
       } catch (fileErr) {
         throw mapAttachmentUploadError(fileErr, "Failed to upload attached file(s) to AWS Quick", turn.signal);
+      } finally {
+        cleanupUploadTimeout();
       }
     } else {
       for (const f of resolvedFiles) {
@@ -305,7 +334,15 @@ export async function buildPromptAndAttachmentsForTurn(
     if ((isOAuthAccount && oauthCred) || (isWeb && webCred)) {
       const totalRawImgBytes = resolvedImgs.reduce((sum, im) => sum + im.buf.byteLength, 0);
       if (resolvedImgs.length >= 2 || totalRawImgBytes > 20_000) {
-        const uploadTimeoutSignal = makeUploadTimeoutSignal(turn.signal, 90_000);
+        const imgBuildTimeoutMs = resolveAttachmentBuildTimeoutMs(DEFAULT_ATTACHMENT_BUILD_FILE_TIMEOUT_MS, {
+          override: attachmentBuildTimeoutMs,
+          uploadTimeoutMs,
+          dlpDeadlineMs: attachmentDlpDeadlineMs,
+        });
+        const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = createUploadTimeoutSignal(
+          turn.signal,
+          imgBuildTimeoutMs,
+        );
         try {
           const imgAtts = await mapWithConcurrency(resolvedImgs, 5, async (im, idx) => {
             const prepared = reqAttCache
@@ -327,6 +364,8 @@ export async function buildPromptAndAttachmentsForTurn(
                 mimeType: prepared.mimeType,
                 effectiveProxy,
                 signal: uploadTimeoutSignal,
+                uploadTimeoutMs,
+                dlpDeadlineMs: attachmentDlpDeadlineMs,
               });
             return reqAttCache
               ? reqAttCache.getOrUploadAttachment(slotId, threadId, prepared.buf, doUpload)
@@ -341,6 +380,8 @@ export async function buildPromptAndAttachmentsForTurn(
           } else {
             throw mapAttachmentUploadError(imgErr, "Failed to upload image attachment(s) to AWS Quick", turn.signal);
           }
+        } finally {
+          cleanupUploadTimeout();
         }
       }
     }
@@ -426,7 +467,15 @@ export async function buildPromptAndAttachmentsForTurn(
         const suffix = incremental ? `_${crypto.randomUUID().slice(0, 4)}` : "";
         const fileName = `conversation_context_${threadId.slice(0, 8)}${suffix}.txt`;
         const promptBytes = Buffer.from(predictedCombined, "utf8");
-        const uploadTimeoutSignal = makeUploadTimeoutSignal(turn.signal, 105_000);
+        const oobBuildTimeoutMs = resolveAttachmentBuildTimeoutMs(DEFAULT_ATTACHMENT_BUILD_OOB_TIMEOUT_MS, {
+          override: attachmentBuildTimeoutMs,
+          uploadTimeoutMs,
+          dlpDeadlineMs: attachmentDlpDeadlineMs,
+        });
+        const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = createUploadTimeoutSignal(
+          turn.signal,
+          oobBuildTimeoutMs,
+        );
         const doTextUpload = () =>
           uploadTextViaCred({
             isOAuthAccount,
@@ -438,13 +487,18 @@ export async function buildPromptAndAttachmentsForTurn(
             bytes: promptBytes,
             effectiveProxy,
             signal: uploadTimeoutSignal,
+            uploadTimeoutMs,
+            dlpDeadlineMs: attachmentDlpDeadlineMs,
           });
         // Best-effort speculative warm into `reqAttCache`: `finalizePromptChunksAndOutOfBandText`
         // adopts the exact cached upload in 0ms; errors are deferred to finalize so normal fallback runs.
         preUploadOobPromise = reqAttCache!
           .getOrUploadAttachment(slotId, threadId, promptBytes, doTextUpload)
           .then(() => undefined)
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => {
+            cleanupUploadTimeout();
+          });
       }
     }
   }
@@ -495,6 +549,12 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
   forceOobArchive?: boolean;
   inlineCustomPromptMode?: "caller_context" | "raw";
   sandboxRetryNote?: { inline: string; withOob: string };
+  clientToolHijackRetryNote?: { inline: string; withOob: string };
+  isHijackRetry?: boolean;
+  allowCloudSandboxTools?: boolean;
+  uploadTimeoutMs?: number;
+  attachmentDlpDeadlineMs?: number;
+  attachmentBuildTimeoutMs?: number;
 }): Promise<{
   chunks: string[];
   effectiveCustomPrompt: string | null;
@@ -517,6 +577,12 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
     forceOobArchive,
     inlineCustomPromptMode,
     sandboxRetryNote,
+    clientToolHijackRetryNote,
+    isHijackRetry,
+    allowCloudSandboxTools,
+    uploadTimeoutMs,
+    attachmentDlpDeadlineMs,
+    attachmentBuildTimeoutMs,
   } = params;
   const inlineWrapOverheadBytes =
     inlineCustomPromptMode === "caller_context" ? 48 : inlineCustomPromptMode === "raw" ? 8 : 0;
@@ -530,9 +596,9 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
     const currentFrameBudget =
       currentAttBytes > 0 ? Math.max(4_000, MAX_WS_PAYLOAD_UTF8_BYTES - currentAttBytes) : MAX_WS_PAYLOAD_UTF8_BYTES;
     const safeSingleFrameTotal = Math.max(4_096, currentFrameBudget - WS_FRAME_ENVELOPE_MARGIN_BYTES);
-    const inlineRetryReserveBytes = sandboxRetryNote?.inline
-      ? jsonStringUtf8Bytes(sandboxRetryNote.inline) + 4
-      : 0;
+    const inlineRetryReserveBytes =
+      (sandboxRetryNote?.inline ? jsonStringUtf8Bytes(sandboxRetryNote.inline) + 4 : 0) +
+      (clientToolHijackRetryNote?.inline ? jsonStringUtf8Bytes(clientToolHijackRetryNote.inline) + 4 : 0);
     const promptJsonBytes = jsonStringUtf8Bytes(prompt) + inlineRetryReserveBytes;
     const customPromptBytesForOob = jsonStringUtf8Bytes(customPrompt || "");
     const hasClientToolsForOob = turn.tools.length > 0 && turn.toolChoice !== "none";
@@ -553,7 +619,15 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
         forceOobArchive,
       })
     ) {
-      const uploadTimeoutSignal = makeUploadTimeoutSignal(turn.signal, 105_000);
+      const oobBuildTimeoutMs = resolveAttachmentBuildTimeoutMs(DEFAULT_ATTACHMENT_BUILD_OOB_TIMEOUT_MS, {
+        override: attachmentBuildTimeoutMs,
+        uploadTimeoutMs,
+        dlpDeadlineMs: attachmentDlpDeadlineMs,
+      });
+      const { signal: uploadTimeoutSignal, cleanup: cleanupUploadTimeout } = createUploadTimeoutSignal(
+        turn.signal,
+        oobBuildTimeoutMs,
+      );
       try {
         const suffix = isWarmIncremental ? `_${crypto.randomUUID().slice(0, 4)}` : "";
         const fileName = `conversation_context_${threadId.slice(0, 8)}${suffix}.txt`;
@@ -569,6 +643,8 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
             bytes: promptBytes,
             effectiveProxy,
             signal: uploadTimeoutSignal,
+            uploadTimeoutMs,
+            dlpDeadlineMs: attachmentDlpDeadlineMs,
           });
         const fileAtt = reqAttCache
           ? await reqAttCache.getOrUploadAttachment(slotId, threadId, promptBytes, doTextUpload)
@@ -576,6 +652,64 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
         const effectiveOobFileName = fileAtt.name || fileName;
         usedOobArchive = true;
         attachments = [...attachments, fileAtt];
+        // Upgrade `customPrompt` BEFORE budgeting `realPromptRoom` so any appended/expanded note is
+        // accurately accounted for in the single-frame inline excerpt calculation.
+        // 1) If `quick-fast` emitted its attachment-free local scope note before knowing this oversized
+        // turn would offload to an OOB `.txt` archive, extend it so Haiku knows it can read the attached file.
+        if (
+          customPrompt &&
+          customPrompt.includes("Local scope note:") &&
+          !customPrompt.includes("explicitly attached to this turn")
+        ) {
+          customPrompt = customPrompt.replace(
+            "for my local client to run.",
+            "for my local client; read files explicitly attached to this turn directly when I ask about them.",
+          );
+        }
+        // 2) If plain-chat sandbox steering emitted an attachment-free note before OOB upload,
+        // upgrade it so the model is explicitly permitted to inspect the attached OOB archive directly.
+        if (customPrompt) {
+          if (
+            customPrompt.includes(
+              "file, or workspace listing tools; answer directly in text.",
+            )
+          ) {
+            customPrompt = customPrompt.replace(
+              "file, or workspace listing tools; answer directly in text.",
+              "or directory listing tools; inspect only files attached to this message directly (e.g. file_read or ripgrep).",
+            );
+          } else if (
+            customPrompt.includes(
+              "file, or workspace listing tools; follow the requested output format directly.",
+            )
+          ) {
+            customPrompt = customPrompt.replace(
+              "file, or workspace listing tools; follow the requested output format directly.",
+              "or directory listing tools; inspect only files attached to this message directly (e.g. file_read or ripgrep) and follow the requested output format.",
+            );
+          } else if (
+            customPrompt.includes(
+              "without invoking Python, code execution, or workspace tools.",
+            )
+          ) {
+            customPrompt = customPrompt.replace(
+              "without invoking Python, code execution, or workspace tools.",
+              "without running Python/code or workspace listing tools; inspect only files attached to this message directly when needed.",
+            );
+          }
+        }
+        // 3) Attempt-2 client-tool OOB hijack upgrade: explicitly steer away from cloud `run_python`
+        // while keeping direct inspection of the attached OOB archive and `<tool_call>` local actions.
+        if (isHijackRetry && hasClientToolsForOob && !allowCloudSandboxTools) {
+          const hijackOobPref =
+            "Response preference: Please do not call run_python, shell, code execution, or directory listing tools; inspect only files attached to this message directly (e.g. file_read, file_read_pdf, or ripgrep) and format local repository, script, or command actions as <tool_call> blocks.";
+          if (!customPrompt || !customPrompt.includes(hijackOobPref)) {
+            const candidate = customPrompt ? `${customPrompt}\n\n${hijackOobPref}` : hijackOobPref;
+            if (jsonStringUtf8Bytes(candidate) <= MAX_INLINE_CUSTOM_PROMPT_BYTES) {
+              customPrompt = candidate;
+            }
+          }
+        }
         const openingHint =
           overridePromptText === undefined && turn.incrementalUserText
             ? normalizeCompactionBoilerplateForUpstream(
@@ -613,10 +747,13 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
         } else {
           realPromptRoom = Math.max(0, postOobSafeFinalTotal - customPromptBytes - 128);
         }
-        const oobRetrySuffix = sandboxRetryNote?.withOob ? `\n\n${sandboxRetryNote.withOob}` : "";
+        const oobRetryParts = [sandboxRetryNote?.withOob, clientToolHijackRetryNote?.withOob].filter(
+          (s): s is string => Boolean(s),
+        );
+        const oobRetrySuffix = oobRetryParts.length > 0 ? `\n\n${oobRetryParts.join("\n\n")}` : "";
         const oobRetryBytes = oobRetrySuffix ? jsonStringUtf8Bytes(oobRetrySuffix) : 0;
         const effectiveRealPromptRoom = Math.max(0, realPromptRoom - oobRetryBytes);
-        const hasClientTools = turn.tools.length > 0 && turn.toolChoice !== "none";
+        const hasClientTools = hasClientToolsForOob;
         const fitInlineExcerpt = (hint: string | undefined): { lo: number; wrapped: string } => {
           let lo = 0;
           let hi = forceOobArchive ? Math.min(1_500, prompt.length) : Math.min(32_000, prompt.length);
@@ -640,61 +777,27 @@ export async function finalizePromptChunksAndOutOfBandText(params: {
           fitted = fitInlineExcerpt(undefined);
         }
         prompt = oobRetrySuffix ? `${fitted.wrapped}${oobRetrySuffix}` : fitted.wrapped;
-        // If `quick-fast` emitted its attachment-free local scope note before knowing this oversized
-        // turn would offload to an OOB `.txt` archive, extend it so Haiku knows it can read the attached file.
-        if (
-          customPrompt &&
-          customPrompt.includes("Local scope note:") &&
-          !customPrompt.includes("explicitly attached to this turn")
-        ) {
-          customPrompt = customPrompt.replace(
-            "for my local client to run.",
-            "for my local client; read files explicitly attached to this turn directly when I ask about them.",
-          );
-        }
-        // Similarly, if plain-chat sandbox steering emitted an attachment-free note before OOB upload,
-        // upgrade it so the model is explicitly permitted to inspect the attached OOB archive directly.
-        if (customPrompt) {
-          if (
-            customPrompt.includes(
-              "file, or workspace listing tools; answer directly in text.",
-            )
-          ) {
-            customPrompt = customPrompt.replace(
-              "file, or workspace listing tools; answer directly in text.",
-              "or directory listing tools; inspect only files attached to this message directly (e.g. file_read or ripgrep).",
-            );
-          } else if (
-            customPrompt.includes(
-              "file, or workspace listing tools; follow the requested output format directly.",
-            )
-          ) {
-            customPrompt = customPrompt.replace(
-              "file, or workspace listing tools; follow the requested output format directly.",
-              "or directory listing tools; inspect only files attached to this message directly (e.g. file_read or ripgrep) and follow the requested output format.",
-            );
-          } else if (
-            customPrompt.includes(
-              "without invoking Python, code execution, or workspace tools.",
-            )
-          ) {
-            customPrompt = customPrompt.replace(
-              "without invoking Python, code execution, or workspace tools.",
-              "without running Python/code or workspace listing tools; inspect only files attached to this message directly when needed.",
-            );
-          }
-        }
       } catch (uploadErr) {
         const errMsg = uploadErr instanceof Error ? uploadErr.message : String(uploadErr);
         if (!(isWeb && /\((?:inner\s+)?(?:404|405)\)/i.test(errMsg))) {
           throw mapAttachmentUploadError(uploadErr, "Failed to upload oversized context attachment to AWS Quick", turn.signal);
         }
+      } finally {
+        cleanupUploadTimeout();
       }
     }
   }
 
   if (!usedOobArchive && sandboxRetryNote?.inline && !prompt.includes(sandboxRetryNote.inline)) {
     prompt = `${prompt}\n\n${sandboxRetryNote.inline}`;
+  }
+  if (!usedOobArchive && clientToolHijackRetryNote?.inline) {
+    const cleanBase = stripTransientRetryHint(prompt);
+    prompt = cleanBase.includes(clientToolHijackRetryNote.inline)
+      ? cleanBase
+      : cleanBase
+        ? `${cleanBase}\n\n${clientToolHijackRetryNote.inline}`
+        : clientToolHijackRetryNote.inline;
   }
 
   const attachmentsBytes = attachments.length > 0 ? Buffer.byteLength(JSON.stringify(attachments), "utf8") : 0;

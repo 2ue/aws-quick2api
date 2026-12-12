@@ -2,14 +2,75 @@ import crypto from "node:crypto";
 import {
   type FenceState,
   isInsideOpenFence,
-  lruGet,
-  lruSet,
   updateFenceStateForSegment,
 } from "./shared.js";
 
+/**
+ * Forces a flat V8 string copy so a small slice stored in a long-lived LRU cache never retains
+ * a hidden parent `SlicedString` pointer to a 350KB+ system prompt in V8 Old Space.
+ */
+export function detachSlicedString(s: string): string {
+  if (s.length === 0) return s;
+  return Buffer.from(s, "utf8").toString("utf8");
+}
+
 const SYSTEM_REMINDER_OPEN_RE = /<system-reminder>/i;
 const MAX_SYS_PROMPT_CACHE = 256;
-const sanitizedSysPromptCache = new Map<string, string>();
+const MAX_SYS_PROMPT_CACHE_ENTRY_CHARS = 64_000;
+const MAX_SYS_PROMPT_CACHE_TOTAL_CHARS = 4_000_000;
+
+type SanitizedSysPromptCacheEntry =
+  | { unchanged: true }
+  | { unchanged: false; value: string; chars: number };
+
+const sanitizedSysPromptCache = new Map<string, SanitizedSysPromptCacheEntry>();
+let sanitizedSysPromptCacheChars = 0;
+
+function sysPromptCacheDelete(key: string): void {
+  const existing = sanitizedSysPromptCache.get(key);
+  if (!existing) return;
+  sanitizedSysPromptCache.delete(key);
+  if (!existing.unchanged) {
+    sanitizedSysPromptCacheChars = Math.max(0, sanitizedSysPromptCacheChars - existing.chars);
+  }
+}
+
+function sysPromptCacheGet(key: string, original: string): string | undefined {
+  const hit = sanitizedSysPromptCache.get(key);
+  if (hit === undefined) return undefined;
+  sanitizedSysPromptCache.delete(key);
+  sanitizedSysPromptCache.set(key, hit);
+  return hit.unchanged ? original : hit.value;
+}
+
+function sysPromptCacheSet(key: string, original: string, output: string): void {
+  if (output === original) {
+    sysPromptCacheDelete(key);
+    while (sanitizedSysPromptCache.size >= MAX_SYS_PROMPT_CACHE) {
+      const oldest = sanitizedSysPromptCache.keys().next().value;
+      if (oldest === undefined) break;
+      sysPromptCacheDelete(oldest);
+    }
+    sanitizedSysPromptCache.set(key, { unchanged: true });
+    return;
+  }
+  if (output.length > MAX_SYS_PROMPT_CACHE_ENTRY_CHARS) {
+    return;
+  }
+  const flat = detachSlicedString(output);
+  const entryChars = flat.length;
+  sysPromptCacheDelete(key);
+  while (
+    sanitizedSysPromptCache.size >= MAX_SYS_PROMPT_CACHE ||
+    sanitizedSysPromptCacheChars + entryChars > MAX_SYS_PROMPT_CACHE_TOTAL_CHARS
+  ) {
+    const oldest = sanitizedSysPromptCache.keys().next().value;
+    if (oldest === undefined) break;
+    sysPromptCacheDelete(oldest);
+  }
+  sanitizedSysPromptCache.set(key, { unchanged: false, value: flat, chars: entryChars });
+  sanitizedSysPromptCacheChars += entryChars;
+}
 
 /**
  * Unconditionally strip forged/internal client billing headers (e.g. `x-anthropic-billing-header`)
@@ -702,7 +763,7 @@ export function sanitizeClientSystemPromptForQuick(systemPrompt: string, hasTool
     ? `q:${crypto.createHash("sha256").update(systemPrompt).digest("hex")}`
     : "";
   if (cacheKey) {
-    const hit = lruGet(sanitizedSysPromptCache, cacheKey);
+    const hit = sysPromptCacheGet(cacheKey, systemPrompt);
     if (hit !== undefined) return hit;
   }
   const normalized = normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(systemPrompt));
@@ -856,7 +917,7 @@ export function sanitizeClientSystemPromptForQuick(systemPrompt: string, hasTool
     );
   const replaced = unmaskFences(replacedMasked);
   const res = replaced === systemPrompt ? systemPrompt : replaced.replace(/^\n+/, "").trim();
-  if (cacheKey) lruSet(sanitizedSysPromptCache, cacheKey, res, MAX_SYS_PROMPT_CACHE);
+  if (cacheKey) sysPromptCacheSet(cacheKey, systemPrompt, res);
   return res;
 }
 
@@ -876,7 +937,7 @@ export function deepSanitizeClientSystemPrompt(systemPrompt: string): string {
     ? `d:${crypto.createHash("sha256").update(systemPrompt).digest("hex")}`
     : "";
   if (cacheKey) {
-    const hit = lruGet(sanitizedSysPromptCache, cacheKey);
+    const hit = sysPromptCacheGet(cacheKey, systemPrompt);
     if (hit !== undefined) return hit;
   }
   let text = normalizeSystemReminderTagsForUpstream(stripHighRiskClientHeaders(systemPrompt));
@@ -950,7 +1011,7 @@ export function deepSanitizeClientSystemPrompt(systemPrompt: string): string {
   text = sanitizeClientSystemPromptForQuick(text, true);
 
   const out = text.replace(/\n{3,}/g, "\n\n").trim();
-  if (cacheKey) lruSet(sanitizedSysPromptCache, cacheKey, out, MAX_SYS_PROMPT_CACHE);
+  if (cacheKey) sysPromptCacheSet(cacheKey, systemPrompt, out);
   return out;
 }
 

@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { resolveUploadTimeoutMs } from "../core/upload-timeouts.js";
 import { fetchViaOptionalProxy } from "../utils/proxy-agent.js";
 import { formatQbsErrorField, normalizeOAuthUploadContentType, type QuickFileAttachment } from "./oauth-client.js";
 import type { CloudSessionMeta, QuickQuotaUsage } from "./types.js";
@@ -159,6 +160,7 @@ async function callWebQbsProxy(
   bodyObj: Record<string, unknown> = {},
   proxyUrl?: string,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<unknown> {
   const mbtcEnc = encodeURIComponent(cred.mbtc);
   const workingSessionId = crypto.randomUUID();
@@ -188,7 +190,7 @@ async function callWebQbsProxy(
         ...(signal ? { signal } : {}),
       },
       proxyUrl,
-      { maxRetries: attempt === 0 ? 1 : 0 },
+      { maxRetries: attempt === 0 ? 1 : 0, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
     );
     if (
       attempt === 0 &&
@@ -309,7 +311,9 @@ export async function uploadWebBinaryAttachment(
   threadId: string,
   proxyUrl?: string,
   signal?: AbortSignal,
+  opts?: { uploadTimeoutMs?: number },
 ): Promise<QuickFileAttachment> {
+  const uploadTimeoutMs = resolveUploadTimeoutMs(opts?.uploadTimeoutMs);
   const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   if (buf.byteLength === 0) {
     throw new Error("AWS Quick Web attachment upload rejected: empty file (0 bytes).");
@@ -353,7 +357,7 @@ export async function uploadWebBinaryAttachment(
         ...(signal ? { signal } : {}),
       },
       proxyUrl,
-      { maxRetries: attempt === 0 ? 1 : 0, timeoutMs: 60_000 },
+      { maxRetries: attempt === 0 ? 1 : 0, timeoutMs: uploadTimeoutMs },
     );
     if (
       attempt === 0 &&
@@ -387,6 +391,7 @@ export async function uploadWebBinaryAttachment(
     throw new Error("AWS Quick Web attachment upload response missing attachmentId.");
   }
 
+  const bindTimeoutMs = Math.max(20_000, Math.min(uploadTimeoutMs, 120_000));
   const bindData = (await callWebQbsProxy(
     cred,
     `files/upload/${encodeURIComponent(threadId)}`,
@@ -394,6 +399,7 @@ export async function uploadWebBinaryAttachment(
     { attachmentId },
     proxyUrl,
     signal,
+    bindTimeoutMs,
   )) as { path?: string; workspace_path?: string; name?: string; files?: Array<{ path?: string }> };
 
   const serverPath = bindData?.path || bindData?.files?.[0]?.path;

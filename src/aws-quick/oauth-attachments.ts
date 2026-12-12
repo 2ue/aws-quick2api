@@ -1,4 +1,8 @@
 import crypto from "node:crypto";
+import {
+  resolveAttachmentDlpDeadlineMs,
+  resolveUploadTimeoutMs,
+} from "../core/upload-timeouts.js";
 import { fetchViaOptionalProxy } from "../utils/proxy-agent.js";
 import { callOAuthQbsEvent } from "./oauth-qbs.js";
 import {
@@ -64,12 +68,30 @@ export function evaluateDlpPollResponse(dlpJson: {
   return { state: "pending" };
 }
 
-const MAX_DLP_POLL_ATTEMPTS = 70;
-const DLP_POLL_DEADLINE_MS = 60_000;
+const MIN_DLP_POLL_ATTEMPTS = 70;
 const DLP_POLL_BACKOFF_SCHEDULE_MS = [150, 200, 250, 350, 500, 750, 1_000] as const;
 
 function dlpPollDelayForAttempt(pollIndex: number): number {
   return DLP_POLL_BACKOFF_SCHEDULE_MS[Math.min(pollIndex, DLP_POLL_BACKOFF_SCHEDULE_MS.length - 1)]!;
+}
+
+function throwIfAborted(signal: AbortSignal | undefined, fallbackMessage: string): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error && signal.reason.name === "TimeoutError") {
+    throw signal.reason;
+  }
+  throw new Error(fallbackMessage);
+}
+
+async function sleepWithTimeoutAwareAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  try {
+    await sleepWithAbort(ms, signal);
+  } catch (err) {
+    if (signal?.aborted && signal.reason instanceof Error && signal.reason.name === "TimeoutError") {
+      throw signal.reason;
+    }
+    throw err;
+  }
 }
 
 /**
@@ -234,8 +256,12 @@ export async function uploadOAuthBinaryAttachment(
   mimeType: string,
   proxyUrl?: string,
   signal?: AbortSignal,
+  opts?: { uploadTimeoutMs?: number; dlpDeadlineMs?: number },
 ): Promise<QuickFileAttachment> {
-  if (signal?.aborted) throw new Error("Attachment upload aborted by client.");
+  throwIfAborted(signal, "Attachment upload aborted by client.");
+  const uploadTimeoutMs = resolveUploadTimeoutMs(opts?.uploadTimeoutMs);
+  const dlpDeadlineMs = resolveAttachmentDlpDeadlineMs(opts?.dlpDeadlineMs);
+  const maxDlpPolls = Math.max(MIN_DLP_POLL_ATTEMPTS, Math.ceil(dlpDeadlineMs / 1_000) + 15);
   let { accessToken } = await resolveOAuthAccessToken(cred, false, proxyUrl);
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(content);
   if (buf.byteLength === 0) {
@@ -253,7 +279,7 @@ export async function uploadOAuthBinaryAttachment(
   let upRes!: Awaited<ReturnType<typeof fetchViaOptionalProxy>>;
   let refreshedOnUpload401 = false;
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (signal?.aborted) throw new Error("Attachment upload aborted by client.");
+    throwIfAborted(signal, "Attachment upload aborted by client.");
     upRes = await fetchViaOptionalProxy(
       upUrl,
       {
@@ -268,7 +294,7 @@ export async function uploadOAuthBinaryAttachment(
         ...(signal ? { signal } : {}),
       },
       proxyUrl,
-      { maxRetries: attempt === 0 ? 1 : 0, timeoutMs: 60_000 },
+      { maxRetries: attempt === 0 ? 1 : 0, timeoutMs: uploadTimeoutMs },
     );
     if (upRes.status === 401 && !refreshedOnUpload401) {
       await upRes.text().catch(() => "");
@@ -279,7 +305,7 @@ export async function uploadOAuthBinaryAttachment(
     }
     if ((upRes.status === 429 || upRes.status >= 500) && attempt < 2) {
       await upRes.text().catch(() => "");
-      await sleepWithAbort(400 * (attempt + 1) + Math.floor(Math.random() * 250), signal);
+      await sleepWithTimeoutAwareAbort(400 * (attempt + 1) + Math.floor(Math.random() * 250), signal);
       continue;
     }
     break;
@@ -299,15 +325,15 @@ export async function uploadOAuthBinaryAttachment(
     throw new Error("upload-attachment returned empty attachmentId");
   }
 
-  // Step 2: Poll DLP status (fast initial ramp 150->1000ms capped by 60s wall-clock deadline;
+  // Step 2: Poll DLP status (fast initial ramp 150->1000ms capped by configurable wall-clock deadline;
   // transient 429/5xx/network jitter retries; terminal FAILED/ERROR/BLOCK or timeout throws cleanly).
   const dlpUrl = `https://${cred.wsHost}/integration/quick-work/attachment-dlp-status?attachmentId=${encodeURIComponent(attachmentId)}`;
-  const dlpDeadline = Date.now() + DLP_POLL_DEADLINE_MS;
+  const dlpDeadline = Date.now() + dlpDeadlineMs;
   let dlpReady = false;
   let refreshedOnDlp401 = false;
   let consecutiveNetErrs = 0;
-  for (let poll = 0; poll < MAX_DLP_POLL_ATTEMPTS && Date.now() < dlpDeadline; poll += 1) {
-    if (signal?.aborted) throw new Error("Attachment DLP poll aborted by client.");
+  for (let poll = 0; poll < maxDlpPolls && Date.now() < dlpDeadline; poll += 1) {
+    throwIfAborted(signal, "Attachment DLP poll aborted by client.");
     let dlpRes: Awaited<ReturnType<typeof fetchViaOptionalProxy>>;
     try {
       dlpRes = await fetchViaOptionalProxy(
@@ -327,9 +353,9 @@ export async function uploadOAuthBinaryAttachment(
       consecutiveNetErrs = 0;
     } catch (err) {
       consecutiveNetErrs += 1;
-      if (signal?.aborted || consecutiveNetErrs >= 3 || poll + 1 >= MAX_DLP_POLL_ATTEMPTS || Date.now() >= dlpDeadline) throw err;
+      if (signal?.aborted || consecutiveNetErrs >= 3 || poll + 1 >= maxDlpPolls || Date.now() >= dlpDeadline) throw err;
       const delayMs = consecutiveNetErrs === 1 ? 100 : 750 + Math.floor(Math.random() * 750);
-      await sleepWithAbort(delayMs, signal);
+      await sleepWithTimeoutAwareAbort(delayMs, signal);
       continue;
     }
 
@@ -341,11 +367,11 @@ export async function uploadOAuthBinaryAttachment(
     }
     if (dlpRes.status === 429 || dlpRes.status >= 500) {
       await dlpRes.text().catch(() => "");
-      if (poll + 1 >= MAX_DLP_POLL_ATTEMPTS || Date.now() >= dlpDeadline) {
+      if (poll + 1 >= maxDlpPolls || Date.now() >= dlpDeadline) {
         throw new Error(`attachment-dlp-status failed (${dlpRes.status})`);
       }
       const jitterMs = 750 + Math.floor(Math.random() * 750);
-      await sleepWithAbort(jitterMs, signal);
+      await sleepWithTimeoutAwareAbort(jitterMs, signal);
       continue;
     }
     if (!dlpRes.ok) {
@@ -371,15 +397,16 @@ export async function uploadOAuthBinaryAttachment(
       break;
     }
     const remainingMs = dlpDeadline - Date.now();
-    if (poll + 1 < MAX_DLP_POLL_ATTEMPTS && remainingMs > 0) {
-      await sleepWithAbort(Math.min(dlpPollDelayForAttempt(poll), remainingMs), signal);
+    if (poll + 1 < maxDlpPolls && remainingMs > 0) {
+      await sleepWithTimeoutAwareAbort(Math.min(dlpPollDelayForAttempt(poll), remainingMs), signal);
     }
   }
   if (!dlpReady) {
-    throw new Error(`Attachment DLP scan timed out after ${Math.round(DLP_POLL_DEADLINE_MS / 1000)}s.`);
+    throw new Error(`Attachment DLP scan timed out after ${Math.round(dlpDeadlineMs / 1000)}s.`);
   }
 
   // Step 3: Bind attachment to the session workspace via qbs-event `files/upload/{threadId}`
+  const bindTimeoutMs = Math.max(20_000, Math.min(uploadTimeoutMs, 120_000));
   const bindData = (await callOAuthQbsEvent(
     cred,
     `files/upload/${threadId}`,
@@ -387,6 +414,8 @@ export async function uploadOAuthBinaryAttachment(
     { attachmentId },
     proxyUrl,
     signal,
+    undefined,
+    bindTimeoutMs,
   )) as { path?: string; files?: Array<{ path?: string }> };
   const serverPath = String(bindData?.path || bindData?.files?.[0]?.path || "").trim();
   if (!serverPath) {
@@ -415,6 +444,7 @@ export async function uploadOAuthTextAttachment(
   textContent: string,
   proxyUrl?: string,
   signal?: AbortSignal,
+  opts?: { uploadTimeoutMs?: number; dlpDeadlineMs?: number },
 ): Promise<QuickFileAttachment> {
   return uploadOAuthBinaryAttachment(
     cred,
@@ -424,6 +454,7 @@ export async function uploadOAuthTextAttachment(
     "text/plain",
     proxyUrl,
     signal,
+    opts,
   );
 }
 

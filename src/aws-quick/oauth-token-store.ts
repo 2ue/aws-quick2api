@@ -55,6 +55,28 @@ interface CachedOAuthTokenEntry {
   supersededRefreshTokens?: Set<string>;
 }
 
+const MAX_OAUTH_CACHE_ENTRIES = 1024;
+const MAX_WS_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const EMPTY_BUF = Buffer.alloc(0);
+
+function setBoundedMapEntry<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries = MAX_OAUTH_CACHE_ENTRIES,
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else {
+    while (map.size >= maxEntries) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+  map.set(key, value);
+}
+
 const tokenCache = new Map<string, CachedOAuthTokenEntry>();
 const inFlightRefresh = new Map<string, Promise<{ accessToken: string; expiresAt: number; rotatedRefreshToken?: string }>>();
 const identityCache = new Map<string, OAuthUserIdentity>();
@@ -64,7 +86,7 @@ const IDENTITY_WS_TIMEOUT_MS = 2_200;
 const IDENTITY_WS_PROXY_TIMEOUT_MS = 6_000;
 
 export function seedOAuthTokenCacheEntry(clientId: string, entry: { accessToken: string; refreshToken: string; expiresAt: number }): void {
-  tokenCache.set(clientId, { ...entry });
+  setBoundedMapEntry(tokenCache, clientId, { ...entry });
 }
 
 export function cacheOAuthUserIdentity(clientId: string, info: OAuthUserIdentity): void {
@@ -82,7 +104,7 @@ export function cacheOAuthUserIdentity(clientId: string, info: OAuthUserIdentity
     identityNegativeCache.delete(clientId);
   }
   if (next.email || next.name || next.accountId) {
-    identityCache.set(clientId, next);
+    setBoundedMapEntry(identityCache, clientId, next);
   }
 }
 
@@ -95,7 +117,7 @@ const supersededRefreshTokensByClient = new Map<string, Set<string>>();
 
 function bumpTokenCacheGeneration(clientId: string): number {
   const next = (tokenCacheGeneration.get(clientId) ?? 0) + 1;
-  tokenCacheGeneration.set(clientId, next);
+  setBoundedMapEntry(tokenCacheGeneration, clientId, next);
   return next;
 }
 
@@ -126,7 +148,7 @@ export function syncOAuthTokenCacheFromCredential(cred: OAuthCredential): void {
     existingSuperseded.delete(cred.refreshToken);
   }
   if (cred.accessToken && typeof cred.expiresAt === "number" && cred.expiresAt > Date.now() + 60_000) {
-    tokenCache.set(cred.clientId, {
+    setBoundedMapEntry(tokenCache, cred.clientId, {
       accessToken: cred.accessToken,
       refreshToken: cred.refreshToken,
       expiresAt: cred.expiresAt,
@@ -168,7 +190,7 @@ export async function fetchOAuthUserIdentity(
       accountId: cred.accountId,
     };
     identityNegativeCache.delete(cred.clientId);
-    identityCache.set(cred.clientId, info);
+    setBoundedMapEntry(identityCache, cred.clientId, info);
     return info;
   }
   const negUntil = identityNegativeCache.get(cred.clientId);
@@ -198,7 +220,7 @@ export async function fetchOAuthUserIdentity(
 
     const user = await new Promise<OAuthUserIdentity | null>((resolve) => {
       let settled = false;
-      let buf: Buffer = Buffer.alloc(0);
+      let buf: Buffer = EMPTY_BUF;
       const ws = new WebSocket(wsUrl, {
         ...(agent ? { agent } : {}),
         headers: {
@@ -211,6 +233,8 @@ export async function fetchOAuthUserIdentity(
           "X-Working-Session-Id": workingSessionId,
         },
         handshakeTimeout: handshakeTimeoutMs,
+        maxPayload: MAX_WS_PAYLOAD_BYTES,
+        perMessageDeflate: false,
       });
       ws.on("error", () => { });
       const finish = (val: OAuthUserIdentity | null) => {
@@ -248,9 +272,11 @@ export async function fetchOAuthUserIdentity(
       ws.on("message", (data) => {
         try {
           const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-          buf = Buffer.concat([buf, chunk]);
+          buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
           const drained = drainEventStream(buf);
-          buf = buf.subarray(drained.consumed);
+          if (drained.consumed > 0) {
+            buf = drained.consumed >= buf.length ? EMPTY_BUF : buf.subarray(drained.consumed);
+          }
           for (const frame of drained.messages) {
             const dec = decodeCloudOutputFrame(frame);
             if (dec?.type === "event" && dec.data && typeof dec.data === "object") {
@@ -294,12 +320,12 @@ export async function fetchOAuthUserIdentity(
       cacheOAuthUserIdentity(cred.clientId, merged);
     }
     if ((!merged?.email || !merged?.accountId) && cred.clientId) {
-      identityNegativeCache.set(cred.clientId, Date.now() + IDENTITY_NEGATIVE_CACHE_TTL_MS);
+      setBoundedMapEntry(identityNegativeCache, cred.clientId, Date.now() + IDENTITY_NEGATIVE_CACHE_TTL_MS);
     }
     return merged;
   } catch {
     if (cred.clientId) {
-      identityNegativeCache.set(cred.clientId, Date.now() + IDENTITY_NEGATIVE_CACHE_TTL_MS);
+      setBoundedMapEntry(identityNegativeCache, cred.clientId, Date.now() + IDENTITY_NEGATIVE_CACHE_TTL_MS);
     }
     return fallback;
   }
@@ -485,7 +511,7 @@ export async function resolveOAuthAccessToken(
           refreshToken: cred.refreshToken,
           expiresAt: cred.expiresAt,
         };
-        tokenCache.set(cred.clientId, cached);
+        setBoundedMapEntry(tokenCache, cred.clientId, cached);
       } else {
         tokenCache.delete(cred.clientId);
         cached = undefined;
@@ -553,7 +579,7 @@ export async function resolveOAuthAccessToken(
             if (curCached.supersededRefreshTokens && curCached.supersededRefreshTokens.size > 0) {
               const saved = supersededRefreshTokensByClient.get(cred.clientId) ?? new Set<string>();
               for (const tok of curCached.supersededRefreshTokens) saved.add(tok);
-              supersededRefreshTokensByClient.set(cred.clientId, saved);
+              setBoundedMapEntry(supersededRefreshTokensByClient, cred.clientId, saved);
             }
             tokenCache.delete(cred.clientId);
           }
@@ -585,9 +611,9 @@ export async function resolveOAuthAccessToken(
       }
       if ((tokenCacheGeneration.get(cred.clientId) ?? 0) === startedGen) {
         if (superseded.size > 0) {
-          supersededRefreshTokensByClient.set(cred.clientId, new Set(superseded));
+          setBoundedMapEntry(supersededRefreshTokensByClient, cred.clientId, new Set(superseded));
         }
-        tokenCache.set(cred.clientId, {
+        setBoundedMapEntry(tokenCache, cred.clientId, {
           accessToken: data.accessToken,
           refreshToken: nextRefresh,
           expiresAt: nextExpiry,

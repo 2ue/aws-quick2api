@@ -1,5 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readDotEnvRaw, resolveGatewayDataDir } from "./core/config.js";
@@ -20,6 +21,39 @@ export interface BootTarget {
   entryPath: string;
   releaseDir?: string;
   isPendingVerification: boolean;
+}
+
+export const MIN_CHILD_HEAP_LIMIT_MB = 256;
+export const MAX_CHILD_HEAP_LIMIT_MB = 8192;
+
+/**
+ * Resolves the adaptive V8 `--max-old-space-size` ceiling (in MB) for supervised child workers.
+ * - Explicit `MAX_OLD_SPACE_SIZE_MB` env override is clamped to `[256, 8192]`.
+ * - Otherwise scales to 30% of host RAM, clamped to `[512, 1536]`.
+ */
+export function resolveChildHeapLimitMb(
+  env: NodeJS.ProcessEnv = process.env,
+  totalMemBytes: number = os.totalmem(),
+): number {
+  const raw = (env.MAX_OLD_SPACE_SIZE_MB || "").trim();
+  if (raw) {
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(MIN_CHILD_HEAP_LIMIT_MB, Math.min(MAX_CHILD_HEAP_LIMIT_MB, parsed));
+    }
+  }
+  const totalMb =
+    Number.isFinite(totalMemBytes) && totalMemBytes > 0 ? totalMemBytes / (1024 * 1024) : 0;
+  return Math.max(512, Math.min(1536, Math.floor(totalMb * 0.30)));
+}
+
+function hasExplicitHeapLimitFlag(execArgv: readonly string[], nodeOptions?: string): boolean {
+  const flagRe = /^--max[-_]old[-_]space[-_]size(?:=|$)/;
+  if (execArgv.some((arg) => flagRe.test(arg))) return true;
+  if (nodeOptions && /(?:^|\s)--max[-_]old[-_]space[-_]size(?:=|\s|$)/.test(nodeOptions)) {
+    return true;
+  }
+  return false;
 }
 
 export function resolveBootTarget(opts: {
@@ -181,15 +215,22 @@ export async function runBootstrapSupervisor(opts: BootstrapSupervisorOptions): 
           isPendingVerification: false,
         };
       }
-      const childEnv: NodeJS.ProcessEnv = {
+      const baseChildEnv: NodeJS.ProcessEnv = {
         ...(opts.baseEnv ?? process.env),
         ...(opts.extraEnv ?? {}),
+      };
+      const childEnv: NodeJS.ProcessEnv = {
+        ...baseChildEnv,
+        MALLOC_ARENA_MAX: baseChildEnv.MALLOC_ARENA_MAX || "2",
         AWS_QUICK_SUPERVISED: "1",
         AWS_QUICK_BUILTIN_ROOT: builtin.appRoot,
         AWS_QUICK_BUILTIN_VERSION: builtin.version,
         AWS_QUICK_ACTIVE_RELEASE_DIR: target.releaseDir ?? "",
         AWS_QUICK_UPDATES_DATA_DIR: resolvedDataDir,
       };
+      const childExecArgv = hasExplicitHeapLimitFlag(process.execArgv, childEnv.NODE_OPTIONS)
+        ? [...process.execArgv]
+        : [...process.execArgv, `--max-old-space-size=${resolveChildHeapLimitMb(childEnv)}`];
 
       const outcome = await new Promise<{
         code: number | null;
@@ -211,6 +252,7 @@ export async function runBootstrapSupervisor(opts: BootstrapSupervisorOptions): 
           cwd: process.cwd(),
           env: childEnv,
           stdio: "inherit",
+          execArgv: childExecArgv,
         });
         activeChild = child;
 
@@ -408,10 +450,18 @@ if (isMain) {
   const hintGrace = Number.parseInt(mergedHints.SELF_UPDATE_HEALTHY_MS || "", 10);
   const healthyGraceMs = Number.isFinite(hintGrace) && hintGrace >= 0 ? hintGrace : undefined;
   const builtinAppRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const extraEnv: Record<string, string> = {};
+  if (!baseEnv.MAX_OLD_SPACE_SIZE_MB && dotEnvValues.MAX_OLD_SPACE_SIZE_MB) {
+    extraEnv.MAX_OLD_SPACE_SIZE_MB = dotEnvValues.MAX_OLD_SPACE_SIZE_MB;
+  }
+  if (!baseEnv.MALLOC_ARENA_MAX && dotEnvValues.MALLOC_ARENA_MAX) {
+    extraEnv.MALLOC_ARENA_MAX = dotEnvValues.MALLOC_ARENA_MAX;
+  }
   runBootstrapSupervisor({
     dataDir,
     builtinAppRoot,
     baseEnv,
+    ...(Object.keys(extraEnv).length > 0 ? { extraEnv } : {}),
     ...(healthyGraceMs !== undefined ? { healthyGraceMs } : {}),
   })
     .then((code) => process.exit(code))

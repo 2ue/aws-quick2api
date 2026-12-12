@@ -91,4 +91,14 @@ export class RequestAttachmentCache {
     this.uploadedByScopeAndHash.set(key, inflight);
     return inflight;
   }
+
+  /**
+   * Releases decoded raw file/image Buffers and transcoded image Promises once streaming
+   * starts or the turn completes so large binary buffers are not pinned on heap during long streams.
+   */
+  clearRawBuffers(): void {
+    this.rawFilesByKey.clear();
+    this.rawImagesByKey.clear();
+    this.preparedImagesByHash.clear();
+  }
 }
