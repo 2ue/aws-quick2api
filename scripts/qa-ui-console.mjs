@@ -117,8 +117,6 @@ const stateSettings = {
   incognitoMode: true,
   taskLaneEnabled: true,
   taskLaneStateful: true,
-  taskLaneAnchorType: "scheduled",
-  autoDisableAccountExtensions: false,
   autoEnsureCodingAgent: true,
   customAgentPrompt: "",
   customAgentPromptBaseHash: "",
@@ -570,26 +568,6 @@ const server = http.createServer((req, res) => {
     else finish();
     return;
   }
-  if (p === "/v1/admin/account-extensions" && req.method === "GET") {
-    const accounts = {};
-    for (let idx = 0; idx < pool.length; idx++) {
-      const slot = pool[idx];
-      accounts[slot.slotId] = idx % 2 === 0
-        ? { skillsEnabled: 0, skillsTotal: 4, connectorsEnabled: 0, connectorsTotal: 20 }
-        : { skillsEnabled: 2, skillsTotal: 4, connectorsEnabled: 12, connectorsTotal: 20 };
-    }
-    return sendJson({ object: "gateway.account_extensions", accounts });
-  }
-  if (p === "/v1/admin/account-extensions/disable" && req.method === "POST") {
-    return sendJson({
-      object: "gateway.account_extensions_disabled",
-      accounts: [],
-      disabledSkills: 2,
-      disabledConnectors: 12,
-      failed: 0,
-      stillEnabled: [],
-    });
-  }
   if (p === "/v1/admin/keys/sync-agents" && req.method === "POST") {
     let body = "";
     req.on("data", (c) => { body += c; });
@@ -744,6 +722,44 @@ try {
             problems.push("Desktop 1440px table-wrap#" + idx + " overflows horizontally: sw=" + tw.scrollWidth + " > cw=" + tw.clientWidth);
           }
         });
+        // 2b. Desktop >=1400px Visual Density & Cross-Page Layout Uniformity Gates
+        // - Single-row filter toolbar: forbid double-stacked chip bars & enforce .batch-bar height <= 56px
+        if (document.querySelectorAll(".quick-chips-bar").length > 0) {
+          problems.push("Desktop 1440px forbids separate .quick-chips-bar row (merge chips into single .batch-bar row)");
+        }
+        document.querySelectorAll(".batch-bar").forEach((bar, idx) => {
+          if (!isVisible(bar)) return;
+          const br = bar.getBoundingClientRect();
+          if (br.height > 56) {
+            problems.push("Desktop 1440px .batch-bar#" + idx + " wrapped past single-row height (>56px): h=" + br.height.toFixed(1));
+          }
+        });
+        // - Compact row height parity: Credentials <= 74px avg, Logs <= 66px avg
+        const checkAvgRowHeight = (tbodyId, maxH) => {
+          const tb = document.getElementById(tbodyId);
+          if (!tb || !isVisible(tb)) return;
+          const rows = Array.from(tb.querySelectorAll("tr:not(.vscroll-spacer)")).filter((r) => isVisible(r) && r.querySelectorAll("td").length > 1);
+          if (!rows.length) return;
+          const avg = rows.reduce((sum, r) => sum + r.getBoundingClientRect().height, 0) / rows.length;
+          if (avg > maxH) {
+            problems.push("Desktop 1440px #" + tbodyId + " rows too tall (avg " + avg.toFixed(1) + "px > " + maxH + "px)");
+          }
+        };
+        checkAvgRowHeight("credTableBody", 74);
+        checkAvgRowHeight("logsTableBody", 66);
+        // - Uniform right-edge ops-row width across all visible credential rows (<= 4px spread)
+        const credTb = document.getElementById("credTableBody");
+        if (credTb && isVisible(credTb)) {
+          const opsWidths = Array.from(credTb.querySelectorAll("tr:not(.vscroll-spacer) .ops-row"))
+            .filter(isVisible)
+            .map((el) => el.getBoundingClientRect().width);
+          if (opsWidths.length >= 2) {
+            const spread = Math.max(...opsWidths) - Math.min(...opsWidths);
+            if (spread > 4) {
+              problems.push("Desktop 1440px #credTableBody .ops-row width inconsistent across rows: spread=" + spread.toFixed(1) + "px");
+            }
+          }
+        }
       }
 
       // 3. Standard buttons: single-line height, no text spilling outside button box, no viewport clipping

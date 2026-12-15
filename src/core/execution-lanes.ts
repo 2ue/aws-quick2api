@@ -9,7 +9,6 @@ import type { ParsedProtocolTurn } from "./types.js";
 export interface ExecutionLaneRuntimeConfig {
   taskLaneEnabled?: boolean;
   taskLaneStateful?: boolean;
-  taskLaneAnchorType?: "scheduled" | "monitor";
   taskLaneAnchorPrompt?: string;
   taskLaneToolSpecEvery?: number;
 }

@@ -282,10 +282,6 @@ export interface GatewayConfig {
   taskLaneEnabled?: boolean;
   /** Opus 5.5 stateful warm-session toggle (`TASK_LANE_STATEFUL`, default true; hot-reloadable). */
   taskLaneStateful?: boolean;
-  /** Task-lane anchor runtime type (`TASK_LANE_ANCHOR_TYPE`: `"scheduled"` default | `"monitor"`). */
-  taskLaneAnchorType?: "scheduled" | "monitor";
-  /** Automatically disable built-in AWS Quick skills & connectors per account (`AUTO_DISABLE_ACCOUNT_EXTENSIONS`, default false). */
-  autoDisableAccountExtensions?: boolean;
   /** Return official OpenAI/Anthropic refusal structures and strip internal `[upstream: ...]` details on content filter hits (`CLIENT_SAFE_FILTER_ERROR`, default false). */
   clientSafeFilterError?: boolean;
   /** Optional opt-in model fallback map when content filter blocks before output (`CONTENT_FILTER_FALLBACK_MODELS`, e.g. `quick-opus55:quick-balanced`). */

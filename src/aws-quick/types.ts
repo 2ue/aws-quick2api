@@ -32,6 +32,8 @@ export interface ModelSelection {
   thinkingEffort: QuickThinkingEffort;
   /** True when caller explicitly set thinking/effort (via model suffix/brackets or request body). */
   explicitThinkingEffort?: boolean;
+  /** True when `thinking: { type: "adaptive", display: "omitted" }` was sent implicitly without explicit effort. */
+  implicitAdaptiveOmitted?: boolean;
   /** Execution lane resolved from the model catalog (see `SDKModel.lane`). */
   lane?: GatewayLane;
 }

@@ -3,8 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { buildConnectorDenyPayload } from "../src/aws-quick/account-extensions.js";
-import { isGatewayAnchorName, parseTaskLaneAgentType } from "../src/aws-quick/scheduled-anchor.js";
+import {
+  clearAllScheduledAnchorCaches,
+  ensureScheduledAnchor,
+  forgetScheduledAnchor,
+  formatScheduledAnchorName,
+  isGatewayAnchorName,
+  normalizeScheduledAnchorThinkingEffort,
+  TASK_LANE_ANCHOR_PROMPT,
+} from "../src/aws-quick/scheduled-anchor.js";
 import {
   isRetryableBuiltInContentFilterError,
   isStochasticContentFilterError,
@@ -440,17 +447,154 @@ describe("v0.1.41 Issue #30 — OS/Shell Preservation & Linux Refusal Guard", ()
   });
 });
 
-describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account Extensions", () => {
-  it("parses TASK_LANE_ANCHOR_TYPE with safe scheduled default and matches monitor anchor names", () => {
-    assert.equal(parseTaskLaneAgentType(undefined), "scheduled");
-    assert.equal(parseTaskLaneAgentType(""), "scheduled");
-    assert.equal(parseTaskLaneAgentType("unknown"), "scheduled");
-    assert.equal(parseTaskLaneAgentType("monitor"), "monitor");
-    assert.equal(parseTaskLaneAgentType("  MONITOR "), "monitor");
+describe("v0.1.41+ Task Lane lazy scheduled thinking anchors (off/medium/high) and legacy monitor cleanup compat", () => {
+  it("normalizes scheduled anchor thinkingEffort, formats anchor names, and matches current + legacy gateway anchor names", () => {
+    assert.equal(normalizeScheduledAnchorThinkingEffort(undefined), "off");
+    assert.equal(normalizeScheduledAnchorThinkingEffort(""), "off");
+    assert.equal(normalizeScheduledAnchorThinkingEffort("off"), "off");
+    assert.equal(normalizeScheduledAnchorThinkingEffort("bogus"), "off");
+    assert.equal(normalizeScheduledAnchorThinkingEffort("low"), "medium");
+    assert.equal(normalizeScheduledAnchorThinkingEffort("medium"), "medium");
+    assert.equal(normalizeScheduledAnchorThinkingEffort("HIGH"), "high");
+    assert.equal(normalizeScheduledAnchorThinkingEffort("max"), "high");
+
+    assert.equal(formatScheduledAnchorName("q2a-opus-anchor", "off"), "q2a-opus-anchor");
+    assert.equal(formatScheduledAnchorName("q2a-opus-anchor", "medium"), "q2a-opus-anchor-medium");
+    assert.equal(formatScheduledAnchorName("q2a-opus-anchor", "high"), "q2a-opus-anchor-high");
+
     assert.equal(isGatewayAnchorName("q2a-opus-anchor"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-medium"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-high"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-low"), false);
+    assert.equal(isGatewayAnchorName("opus-proxy-slot0"), true);
+    // Legacy v0.1.41 monitor anchors still recognized for cloud-session cleanup
     assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-smart"), true);
     assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-balanced"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-smart-high"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-smart-low"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-smart-off"), false);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-smart-bogus"), false);
     assert.equal(isGatewayAnchorName("user-custom-routine"), false);
+  });
+
+  it("lazily provisions scheduled anchors per thinkingEffort (off/medium/high), caches distinctly, and repairs drifted thinking_effort", async () => {
+    clearAllScheduledAnchorCaches();
+    const agents: Array<Record<string, unknown>> = [
+      {
+        id: "ag-base-off",
+        name: "q2a-opus-anchor",
+        type: "scheduled",
+        model: "smart",
+        visible: true,
+        enabled: true,
+        use_memory: false,
+        thinking_effort: "off",
+        prompt_override: TASK_LANE_ANCHOR_PROMPT,
+        tool_policy: { rules: [], default: "deny" },
+        skill_mode: "none",
+      },
+      {
+        id: "ag-med-drifted",
+        name: "q2a-opus-anchor-medium",
+        type: "scheduled",
+        model: "smart",
+        visible: true,
+        enabled: true,
+        use_memory: false,
+        thinking_effort: "off",
+        prompt_override: TASK_LANE_ANCHOR_PROMPT,
+        tool_policy: { rules: [], default: "deny" },
+        skill_mode: "none",
+      },
+    ];
+    const rpcCalls: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+      const outer = JSON.parse(String(init?.body || "{}")) as {
+        eventBody?: { invokeAgent?: { body?: string | Record<string, unknown> } };
+        type?: string;
+        payload?: Record<string, unknown>;
+      };
+      const rawInner = outer.eventBody?.invokeAgent?.body;
+      const parsed = (typeof rawInner === "string" ? JSON.parse(rawInner) : (rawInner ?? outer)) as {
+        type?: string;
+        payload?: Record<string, unknown>;
+      };
+      const wrapRpc = (frames: unknown[]) =>
+        new Response(
+          JSON.stringify({ eventResponse: { invokeAgentResponse: { statusCode: 200, body: { frames } } } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      rpcCalls.push({ type: parsed.type || "", payload: parsed.payload || {} });
+      if (parsed.type === "get_agent_configs") {
+        return wrapRpc([{ type: "agent_configs", payload: { agents, has_more: false } }]);
+      }
+      if (parsed.type === "update_agent_config") {
+        const p = parsed.payload || {};
+        const target = agents.find((a) => a.id === p.agent_id);
+        if (target && p.updates && typeof p.updates === "object") {
+          Object.assign(target, p.updates);
+        }
+        return wrapRpc([{ type: "agent_config_updated", payload: { success: true } }]);
+      }
+      if (parsed.type === "create_agent") {
+        const p = parsed.payload || {};
+        const newId = `ag-created-${agents.length + 1}`;
+        agents.push({ id: newId, ...p });
+        return wrapRpc([{ type: "agent_config_updated", payload: { success: true, agent: { id: newId } } }]);
+      }
+      return wrapRpc([]);
+    }) as typeof globalThis.fetch;
+
+    const fakeCred = {
+      accessToken: "tok",
+      refreshToken: "ref",
+      clientId: "cid-scheduled-effort-test",
+      clientSecret: "sec",
+      region: "us-east-1",
+      issuerUrl: "https://oidc.us-east-1.amazonaws.com",
+      wsHost: "example.quick.aws.test",
+      expiresAt: Date.now() + 3_600_000,
+    };
+
+    try {
+      // 1. Default non-thinking call reuses base `q2a-opus-anchor` (`off`) without RPC updates
+      const offRes = await ensureScheduledAnchor(fakeCred, undefined, { thinkingEffort: "off" });
+      assert.equal(offRes.agentId, "ag-base-off");
+      assert.equal(offRes.created, false);
+      assert.equal(offRes.repaired, false);
+
+      // 2. `low` normalizes to `medium`, finds drifted `q2a-opus-anchor-medium` and repairs thinking_effort -> "medium"
+      const medRes = await ensureScheduledAnchor(fakeCred, undefined, { thinkingEffort: "low" });
+      assert.equal(medRes.agentId, "ag-med-drifted");
+      assert.equal(medRes.repaired, true);
+      const repairCall = rpcCalls.find((c) => c.type === "update_agent_config");
+      assert.equal((repairCall?.payload.updates as Record<string, unknown>)?.thinking_effort, "medium");
+
+      // 3. `max` caps to `high`, lazily creating `q2a-opus-anchor-high` with `type: "scheduled"` & `thinking_effort: "high"`
+      const highRes = await ensureScheduledAnchor(fakeCred, undefined, { thinkingEffort: "max" });
+      assert.equal(highRes.created, true);
+      assert.equal(highRes.name, "q2a-opus-anchor-high");
+      const createCall = rpcCalls.find((c) => c.type === "create_agent");
+      assert.equal(createCall?.payload.type, "scheduled");
+      assert.equal(createCall?.payload.name, "q2a-opus-anchor-high");
+      assert.equal(createCall?.payload.thinking_effort, "high");
+
+      // 4. All 3 effort slots hit cache independently without new RPCs
+      const beforeCount = rpcCalls.length;
+      assert.equal((await ensureScheduledAnchor(fakeCred)).agentId, "ag-base-off");
+      assert.equal((await ensureScheduledAnchor(fakeCred, undefined, { thinkingEffort: "medium" })).agentId, "ag-med-drifted");
+      assert.equal((await ensureScheduledAnchor(fakeCred, undefined, { thinkingEffort: "high" })).agentId, highRes.agentId);
+      assert.equal(rpcCalls.length, beforeCount);
+
+      // 5. forgetScheduledAnchor evicts all effort slots for this account
+      forgetScheduledAnchor(fakeCred);
+      await ensureScheduledAnchor(fakeCred, undefined, { thinkingEffort: "high" });
+      assert.ok(rpcCalls.length > beforeCount);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearAllScheduledAnchorCaches();
+    }
   });
 
   it("resolves multi-hop CONTENT_FILTER_FALLBACK_MODELS chains and marks truncated Responses tool calls incomplete", async () => {
@@ -552,23 +696,37 @@ describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account
     }
   });
 
-  it("builds valid Cedar DENY payloads for connector disabling", () => {
-    const actions = new Map<string, Set<string>>([["conn-a", new Set(["act-1", "act-2"])]]);
-    const payload = buildConnectorDenyPayload(["conn-a", "conn-b"], "arn:aws:quicksight:us-east-1:123:user/u1", actions) as {
-      scope: string;
-      connectorPolicies: Record<string, Array<{ actionId: string; preferenceValue: string; enabled: boolean; scopeId: string; cedarPolicies: Array<{ cedar: string; behavior: string }> }>>;
-    };
-    assert.equal(payload.scope, "USER");
-    assert.equal(payload.connectorPolicies["conn-a"]!.length, 2);
-    assert.equal(payload.connectorPolicies["conn-b"]!.length, 1);
-    assert.equal(payload.connectorPolicies["conn-b"]![0]!.actionId, "_ALL");
-    assert.equal(payload.connectorPolicies["conn-b"]![0]!.preferenceValue, "ALWAYS_DENY");
-    assert.equal(payload.connectorPolicies["conn-b"]![0]!.enabled, false);
-    assert.equal(payload.connectorPolicies["conn-b"]![0]!.cedarPolicies[0]!.cedar, "forbid(principal, action, resource);");
-  });
-
-  it("protects /v1/admin/account-extensions routes with Admin Auth and validates taskLaneAnchorType in settings", async () => {
+  it("tolerates legacy v0.1.41 pool-state/settings fields (taskLaneAnchorType, autoDisableAccountExtensions) and handles client-keys purge-expired/batch", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "q2a-v0141-srv-"));
+    // Seed a legacy v0.1.41 pool-state.json containing removed taskLaneAnchorType/autoDisableAccountExtensions fields -> must load cleanly
+    fs.writeFileSync(
+      path.join(tmpDir, "pool-state.json"),
+      JSON.stringify({
+        version: 2,
+        updatedAt: new Date().toISOString(),
+        seenEnvKeyHashes: [],
+        activeKeys: [],
+        disabledKeys: [],
+        keyLabels: {},
+        keyProxies: {},
+        accountGroups: [],
+        keyGroups: {},
+        keyChatAgentIds: {},
+        keyChatAgentAutoManaged: {},
+        keyAddedAt: {},
+        keyAutoDisabled: {},
+        lbStrategy: "quota-aware",
+        sessionAffinityEnabled: true,
+        sessionAffinityTtlMs: 3_600_000,
+        autoDisableExhaustedKeys: true,
+        incognitoMode: true,
+        taskLaneEnabled: false,
+        taskLaneStateful: true,
+        taskLaneAnchorType: "monitor",
+        autoDisableAccountExtensions: true,
+        autoEnsureCodingAgent: true,
+      }),
+    );
     const adminPassword = "v0141-Strong-Admin-Password!";
     const gw = createGatewayServer({
       config: {
@@ -603,53 +761,17 @@ describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account
     assert.ok(addr && typeof addr === "object");
     const baseUrl = `http://127.0.0.1:${addr.port}`;
     try {
-      // Unauthenticated GET / POST must return 401
-      const unauthGet = await fetch(`${baseUrl}/v1/admin/account-extensions`);
-      assert.equal(unauthGet.status, 401);
-      const unauthPost = await fetch(`${baseUrl}/v1/admin/account-extensions/disable`, { method: "POST" });
-      assert.equal(unauthPost.status, 401);
-
-      // Authenticated GET with empty pool returns 200
-      const authGet = await fetch(`${baseUrl}/v1/admin/account-extensions`, {
-        headers: { Authorization: `Bearer ${adminPassword}` },
-      });
-      assert.equal(authGet.status, 200);
-      const extBody = (await authGet.json()) as { object: string; accounts: Record<string, unknown> };
-      assert.equal(extBody.object, "gateway.account_extensions");
-      assert.deepEqual(extBody.accounts, {});
-
-      // Empty or invalid slotIds / malformed JSON on /v1/admin/account-extensions/disable -> 400 (never escalate to all)
-      const emptySlotIds = await fetch(`${baseUrl}/v1/admin/account-extensions/disable`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ slotIds: [] }),
-      });
-      assert.equal(emptySlotIds.status, 400);
-      const badJsonExt = await fetch(`${baseUrl}/v1/admin/account-extensions/disable`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
-        body: "{not-json",
-      });
-      assert.equal(badJsonExt.status, 400);
-
-      // Invalid taskLaneAnchorType -> 400
-      const badSettings = await fetch(`${baseUrl}/v1/admin/settings`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ taskLaneAnchorType: "bogus" }),
-      });
-      assert.equal(badSettings.status, 400);
-
-      // Valid taskLaneAnchorType + autoDisableAccountExtensions -> 200
+      // Legacy removed settings keys (`taskLaneAnchorType`, `autoDisableAccountExtensions`) are silently ignored -> 200
       const goodSettings = await fetch(`${baseUrl}/v1/admin/settings`, {
         method: "POST",
         headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ taskLaneAnchorType: "monitor", autoDisableAccountExtensions: false }),
+        body: JSON.stringify({ taskLaneAnchorType: "monitor", autoDisableAccountExtensions: false, taskLaneEnabled: true }),
       });
       assert.equal(goodSettings.status, 200);
-      const sBody = (await goodSettings.json()) as { settings: { taskLaneAnchorType: string; autoDisableAccountExtensions: boolean } };
-      assert.equal(sBody.settings.taskLaneAnchorType, "monitor");
-      assert.equal(sBody.settings.autoDisableAccountExtensions, false);
+      const sBody = (await goodSettings.json()) as { settings: Record<string, unknown> };
+      assert.equal(sBody.settings.taskLaneEnabled, true);
+      assert.equal("taskLaneAnchorType" in sBody.settings, false);
+      assert.equal("autoDisableAccountExtensions" in sBody.settings, false);
 
       // Unauthenticated POST /v1/admin/client-keys/purge-expired -> 401
       const unauthPurge = await fetch(`${baseUrl}/v1/admin/client-keys/purge-expired`, { method: "POST" });

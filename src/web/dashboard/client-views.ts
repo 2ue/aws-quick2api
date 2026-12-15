@@ -24,65 +24,35 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     let lastLogsRenderSig = "";
     let lastFilteredLogsCache = [];
 
-    function renderLogQuickChips(filteredList) {
+    function renderLogQuickChips() {
       const box = $("logQuickChips");
-      const meta = $("logSliceMetrics");
-      if (box) {
-        const curType = $("logFilterSelect") ? $("logFilterSelect").value : "all";
-        let cntRun = 0, cntErr = 0, cntRec = 0, cntTools = 0, cntThink = 0;
-        for (let i = 0; i < logsCache.length; i++) {
-          const r = logsCache[i];
-          if (r.status === "running") cntRun++;
-          if (r.status === "error" && Number(r.httpStatus) !== 499) cntErr++;
-          if ((Array.isArray(r.recoveryEvents) && r.recoveryEvents.length > 0) || Number(r.accountFailoverCount || 0) > 0) cntRec++;
-          if (r.emittedToolCallsCount > 0 || r.execMode === "parked_tool_resume") cntTools++;
-          if (r.hasThinking) cntThink++;
-        }
-        const defs = [
-          { key: "all", zh: "全部", en: "All", cnt: logsCache.length, dot: "" },
-          { key: "running", zh: "生成中", en: "Running", cnt: cntRun, dot: "var(--warn)", hideZero: true },
-          { key: "error", zh: "异常报错", en: "Errors", cnt: cntErr, dot: "var(--err)", cls: "is-err", hideZero: false },
-          { key: "recovered", zh: "自愈/切号", en: "Recovered", cnt: cntRec, dot: "var(--warn)", cls: "is-warn", hideZero: true },
-          { key: "tools", zh: "工具调用", en: "Tools", cnt: cntTools, dot: "#3b82f6", hideZero: true },
-          { key: "thinking", zh: "深度思考", en: "Thinking", cnt: cntThink, dot: "#8b5cf6", hideZero: true },
-        ];
-        box.innerHTML = defs
-          .filter((d) => !d.hideZero || d.cnt > 0 || curType === d.key)
-          .map((d) =>
-            '<button type="button" class="qchip' + (curType === d.key ? ' active' : (d.cls && d.cnt > 0 ? ' ' + d.cls : '')) + '" data-click="clickLogQuickChip" data-arg="' + esc(d.key) + '">' +
-              (d.dot ? '<span class="qchip-dot" style="background:' + d.dot + ';"></span>' : '') +
-              '<span>' + esc(tr(d.zh, d.en)) + '</span><span class="qchip-cnt mono">' + d.cnt + '</span>' +
-            '</button>'
-          ).join("");
+      if (!box) return;
+      const curType = $("logFilterSelect") ? $("logFilterSelect").value : "all";
+      let cntRun = 0, cntErr = 0, cntRec = 0, cntTools = 0, cntThink = 0;
+      for (let i = 0; i < logsCache.length; i++) {
+        const r = logsCache[i];
+        if (r.status === "running") cntRun++;
+        if (r.status === "error" && Number(r.httpStatus) !== 499) cntErr++;
+        if ((Array.isArray(r.recoveryEvents) && r.recoveryEvents.length > 0) || Number(r.accountFailoverCount || 0) > 0) cntRec++;
+        if (r.emittedToolCallsCount > 0 || r.execMode === "parked_tool_resume") cntTools++;
+        if (r.hasThinking) cntThink++;
       }
-      if (meta) {
-        const list = Array.isArray(filteredList) ? filteredList : [];
-        if (!list.length) { meta.textContent = ""; return; }
-        let okN = 0, doneN = 0, cacheHits = 0, cacheDen = 0;
-        const ttfts = [], durs = [];
-        for (let i = 0; i < list.length; i++) {
-          const r = list[i];
-          if (r.status !== "running") {
-            doneN++;
-            if (r.status !== "error" || Number(r.httpStatus) === 499) okN++;
-          }
-          if (Number.isFinite(Number(r.ttftMs)) && Number(r.ttftMs) > 0) ttfts.push(Number(r.ttftMs));
-          if (Number.isFinite(Number(r.durationMs)) && Number(r.durationMs) > 0) durs.push(Number(r.durationMs));
-          const m = r.metrics || {};
-          const cr = Number(m.cacheReadTokens || 0);
-          const inp = Number(m.inputTokens || 0) + cr + Number(m.cacheWriteTokens || 0);
-          if (inp > 0) { cacheHits += cr; cacheDen += inp; }
-        }
-        const parts = [];
-        if (doneN > 0) parts.push(tr("成功 ", "OK ") + ((okN / doneN) * 100).toFixed(0) + "%");
-        if (ttfts.length) parts.push(tr("首包 ", "TTFT ") + (ttfts.reduce((a, b) => a + b, 0) / ttfts.length / 1000).toFixed(1) + "s");
-        if (durs.length >= 2) {
-          durs.sort((a, b) => a - b);
-          parts.push("P95 " + (durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] / 1000).toFixed(1) + "s");
-        }
-        if (cacheDen > 0) parts.push(tr("缓存 ", "Cache ") + Math.round((cacheHits / cacheDen) * 100) + "%");
-        meta.textContent = parts.join(" · ");
-      }
+      const defs = [
+        { key: "all", zh: "全部", en: "All", cnt: logsCache.length, dot: "" },
+        { key: "running", zh: "生成中", en: "Live", cnt: cntRun, dot: "var(--warn)", hideZero: true },
+        { key: "error", zh: "报错", en: "Errors", cnt: cntErr, dot: "var(--err)", cls: "is-err", hideZero: false },
+        { key: "recovered", zh: "自愈", en: "Recov", cnt: cntRec, dot: "var(--warn)", cls: "is-warn", hideZero: true },
+        { key: "tools", zh: "工具", en: "Tools", cnt: cntTools, dot: "#3b82f6", hideZero: true },
+        { key: "thinking", zh: "思考", en: "Think", cnt: cntThink, dot: "#8b5cf6", hideZero: true },
+      ];
+      box.innerHTML = defs
+        .filter((d) => !d.hideZero || d.cnt > 0 || curType === d.key)
+        .map((d) =>
+          '<button type="button" class="qchip' + (curType === d.key ? ' active' : (d.cls && d.cnt > 0 ? ' ' + d.cls : '')) + '" data-click="clickLogQuickChip" data-arg="' + esc(d.key) + '">' +
+            (d.dot ? '<span class="qchip-dot" style="background:' + d.dot + ';"></span>' : '') +
+            '<span>' + esc(tr(d.zh, d.en)) + '</span><span class="qchip-cnt mono">' + d.cnt + '</span>' +
+          '</button>'
+        ).join("");
     }
     window.clickLogQuickChip = (key) => {
       if ($("logFilterSelect")) {
@@ -1080,10 +1050,10 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       }
       const defs = [
         { key: "all", zh: "全部", en: "All", cnt: clientKeysCache.length, dot: "" },
-        { key: "active", zh: "正常可用", en: "Active", cnt: cntAct, dot: "var(--ok)" },
-        { key: "expired", zh: "已过期", en: "Expired", cnt: cntExp, dot: "var(--err)", cls: "is-err", hideZero: true },
-        { key: "disabled", zh: "已停用", en: "Disabled", cnt: cntDis, dot: "var(--fg-faint)", hideZero: true },
-        { key: "exhausted", zh: "次数耗尽", en: "Exhausted", cnt: cntExh, dot: "var(--warn)", cls: "is-warn", hideZero: true },
+        { key: "active", zh: "可用", en: "Active", cnt: cntAct, dot: "var(--ok)" },
+        { key: "expired", zh: "过期", en: "Expired", cnt: cntExp, dot: "var(--err)", cls: "is-err", hideZero: true },
+        { key: "disabled", zh: "停用", en: "Off", cnt: cntDis, dot: "var(--fg-faint)", hideZero: true },
+        { key: "exhausted", zh: "耗尽", en: "Full", cnt: cntExh, dot: "var(--warn)", cls: "is-warn", hideZero: true },
       ];
       box.innerHTML = defs
         .filter((d) => !d.hideZero || d.cnt > 0 || curSt === d.key)

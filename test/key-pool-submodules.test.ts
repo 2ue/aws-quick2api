@@ -179,8 +179,6 @@ function makeRoutingState(overrides: Partial<PoolRoutingState> = {}): PoolRoutin
     incognitoMode: true,
     taskLaneEnabled: false,
     taskLaneStateful: true,
-    taskLaneAnchorType: "scheduled",
-    autoDisableAccountExtensions: false,
     autoEnsureCodingAgent: true,
     taskLaneToolSpecEvery: 6,
     proactiveWorkspaceTools: true,

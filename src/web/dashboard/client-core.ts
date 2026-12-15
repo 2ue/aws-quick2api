@@ -480,9 +480,6 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         } else if (window.__vscrollRegistry.credentials) {
           window.__vscrollRegistry.credentials.refresh(true);
         }
-        if (typeof window.loadAccountExtensions === "function") {
-          void window.loadAccountExtensions(false);
-        }
       }
       if (tab === "models") loadModelsCatalog();
       if (tab === "clientkeys") {
@@ -1015,14 +1012,10 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         );
       }
 
-      const errPreviewHtml = (row.isError && row.errorMessage)
-        ? '<div class="err-preview mono" title="' + esc(String(row.errorMessage)) + '">' + esc(String(row.errorMessage).replace(/\\s+/g, " ").trim().slice(0, 88)) + '</div>'
-        : "";
-      const ctxCellInner = (sigItems.length || ctxSubParts.length || errPreviewHtml)
+      const ctxCellInner = (sigItems.length || ctxSubParts.length)
         ? '<div class="cell-stack">' +
             (sigItems.length ? '<div class="sig-row">' + sigItems.join("") + '</div>' : '') +
             (ctxSubParts.length ? '<div class="cell-meta-line">' + ctxSubParts.join('<span class="meta-dot">·</span>') + '</div>' : '') +
-            errPreviewHtml +
           '</div>'
         : '<span class="tok-sub-muted">—</span>';
 
@@ -1030,10 +1023,13 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       const trAttrs = row.clickable && row.traceId
         ? ' class="clickable-row" data-click="openTrace" data-arg="' + esc(row.traceId) + '"'
         : '';
+      const stTitle = (row.isError && row.errorMessage)
+        ? ' title="' + esc(String(row.errorMessage).replace(/\\s+/g, " ").trim().slice(0, 220)) + '"'
+        : '';
 
       return '<tr' + trAttrs + '>' +
         '<td class="mono" style="white-space:nowrap;color:var(--fg-muted);">' + esc(timeText) + '</td>' +
-        '<td>' + stHtml + '</td>' +
+        '<td' + stTitle + '>' + stHtml + '</td>' +
         '<td' + (row.userAgent ? ' title="' + esc(row.userAgent) + '"' : '') + '><div class="cell-stack"><div class="mono" style="font-weight:500;">' + esc(row.requestedModel) + routedPillHtml + '</div>' +
           '<div class="log-proto-sub" title="' + esc(protoParts.join(" · ")) + '">' + protoParts.join(" · ") + '</div></div></td>' +
         '<td><div class="cell-stack">' +
@@ -1324,10 +1320,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if (laneEl && consoleData && consoleData.settings) {
         const st = consoleData.settings;
         const on = st.taskLaneEnabled === true;
-        const isMon = on && st.taskLaneAnchorType === "monitor";
-        laneEl.classList.toggle("is-monitor", isMon);
         laneEl.textContent = on
-          ? (isMon ? "Opus 5.5 · Monitor" : "Opus 5.5 · Scheduled")
+          ? tr("Opus 5.5 任务通道", "Opus 5.5 Task Lane")
           : tr("标准 Cloud 通道", "Standard Cloud");
       }
     }
@@ -1525,33 +1519,14 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
             ? '<span class="agent-chip agent-chip-custom" data-tip-title="' + esc(tr("继承全局智能体 ID", "Inherited Global Agent ID")) + '" data-tip-val="' + esc(globalAgentId) + '">' + esc(tr("全局智能体", "Global Agent")) + '</span>'
             : '<span class="agent-chip agent-chip-official" data-tip-title="' + esc(tr("官方默认智能体", "Official Default Agent")) + '" data-tip-val="' + esc(tr("当前未绑定自定义智能体，可在「更多 → 同步云端智能体」或行尾管理菜单一键绑定", "Using official default assistant; bind a custom coding agent via More → Sync Cloud Agents")) + '">' + esc(tr("官方智能体", "Official Agent")) + '</span>';
       const proxyChipHtml = s.maskedProxy
-        ? '<span class="agent-chip agent-chip-proxy" data-tip-title="' + esc(tr("独立出口代理", "Dedicated Proxy")) + '" data-tip-val="' + esc(s.maskedProxy) + '">' + esc(tr("独立代理", "Proxy")) + '</span>'
+        ? '<span class="agent-chip agent-chip-proxy" data-tip-title="' + esc(tr("独立出口代理", "Dedicated Proxy")) + '" data-tip-val="' + esc(s.maskedProxy) + '">' + esc(tr("代理", "Proxy")) + '</span>'
         : "";
-      const extMap = window.__accountExtensionsMap || null;
-      const ext = extMap && extMap[s.slotId] && !extMap[s.slotId].error ? extMap[s.slotId] : null;
-      const extChipHtml = ext
-        ? (() => {
-            const skE = Number(ext.skillsEnabled || 0);
-            const skT = Number(ext.skillsTotal || 0);
-            const cnE = Number(ext.connectorsEnabled || 0);
-            const cnT = Number(ext.connectorsTotal || 0);
-            const skCls = skE > 0 ? "ext-chip ext-chip-active" : "ext-chip ext-chip-clean";
-            const cnCls = cnE > 0 ? "ext-chip ext-chip-active" : "ext-chip ext-chip-clean";
-            const skLabel = tr("技能 " + skE + "/" + skT, "Sk " + skE + "/" + skT);
-            const cnLabel = cnT > 0 ? tr("连接 " + cnE + "/" + cnT, "Cn " + cnE + "/" + cnT) : "";
-            const tip = (skE > 0 || cnE > 0)
-              ? tr("云端内置技能 " + skE + "/" + skT + (cnT > 0 ? ("、连接器 " + cnE + "/" + cnT) : "") + " 已开启；可在「更多 → 禁用内置技能与连接器」或行尾管理菜单一键关闭", "Built-in cloud Skills " + skE + "/" + skT + (cnT > 0 ? (", Connectors " + cnE + "/" + cnT) : "") + " active; disable via More or row Manage menu")
-              : tr("云端内置技能（" + skT + "）" + (cnT > 0 ? ("与连接器（" + cnT + "）") : "") + "已全部关闭", "All built-in cloud Skills (" + skT + ")" + (cnT > 0 ? (" & Connectors (" + cnT + ")") : "") + " are disabled");
-            return '<div class="cred-ext-row">' +
-              '<span class="' + skCls + '" title="' + esc(tip) + '">' + esc(skLabel) + '</span>' +
-              (cnLabel ? '<span class="' + cnCls + '" title="' + esc(tip) + '">' + esc(cnLabel) + '</span>' : '') +
-            '</div>';
-          })()
+      const secondRowHtml = proxyChipHtml
+        ? '<div class="cred-plan-row">' + proxyChipHtml + '</div>'
         : "";
       return '<div class="cred-plan-stack">' +
-          '<div class="cred-plan-row">' + planChipHtml + advPillHtml + '</div>' +
-          '<div class="cred-plan-row">' + agentChipHtml + proxyChipHtml + '</div>' +
-          extChipHtml +
+          '<div class="cred-plan-row">' + planChipHtml + agentChipHtml + advPillHtml + '</div>' +
+          secondRowHtml +
         '</div>';
     };
     const buildCompactQuotaHtml = (s, isSyncing) => {
@@ -1743,9 +1718,6 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if (activeTab === "credentials") {
         dirtyTabs.credentials = false;
         renderCredTable();
-        if (pool.length > 0 && typeof window.loadAccountExtensions === "function") {
-          void window.loadAccountExtensions(false);
-        }
       } else {
         dirtyTabs.credentials = true;
       }
@@ -1764,18 +1736,6 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if ($("taskLaneStatefulRow")) {
         $("taskLaneStatefulRow").classList.toggle("is-collapsed", !taskLaneOn);
         $("taskLaneStatefulRow").setAttribute("aria-hidden", taskLaneOn ? "false" : "true");
-      }
-      if ($("cfgTaskLaneAnchorType")) {
-        $("cfgTaskLaneAnchorType").value = settings.taskLaneAnchorType === "monitor" ? "monitor" : "scheduled";
-        $("cfgTaskLaneAnchorType").disabled = !taskLaneOn;
-        syncSelectUi($("cfgTaskLaneAnchorType"));
-      }
-      if ($("taskLaneAnchorTypeRow")) {
-        $("taskLaneAnchorTypeRow").classList.toggle("is-collapsed", !taskLaneOn);
-        $("taskLaneAnchorTypeRow").setAttribute("aria-hidden", taskLaneOn ? "false" : "true");
-      }
-      if ($("cfgAutoDisableAccountExtensions")) {
-        $("cfgAutoDisableAccountExtensions").checked = settings.autoDisableAccountExtensions === true;
       }
       if ($("cfgAutoEnsureCodingAgent")) $("cfgAutoEnsureCodingAgent").checked = settings.autoEnsureCodingAgent !== false;
       window.__defaultCustomAgentPrompt = settings.defaultCustomAgentPrompt || "";

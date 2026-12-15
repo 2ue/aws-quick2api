@@ -37,27 +37,53 @@ export { listOAuthRunThreadIds, listOAuthStoreSessions, purgeDeletedOAuthSession
 
 export const TASK_LANE_ANCHOR_DEFAULT_NAME = "q2a-opus-anchor";
 
-/** Matches both legacy/scheduled gateway anchor names and per-model monitor anchor names (`<base>-monitor-<mode>`). */
+export type ScheduledAnchorThinkingEffort = "off" | "medium" | "high";
+
+const SCHEDULED_THINKING_SUFFIXES = new Set(["medium", "high"]);
+const LEGACY_MONITOR_MODELS = new Set(["smart", "balanced", "fast", "advanced"]);
+const LEGACY_MONITOR_THINKING_SUFFIXES = new Set(["low", "medium", "high", "max"]);
+
+/**
+ * Normalizes a requested thinking effort onto the 3 empirically verified scheduled-anchor tiers:
+ * - `"off"` / unset -> `"off"` (uses base `q2a-opus-anchor`)
+ * - `"low"` / `"medium"` -> `"medium"` (uses lazy `q2a-opus-anchor-medium`; `low` was empirically a no-op)
+ * - `"high"` / `"max"` -> `"high"` (uses lazy `q2a-opus-anchor-high`; caps `max` to avoid >390s silent hangs)
+ */
+export function normalizeScheduledAnchorThinkingEffort(raw?: string): ScheduledAnchorThinkingEffort {
+  const norm = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (norm === "low" || norm === "medium") return "medium";
+  if (norm === "high" || norm === "max") return "high";
+  return "off";
+}
+
+export function formatScheduledAnchorName(
+  baseName: string,
+  thinkingEffort: ScheduledAnchorThinkingEffort = "off",
+): string {
+  const base = baseName.trim() || TASK_LANE_ANCHOR_DEFAULT_NAME;
+  return thinkingEffort === "off" ? base : `${base}-${thinkingEffort}`;
+}
+
+/**
+ * Matches gateway scheduled anchor names (`q2a-opus-anchor`, `q2a-opus-anchor-medium`,
+ * `q2a-opus-anchor-high`, legacy `opus-proxy-slot0`) and legacy `v0.1.41` monitor anchor names
+ * (`<base>-monitor-<mode>[-<effort>]`) so manual `clear-cloud-sessions` cleans all gateway threads.
+ */
 export function isGatewayAnchorName(name: string, baseName = TASK_LANE_ANCHOR_DEFAULT_NAME): boolean {
   const n = name.trim();
   const base = baseName.trim() || TASK_LANE_ANCHOR_DEFAULT_NAME;
   if (!n) return false;
   if (n === base || n === "opus-proxy-slot0") return true;
+  if (n.startsWith(`${base}-`)) {
+    const rest = n.slice(base.length + 1);
+    if (SCHEDULED_THINKING_SUFFIXES.has(rest)) return true;
+  }
   const monitorPrefix = `${base}-monitor-`;
   if (!n.startsWith(monitorPrefix)) return false;
   const suffix = n.slice(monitorPrefix.length);
-  return suffix === "smart" || suffix === "balanced" || suffix === "fast" || suffix === "advanced";
-}
-export type TaskLaneAgentType = "scheduled" | "monitor";
-
-export function parseTaskLaneAgentType(raw: unknown): TaskLaneAgentType {
-  const norm = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  return norm === "monitor" ? "monitor" : "scheduled";
-}
-
-function normalizeAnchorModel(raw?: string): string {
-  const norm = (raw || "").trim().toLowerCase();
-  return norm === "fast" || norm === "balanced" || norm === "advanced" ? norm : "smart";
+  if (LEGACY_MONITOR_MODELS.has(suffix)) return true;
+  const parts = suffix.split("-");
+  return parts.length === 2 && LEGACY_MONITOR_MODELS.has(parts[0]!) && LEGACY_MONITOR_THINKING_SUFFIXES.has(parts[1]!);
 }
 
 const ANCHOR_INTERVAL_MINUTES = 1380;
@@ -225,19 +251,19 @@ async function createAnchorAgent(
   proxyUrl: string | undefined,
   name: string,
   promptOverride: string,
-  agentType: TaskLaneAgentType,
-  agentModel: string,
+  thinkingEffort: ScheduledAnchorThinkingEffort,
 ): Promise<string | undefined> {
   const frames = await callRpc(cred, proxyUrl, {
     type: "create_agent",
     payload: {
-      type: agentType,
+      type: "scheduled",
       name,
       enabled: true,
-      model: agentModel,
-      // On `monitor` anchors, `thinking_effort` acts as a ceiling on per-request `user_message.thinking_effort`,
-      // so set `"max"` to allow per-request `off`/`low`/`medium`/`high`/`max`. Keep `"off"` on legacy `scheduled`.
-      thinking_effort: agentType === "monitor" ? "max" : "off",
+      model: "smart",
+      // Empirically verified: AWS Quick ignores per-turn `user_message.thinking_effort` on task_stream
+      // threads and locks reasoning to the anchor's configured `thinking_effort` (while preserving ~97%
+      // multi-turn cache hits on `scheduled`). We lazily provision `-medium` / `-high` anchors on demand.
+      thinking_effort: thinkingEffort,
       prompt_override: promptOverride,
       use_memory: false,
       schedule: {
@@ -296,12 +322,11 @@ function accountScopeKey(cred: OAuthCredential): string {
 
 function anchorCacheKey(
   cred: OAuthCredential,
-  agentType: TaskLaneAgentType = "scheduled",
-  agentModel = "smart",
+  thinkingEffort: ScheduledAnchorThinkingEffort = "off",
 ): string {
-  return agentType === "scheduled" && agentModel === "smart"
+  return thinkingEffort === "off"
     ? accountScopeKey(cred)
-    : `${accountScopeKey(cred)}::${agentType}::${agentModel}`;
+    : `${accountScopeKey(cred)}::${thinkingEffort}`;
 }
 
 export function clearAllScheduledAnchorCaches(): void {
@@ -350,14 +375,11 @@ export async function ensureScheduledAnchor(
     name?: string;
     refresh?: boolean;
     promptOverride?: string;
-    agentType?: TaskLaneAgentType;
-    model?: string;
+    thinkingEffort?: string;
   },
 ): Promise<EnsuredScheduledAnchor> {
-  const wantedType: TaskLaneAgentType =
-    opts?.agentType ?? parseTaskLaneAgentType(process.env.TASK_LANE_ANCHOR_TYPE);
-  const wantedModel = wantedType === "monitor" ? normalizeAnchorModel(opts?.model) : "smart";
-  const key = anchorCacheKey(cred, wantedType, wantedModel);
+  const wantedEffort = normalizeScheduledAnchorThinkingEffort(opts?.thinkingEffort);
+  const key = anchorCacheKey(cred, wantedEffort);
   if (opts?.refresh) {
     anchorCacheEpoch += 1;
     anchorCache.delete(key);
@@ -379,15 +401,14 @@ export async function ensureScheduledAnchor(
   pending = (async (): Promise<EnsuredScheduledAnchor> => {
     const baseName =
       opts?.name?.trim() || process.env.TASK_LANE_ANCHOR_NAME?.trim() || TASK_LANE_ANCHOR_DEFAULT_NAME;
-    const wanted =
-      wantedType === "monitor" ? `${baseName}-monitor-${wantedModel}` : baseName;
+    const wanted = formatScheduledAnchorName(baseName, wantedEffort);
     const agents = await listScheduledAgents(cred, proxyUrl);
-    const matchingType = agents.filter((a) => a.type === wantedType);
+    const scheduled = agents.filter((a) => a.type === "scheduled");
 
-    const byName = matchingType.find((a) => (a.name || "").trim() === wanted);
+    const byName = scheduled.find((a) => (a.name || "").trim() === wanted);
     const legacy =
-      wantedType === "scheduled"
-        ? matchingType.find((a) => /^opus-proxy-slot0$/.test((a.name || "").trim()))
+      wantedEffort === "off"
+        ? scheduled.find((a) => /^opus-proxy-slot0$/.test((a.name || "").trim()))
         : undefined;
     const chosen = byName ?? legacy;
 
@@ -397,9 +418,8 @@ export async function ensureScheduledAnchor(
       const toolPolicyHardened = chosen.toolPolicyDefault === undefined || chosen.toolPolicyDefault === "deny";
       const skillModeHardened = chosen.skillMode === undefined || chosen.skillMode === "none";
       const effortMatches =
-        wantedType !== "monitor" ||
         chosen.thinkingEffort === undefined ||
-        chosen.thinkingEffort.trim().toLowerCase() === "max";
+        chosen.thinkingEffort.trim().toLowerCase() === wantedEffort;
       const ok =
         chosen.visible === true &&
         chosen.enabled === true &&
@@ -411,9 +431,9 @@ export async function ensureScheduledAnchor(
       if (ok) return { agentId: chosen.id, name: chosen.name || wanted, created: false, repaired: false };
       // If an admin hot-updated `TASK_LANE_ANCHOR_PROMPT` while `listScheduledAgents` was in flight,
       // abort updating the cloud anchor with our stale `targetPrompt` so we never clobber the newer prompt
-      // (unless `use_memory` is not explicitly false or policy/skill hardening is missing, which must always be repaired).
+      // (unless `use_memory`, hardening, or `thinking_effort` drifted, which must always be repaired).
       if (anchorCacheEpoch !== startEpoch) {
-        if (chosen.visible === true && chosen.enabled === true && memoryDisabled && toolPolicyHardened && skillModeHardened) {
+        if (chosen.visible === true && chosen.enabled === true && memoryDisabled && toolPolicyHardened && skillModeHardened && effortMatches) {
           return { agentId: chosen.id, name: chosen.name || wanted, created: false, repaired: false };
         }
       }
@@ -421,7 +441,7 @@ export async function ensureScheduledAnchor(
         visible: true,
         enabled: true,
         use_memory: false,
-        ...(wantedType === "monitor" ? { thinking_effort: "max" } : {}),
+        thinking_effort: wantedEffort,
         tool_policy: { rules: [], default: "deny" },
         skill_mode: "none",
         prompt_override: targetPrompt,
@@ -429,7 +449,7 @@ export async function ensureScheduledAnchor(
       if (repaired) {
         return { agentId: chosen.id, name: chosen.name || wanted, created: false, repaired: true };
       }
-      if (chosen.visible === true && chosen.enabled === true && memoryDisabled && toolPolicyHardened && skillModeHardened) {
+      if (chosen.visible === true && chosen.enabled === true && memoryDisabled && toolPolicyHardened && skillModeHardened && effortMatches) {
         // Prompt upgrade best-effort failed, but the anchor is still usable for this turn.
         // Evict cache so the next request retries the `prompt_override` upgrade cleanly.
         if (anchorCache.get(key) === pending) anchorCache.delete(key);
@@ -438,23 +458,18 @@ export async function ensureScheduledAnchor(
       throw new Error(
         !memoryDisabled
           ? chosen.useMemory === true
-            ? `${wantedType} anchor ${chosen.id} has use_memory=true and could not be disabled`
-            : `${wantedType} anchor ${chosen.id} has unverified use_memory (expected false) and could not be disabled`
+            ? `scheduled anchor ${chosen.id} has use_memory=true and could not be disabled`
+            : `scheduled anchor ${chosen.id} has unverified use_memory (expected false) and could not be disabled`
           : !toolPolicyHardened || !skillModeHardened
-            ? `${wantedType} anchor ${chosen.id} has non-deny tool_policy/skill_mode and could not be hardened`
-            : `${wantedType} anchor ${chosen.id} exists but could not be made visible/enabled`,
+            ? `scheduled anchor ${chosen.id} has non-deny tool_policy/skill_mode and could not be hardened`
+            : !effortMatches
+              ? `scheduled anchor ${chosen.id} has mismatched thinking_effort (${chosen.thinkingEffort ?? "unknown"} !== ${wantedEffort}) and could not be repaired`
+              : `scheduled anchor ${chosen.id} exists but could not be made visible/enabled`,
       );
     }
 
-    const createdId = await createAnchorAgent(
-      cred,
-      proxyUrl,
-      wanted,
-      targetPrompt,
-      wantedType,
-      wantedModel,
-    );
-    if (!createdId) throw new Error(`create_agent returned no agent id for the ${wantedType} anchor`);
+    const createdId = await createAnchorAgent(cred, proxyUrl, wanted, targetPrompt, wantedEffort);
+    if (!createdId) throw new Error("create_agent returned no agent id for the scheduled anchor");
     return { agentId: createdId, name: wanted, created: true, repaired: false };
   })();
 

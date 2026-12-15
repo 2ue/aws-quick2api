@@ -375,16 +375,25 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
             '<span>' + esc(tr("全部", "All")) + '</span><span class="qchip-cnt mono">' + poolSlotsCache.length + '</span>' +
           '</button>'
         ];
+        const shortChipLabels = {
+          healthy: ["可用", "Online"],
+          cooldown: ["冷却", "Cool"],
+          monthly_exhausted: ["耗尽", "Empty"],
+          token_revoked: ["失效", "Revoked"],
+          account_suspended: ["冻结", "Banned"],
+          manual_disabled: ["停用", "Off"],
+        };
         const dotColorMap = { "dot-ok": "var(--ok)", "dot-warn": "var(--warn)", "dot-err": "var(--err)", "dot-off": "var(--fg-faint)" };
         CRED_STATUS_DEFS.forEach((d) => {
           const cnt = counts[d.key] || 0;
           if (d.key !== "healthy" && cnt === 0 && !selectedCredStatuses.has(d.key)) return;
           const isOn = selectedCredStatuses.size === 1 && selectedCredStatuses.has(d.key);
           const sevCls = (d.key === "account_suspended" || d.key === "token_revoked") ? " is-err" : (d.key === "cooldown" || d.key === "monthly_exhausted") ? " is-warn" : "";
+          const pair = shortChipLabels[d.key] || [d.zh, d.en];
           chips.push(
-            '<button type="button" class="qchip' + (isOn ? ' active' : sevCls) + '" data-click="clickCredQuickChip" data-arg="' + esc(d.key) + '">' +
+            '<button type="button" class="qchip' + (isOn ? ' active' : sevCls) + '" data-click="clickCredQuickChip" data-arg="' + esc(d.key) + '" title="' + esc(tr(d.zh, d.en)) + '">' +
               '<span class="qchip-dot" style="background:' + (dotColorMap[d.dot] || "var(--fg-faint)") + ';"></span>' +
-              '<span>' + esc(tr(d.zh, d.en)) + '</span><span class="qchip-cnt mono">' + cnt + '</span>' +
+              '<span>' + esc(tr(pair[0], pair[1])) + '</span><span class="qchip-cnt mono">' + cnt + '</span>' +
             '</button>'
           );
         });
@@ -514,7 +523,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       tbodyId: "credTableBody",
       wrapId: "credTableWrap",
       colCount: 7,
-      rowHeight: 66,
+      rowHeight: 60,
       overscan: 8,
       threshold: 40,
       onScroll: () => { if (typeof closeCredRowMenu === "function") closeCredRowMenu(); }
@@ -528,15 +537,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       const isClearing = busyClearIds.has(s.slotId);
       const isQueuedClear = !isClearing && queuedClearIds.has(s.slotId);
       const isJustDone = !isSyncing && !isClearing && justSyncedIds.has(s.slotId);
-      const cat = classifySlotStatus(s);
       const rowCls = [!s.enabled ? 'row-disabled' : '', (isSyncing || isClearing) ? 'row-busy' : (isJustDone ? 'row-just-synced' : '')].filter(Boolean).join(' ');
-      const quickActionBtn = cat === "account_suspended"
-        ? '<button class="btn-xs btn-danger" data-click="deleteKey" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('该 AWS 账户已被风控冻结，无法恢复，点击直接移除', 'AWS account suspended / on hold — click to remove')) + '">' + esc(tr('删除冻结号', 'Delete')) + '</button>'
-        : cat === "token_revoked"
-          ? '<button class="btn-xs btn-revoked" data-click="reauthorizeSlot" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('打开网页授权弹窗并保留原备注、分组与代理重新登录救活', 'Re-authorize via OAuth while keeping label, group & proxy')) + '">' + esc(tr('重登救活', 'Re-auth')) + '</button>'
-          : (s.cooldownRemainingMs > 0
-            ? '<button class="btn-xs" data-click="clearKeyCd" data-arg="' + esc(s.slotId) + '">' + esc(tr('解封冷却', 'Unblock')) + '</button>'
-            : '');
       return '<tr class="' + rowCls + '" data-slot-id="' + esc(s.slotId) + '">' +
         '<td><input type="checkbox" ' + checked + ' data-change="toggleCredSelect" data-arg="' + esc(s.slotId) + '" aria-label="' + esc(tr("选择账号 ", "Select ") + (s.label || s.slotId)) + '" /></td>' +
         '<td><label class="switch"><input type="checkbox" ' + (s.enabled ? 'checked' : '') + ' data-change="toggleKey" data-arg="' + esc(s.slotId) + '" aria-label="' + esc(tr("启停账号 ", "Toggle ") + (s.label || s.slotId)) + '" /><span class="slider"></span></label></td>' +
@@ -545,7 +546,6 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         '<td>' + buildQuotaCellWithRefreshHtml(s, isSyncing, isQueued) + '</td>' +
         buildCredRunCellHtml(s, isClearing, isQueuedClear) +
         '<td class="ops-cell"><div class="ops-row">' +
-          quickActionBtn +
           '<button class="btn-xs" data-click="jumpToAccountLogs" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('查看该账号的实时请求日志', 'View request logs for this account')) + '">' + esc(tr('日志', 'Logs')) + '</button>' +
           '<button type="button" class="btn-xs row-menu-btn" data-click="toggleCredRowMenu" data-pass="1" data-arg="' + esc(s.slotId) + '" aria-haspopup="true" aria-expanded="false" title="' + esc(tr('修改备注、出口代理、自定义智能体等', 'Edit label, proxy, custom agent')) + '">' +
             '<span>' + esc(tr('管理', 'Manage')) + '</span>' +
@@ -602,13 +602,6 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
           : (filterActive
             ? tr("同步筛选智能体 (" + filtered.length + ")", "Sync Filtered Agents (" + filtered.length + ")")
             : tr("同步云端智能体", "Sync Cloud Agents"));
-      }
-      if ($("credDisableExtensionsBtn") && !$("credDisableExtensionsBtn").disabled) {
-        $("credDisableExtensionsBtn").textContent = hasSel
-          ? tr("禁用所选技能与连接器 (" + selectedCredIds.size + ")", "Disable Extensions (" + selectedCredIds.size + ")")
-          : (filterActive
-            ? tr("禁用筛选技能与连接器 (" + filtered.length + ")", "Disable Filtered Extensions (" + filtered.length + ")")
-            : tr("禁用内置技能与连接器", "Disable Built-in Extensions"));
       }
       if ($("credPurgeSuspendedBtn")) {
         const suspendedCnt = poolSlotsCache.filter((s) => classifySlotStatus(s) === "account_suspended").length;
@@ -715,103 +708,6 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
     }
     if ($("credBulkSyncAgentsBtn")) {
       $("credBulkSyncAgentsBtn").onclick = () => { if ($("credSyncAgentsBtn")) $("credSyncAgentsBtn").click(); };
-    }
-    if ($("credBulkDisableExtBtn")) {
-      $("credBulkDisableExtBtn").onclick = () => { if ($("credDisableExtensionsBtn")) $("credDisableExtensionsBtn").click(); };
-    }
-    let extLoadInFlight = false;
-    let extForcePending = false;
-    let extLastLoadedAt = 0;
-    window.loadAccountExtensions = async (force) => {
-      if (extLoadInFlight) {
-        if (force) extForcePending = true;
-        return;
-      }
-      if (!force && extLastLoadedAt && Date.now() - extLastLoadedAt < 60_000) return;
-      if (!poolSlotsCache.length) return;
-      extLoadInFlight = true;
-      try {
-        const res = await api("/v1/admin/account-extensions");
-        if (res && res.accounts && typeof res.accounts === "object") {
-          window.__accountExtensionsMap = res.accounts;
-          extLastLoadedAt = Date.now();
-          if (activeTab === "credentials") renderCredTable();
-          else dirtyTabs.credentials = true;
-        }
-      } catch {
-        // best-effort status badge fetch
-      } finally {
-        extLoadInFlight = false;
-        if (extForcePending) {
-          extForcePending = false;
-          void window.loadAccountExtensions(true);
-        }
-      }
-    };
-    async function runDisableAccountExtensions(explicitIds) {
-      const hasExplicit = Array.isArray(explicitIds) && explicitIds.length > 0;
-      const hasSel = !hasExplicit && selectedCredIds.size > 0;
-      const filterOn = !hasExplicit && !hasSel && isCredFilterActive();
-      const ids = hasExplicit
-        ? explicitIds
-        : (hasSel
-          ? [...selectedCredIds]
-          : (filterOn ? getFilteredCreds().map((s) => s.slotId) : []));
-      if (!poolSlotsCache.length) {
-        notify(tr("当前没有可操作的托管账号。", "No managed credentials available."), true);
-        return;
-      }
-      if (filterOn && ids.length === 0) {
-        notify(tr("当前筛选条件下没有匹配的账号。", "No matching credentials under current filter."), true);
-        return;
-      }
-      const scopeDesc = ids.length > 0
-        ? tr("目标范围：" + ids.length + " 个账号。", "Target: " + ids.length + " account(s).")
-        : tr("目标范围：全部已托管账号。", "Target: all managed accounts.");
-      const ok = await uiConfirm({
-        title: tr("禁用账号内置技能与连接器", "Disable Built-in Skills & Connectors"),
-        desc: tr(
-          "将关闭 AWS Quick 账号云端默认开启的内置 Skills 与 Connectors，降低上游系统提示词膨胀并减少云端工具劫持。不影响本地客户端工具。" + " " + scopeDesc,
-          "Disables built-in AWS Quick Skills & Connectors on the cloud account to trim prompt bloat and reduce cloud-tool hijacks. Local client tools are unaffected. " + scopeDesc
-        ),
-        okText: tr("确认禁用", "Disable Now")
-      });
-      if (!ok) return;
-      const btn = $("credDisableExtensionsBtn");
-      const bulkBtn = $("credBulkDisableExtBtn");
-      if (btn) btn.disabled = true;
-      if (bulkBtn) bulkBtn.disabled = true;
-      try {
-        const r = await api("/v1/admin/account-extensions/disable", {
-          method: "POST",
-          body: JSON.stringify(ids.length > 0 ? { slotIds: ids } : {})
-        });
-        const sk = Number(r && r.disabledSkills ? r.disabledSkills : 0);
-        const cn = Number(r && r.disabledConnectors ? r.disabledConnectors : 0);
-        const fail = Number(r && r.failed ? r.failed : 0);
-        const remain = Array.isArray(r && r.stillEnabled) ? r.stillEnabled.length : 0;
-        notify(
-          tr(
-            "扩展清理完成：已关闭 " + sk + " 个技能、" + cn + " 个连接器" + (remain ? "（" + remain + " 个账号仍有连接器受策略保留）" : "") + (fail ? "（" + fail + " 个失败）" : "") + "。",
-            "Extensions updated: disabled " + sk + " skill(s), " + cn + " connector(s)" + (remain ? " (" + remain + " account(s) still have policy-retained connectors)" : "") + (fail ? " (" + fail + " failed)" : "") + "."
-          ),
-          fail > 0 && sk === 0 && cn === 0
-        );
-        await window.loadAccountExtensions(true);
-      } catch (e) {
-        notify(e.message, true);
-      } finally {
-        if (btn) btn.disabled = false;
-        if (bulkBtn) bulkBtn.disabled = false;
-        renderCredTable();
-      }
-    }
-    window.disableSlotExtensions = (slotId) => {
-      if (!slotId) return;
-      void runDisableAccountExtensions([slotId]);
-    };
-    if ($("credDisableExtensionsBtn")) {
-      $("credDisableExtensionsBtn").onclick = () => void runDisableAccountExtensions();
     }
     if ($("credBulkRecheckBtn")) {
       $("credBulkRecheckBtn").onclick = () => { if ($("credBatchRecheckBtn")) $("credBatchRecheckBtn").click(); };
@@ -922,13 +818,19 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         credRowMenuEl.setAttribute("role", "menu");
         document.body.appendChild(credRowMenuEl);
       }
+      const slotCat = classifySlotStatus(slot);
+      const topQuickItem = slotCat === "token_revoked"
+        ? '<button type="button" class="act-dd-item" role="menuitem" data-click="reauthorizeSlot" data-arg="' + esc(slot.slotId) + '">' + esc(tr("重新授权救活", "Re-authorize OAuth")) + '</button><div class="act-dd-sep"></div>'
+        : slot.cooldownRemainingMs > 0
+          ? '<button type="button" class="act-dd-item" role="menuitem" data-click="clearKeyCd" data-arg="' + esc(slot.slotId) + '">' + esc(tr("立即解封冷却", "Unblock Cooldown")) + '</button><div class="act-dd-sep"></div>'
+          : '';
       credRowMenuEl.innerHTML =
+        topQuickItem +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editLabel" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.label || "") + '">' + esc(tr("编辑备注", "Edit Label")) + '</button>' +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editProxy" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.maskedProxy || "") + '">' + esc(tr("配置出口代理", "Configure Proxy")) + '</button>' +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editChatAgent" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.chatAgentId || "") + '">' + esc(tr("绑定自定义智能体", "Bind Custom Agent")) + '</button>' +
-        '<button type="button" class="act-dd-item" role="menuitem" data-click="disableSlotExtensions" data-arg="' + esc(slot.slotId) + '">' + esc(tr("关闭内置技能与连接器", "Disable Extensions")) + '</button>' +
         '<div class="act-dd-sep"></div>' +
-        '<button type="button" class="act-dd-item danger" role="menuitem" data-click="deleteKey" data-arg="' + esc(slot.slotId) + '">' + esc(tr("移除凭证", "Remove Credential")) + '</button>';
+        '<button type="button" class="act-dd-item danger" role="menuitem" data-click="deleteKey" data-arg="' + esc(slot.slotId) + '">' + esc(slotCat === "account_suspended" ? tr("删除冻结凭证", "Delete Suspended") : tr("移除凭证", "Remove Credential")) + '</button>';
       credRowMenuEl.style.display = "block";
       credRowMenuEl.classList.add("open");
       credRowMenuTrigger = btn;

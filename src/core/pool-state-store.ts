@@ -48,8 +48,6 @@ export interface PersistedPoolState {
   incognitoMode: boolean;
   taskLaneEnabled?: boolean;
   taskLaneStateful?: boolean;
-  taskLaneAnchorType?: "scheduled" | "monitor";
-  autoDisableAccountExtensions?: boolean;
   autoEnsureCodingAgent: boolean;
   customAgentPrompt?: string;
   customAgentPromptBaseHash?: string;
@@ -194,12 +192,6 @@ export function loadPoolStateDetailed(stateFilePath: string): PoolStateLoadResul
         incognitoMode: typeof parsed.incognitoMode === "boolean" ? parsed.incognitoMode : true,
         ...(typeof parsed.taskLaneEnabled === "boolean" ? { taskLaneEnabled: parsed.taskLaneEnabled } : {}),
         ...(typeof parsed.taskLaneStateful === "boolean" ? { taskLaneStateful: parsed.taskLaneStateful } : {}),
-        ...(parsed.taskLaneAnchorType === "monitor" || parsed.taskLaneAnchorType === "scheduled"
-          ? { taskLaneAnchorType: parsed.taskLaneAnchorType }
-          : {}),
-        ...(typeof parsed.autoDisableAccountExtensions === "boolean"
-          ? { autoDisableAccountExtensions: parsed.autoDisableAccountExtensions }
-          : {}),
         autoEnsureCodingAgent: typeof parsed.autoEnsureCodingAgent === "boolean" ? parsed.autoEnsureCodingAgent : true,
         ...(typeof parsed.customAgentPrompt === "string" ? { customAgentPrompt: parsed.customAgentPrompt } : {}),
         ...(typeof parsed.customAgentPromptBaseHash === "string" && parsed.customAgentPromptBaseHash.trim()

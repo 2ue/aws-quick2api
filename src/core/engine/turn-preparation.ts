@@ -283,14 +283,12 @@ export async function prepareTaskLaneTurn(params: {
     ? {
         taskLaneEnabled: keyPool.getSettings().taskLaneEnabled,
         taskLaneStateful: keyPool.getSettings().taskLaneStateful,
-        taskLaneAnchorType: keyPool.getSettings().taskLaneAnchorType,
         taskLaneAnchorPrompt: keyPool.getSettings().taskLaneAnchorPrompt,
         taskLaneToolSpecEvery: keyPool.getSettings().taskLaneToolSpecEvery,
       }
     : {
         taskLaneEnabled: config.taskLaneEnabled,
         taskLaneStateful: config.taskLaneStateful,
-        taskLaneAnchorType: config.taskLaneAnchorType,
         taskLaneAnchorPrompt: config.taskLaneAnchorPrompt,
         taskLaneToolSpecEvery: config.taskLaneToolSpecEvery,
       };

@@ -365,8 +365,6 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       font-size: 10.5px; font-weight: 500; background: var(--subtle); border: 1px solid var(--border);
       color: var(--fg-muted); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
     }
-    .pulse-lane-pill.is-monitor { color: #047857; background: rgba(5,150,105,0.09); border-color: rgba(5,150,105,0.22); }
-    :root[data-theme="dark"] .pulse-lane-pill.is-monitor { color: #34d399; background: rgba(16,185,129,0.14); border-color: rgba(16,185,129,0.28); }
     .cmdk-trigger {
       width: 100%; height: 30px; padding: 0 9px; border-radius: 6px;
       border: 1px solid var(--border); background: var(--bg); color: var(--fg-muted);
@@ -388,19 +386,17 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     .storage-warn-banner.show { display: flex; }
 
-    /* Shared Quick Status Filter Chip Strip */
-    .quick-chips-bar {
-      padding: 8px 18px; border-bottom: 1px solid var(--border); background: var(--panel);
-      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    /* Unified Inline Status Filter Chips (single-row inside .batch-bar-row) */
+    .inline-chips {
+      display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; min-width: 0; flex-shrink: 0;
     }
-    .quick-chips-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-    .quick-chips-meta {
-      display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--fg-muted);
-      white-space: nowrap; flex-wrap: wrap;
+    .bar-summary {
+      font-size: 11.5px; color: var(--fg-muted); white-space: nowrap; flex-shrink: 0;
     }
+    .batch-bar-right { margin-left: auto; justify-content: flex-end; }
     .qchip {
-      display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
-      border-radius: 99px; border: 1px solid var(--border); background: var(--bg);
+      display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px;
+      border-radius: 6px; border: 1px solid var(--border); background: var(--panel);
       color: var(--fg-muted); font-size: 11.5px; font-weight: 500; cursor: pointer;
       white-space: nowrap; transition: background-color 0.12s, color 0.12s, border-color 0.12s;
     }
@@ -411,6 +407,10 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .qchip-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
     .qchip.is-warn:not(.active) { border-color: color-mix(in srgb, var(--warn) 38%, var(--border)); color: var(--warn); }
     .qchip.is-err:not(.active) { border-color: color-mix(in srgb, var(--err) 38%, var(--border)); color: var(--err); }
+    @media (max-width: 1180px) {
+      .inline-chips { flex-wrap: wrap; }
+      .batch-bar-right { margin-left: 0; }
+    }
 
     /* Auto-collapsed zero-anomaly Overview strip */
     #ovAnomaliesPanel.is-collapsed .panel-hdr { padding: 10px 18px; border-bottom: none; }
@@ -419,11 +419,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .anom-hdr-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .anom-zero-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; vertical-align: middle; }
 
-    /* Inline error preview, live inflight pulse & clickable copy chips */
-    .err-preview {
-      font-size: 11px; color: var(--err); max-width: 210px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px;
-    }
+    /* Live inflight pulse & clickable copy chips */
     .inflight-pulse {
       display: inline-flex; align-items: center; gap: 3px; margin-left: 6px;
       padding: 0 6px; height: 17px; border-radius: 99px; font-size: 10px; font-weight: 600;
@@ -835,7 +831,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       .quota-queued-dim { transition: none; }
     }
     .panel-hdr {
-      padding: 14px 18px;
+      padding: 13px 18px;
       border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     }
@@ -843,11 +839,11 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .panel-hdr p { font-size: 12px; color: var(--fg-muted); }
 
     .batch-bar {
-      padding: 10px 18px;
+      padding: 8px 18px;
       border-bottom: 1px solid var(--border);
       background: var(--subtle);
-      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      min-height: 52px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      min-height: 44px;
       transition: background-color 0.14s ease, border-color 0.14s ease;
     }
     .batch-bar.has-selection {
@@ -895,9 +891,9 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       border-radius: 99px;
     }
     .table-wrap.vscroll-wrap::-webkit-scrollbar-thumb:hover { background: var(--fg-faint); }
-    .table-wrap.vscroll-ck { max-height: clamp(340px, 56vh, 620px); }
-    .table-wrap.vscroll-cred { max-height: clamp(380px, 66vh, 760px); }
-    .table-wrap.vscroll-logs { max-height: clamp(380px, 66vh, 760px); }
+    .table-wrap.vscroll-ck { max-height: clamp(340px, 54vh, 600px); }
+    .table-wrap.vscroll-cred { max-height: calc(100vh - 224px); min-height: 420px; }
+    .table-wrap.vscroll-logs { max-height: calc(100vh - 224px); min-height: 420px; }
     .table-wrap.vscroll-wrap thead th {
       position: sticky;
       top: 0;
@@ -939,16 +935,16 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       font-size: 12.5px;
     }
     th {
-      text-align: left; padding: 9px 10px; font-size: 11px; font-weight: 500;
+      text-align: left; padding: 8px 10px; font-size: 11px; font-weight: 500;
       color: var(--fg-muted); background: var(--subtle); border-bottom: 1px solid var(--border);
       white-space: nowrap;
     }
     td {
-      padding: 10px 10px; border-bottom: 1px solid var(--border); vertical-align: middle;
+      padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle;
       white-space: nowrap; background: var(--panel);
     }
     table.logs-table { width: 100%; }
-    table.logs-table th, table.logs-table td { padding: 10px 10px; }
+    table.logs-table th, table.logs-table td { padding: 8px 10px; }
     table th:first-child, table td:first-child { padding-left: 18px; }
     table th:last-child, table td:last-child { padding-right: 18px; }
     th.num-col, td.num-col { text-align: right; }
@@ -1142,28 +1138,6 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     :root[data-theme="dark"] .agent-chip-proxy {
       color: #34d399; background: rgba(16,185,129,0.16);
-    }
-    .ext-chip {
-      display: inline-flex; align-items: center; gap: 2px;
-      padding: 1px 5px; border-radius: 4px; border: none;
-      font-size: 10px; font-weight: 500; line-height: 1.4;
-      white-space: nowrap; flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
-    }
-    .cred-ext-row {
-      display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-height: 18px;
-    }
-    .ext-chip-clean {
-      color: #047857; background: rgba(5,150,105,0.09);
-    }
-    :root[data-theme="dark"] .ext-chip-clean {
-      color: #34d399; background: rgba(16,185,129,0.16);
-    }
-    .ext-chip-active {
-      color: #b45309; background: rgba(217,119,6,0.10);
-    }
-    :root[data-theme="dark"] .ext-chip-active {
-      color: #fbbf24; background: rgba(245,158,11,0.16);
     }
     .plan-chip {
       display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 99px; border: none;

@@ -225,9 +225,9 @@ export const DASHBOARD_MARKUP = `
                 <thead>
                   <tr>
                     <th>账号信息</th>
-                    <th style="width:128px;min-width:114px;">套餐与智能体</th>
-                    <th style="width:218px;min-width:192px;">额度余量</th>
-                    <th style="width:162px;min-width:150px;">运行状态</th>
+                    <th style="width:188px;min-width:170px;">套餐与智能体</th>
+                    <th style="width:220px;min-width:196px;">额度余量</th>
+                    <th style="width:166px;min-width:152px;">运行状态</th>
                   </tr>
                 </thead>
                 <tbody id="overviewAccountsBody"></tbody>
@@ -278,18 +278,15 @@ export const DASHBOARD_MARKUP = `
                 <button type="button" class="btn-danger" id="clearLogsBtn">清空</button>
               </div>
             </div>
-            <div class="quick-chips-bar" id="logQuickChipsBar">
-              <div class="quick-chips-left" id="logQuickChips"></div>
-              <div class="quick-chips-meta mono" id="logSliceMetrics"></div>
-            </div>
-            <div class="batch-bar">
-              <div class="batch-bar-row">
-                <div class="batch-bar-group">
-                  <input id="logSearchInput" type="text" placeholder="搜模型 / IP / 错误 / #会话 / 客户端..." style="width:245px;" />
-                  <select id="logAccountFilter" style="min-width:165px;">
+            <div class="batch-bar" id="logsFilterBar">
+              <div class="batch-bar-row" id="logsFilterRow">
+                <div class="inline-chips" id="logQuickChips"></div>
+                <div class="batch-bar-group batch-bar-right">
+                  <input id="logSearchInput" type="text" placeholder="搜模型 / IP / 错误 / #会话..." style="width:195px;" />
+                  <select id="logAccountFilter" style="min-width:138px;">
                     <option value="all">全部执行账号</option>
                   </select>
-                  <select id="logFilterSelect">
+                  <select id="logFilterSelect" data-no-enhance="1" style="display:none;" aria-hidden="true" tabindex="-1">
                     <option value="all">全部请求类型</option>
                     <option value="running">生成中</option>
                     <option value="tools">含工具调用</option>
@@ -300,8 +297,8 @@ export const DASHBOARD_MARKUP = `
                     <option value="aborted">客户端断连 (499)</option>
                   </select>
                   <button type="button" class="btn-xs btn-ghost" id="logResetFiltersBtn" style="display:none;">重置筛选</button>
+                  <span class="bar-summary" id="logFilterSummary">共 0 条</span>
                 </div>
-                <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="logFilterSummary">共 0 条</span>
               </div>
             </div>
             <div class="table-wrap vscroll-wrap vscroll-logs" id="logsTableWrap">
@@ -355,7 +352,6 @@ export const DASHBOARD_MARKUP = `
                     <div class="act-dd-sep"></div>
                     <div class="act-dd-grp-lbl">云端维护</div>
                     <button type="button" class="act-dd-item" id="credSyncAgentsBtn" role="menuitem" title="批量为勾选或已启用账号新增/同步 AWS Quick 云端智能体并设为默认">同步云端智能体</button>
-                    <button type="button" class="act-dd-item" id="credDisableExtensionsBtn" role="menuitem" title="一键关闭账号云端内置 Skills 与 Connectors，降低提示词膨胀并减少云端工具劫持">禁用内置技能与连接器</button>
                     <button type="button" class="act-dd-item" id="credBatchRecheckBtn" role="menuitem" title="清除冷却并尝试复活、重测已停用或异常凭证的连通性">重测异常凭证</button>
                     <button type="button" class="act-dd-item" id="credClearSessionsBtn" role="menuitem">清理云端会话</button>
                     <div class="act-dd-sep"></div>
@@ -365,13 +361,11 @@ export const DASHBOARD_MARKUP = `
                 <button class="btn-solid" data-open-add-modal>+ 添加凭证</button>
               </div>
             </div>
-            <div class="quick-chips-bar" id="credQuickChipsBar">
-              <div class="quick-chips-left" id="credQuickChips"></div>
-            </div>
             <div class="batch-bar" id="credBatchBar">
               <div class="batch-bar-row" id="credFilterRow">
-                <div class="batch-bar-group">
-                  <input id="credSearchInput" type="text" placeholder="搜邮箱 / 备注 / 分组 / 代理..." style="width:210px;" />
+                <div class="inline-chips" id="credQuickChips"></div>
+                <div class="batch-bar-group batch-bar-right">
+                  <input id="credSearchInput" type="text" placeholder="搜邮箱 / 备注 / 分组 / 代理..." style="width:170px;" />
                   <select id="credGroupFilter" data-clear-default="all">
                     <option value="all">全部分组</option>
                     <option value="__ungrouped__">未分组</option>
@@ -387,8 +381,8 @@ export const DASHBOARD_MARKUP = `
                     <option value="abnormal">异常 / 耗尽 / 冷却</option>
                     <option value="disabled">已停用</option>
                   </select>
-                  <div class="ms-dd" id="credStatusMs">
-                    <button type="button" class="ms-trigger" id="credStatusMsTrigger" aria-haspopup="true" aria-expanded="false">
+                  <div class="ms-dd" id="credStatusMs" style="display:none;" aria-hidden="true">
+                    <button type="button" class="ms-trigger" id="credStatusMsTrigger" aria-haspopup="true" aria-expanded="false" tabindex="-1">
                       <span class="ms-trigger-lbl" id="credStatusMsLabel">全部状态</span>
                       <svg class="ms-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
                     </button>
@@ -402,8 +396,8 @@ export const DASHBOARD_MARKUP = `
                     <option value="plan">按套餐等级优先</option>
                   </select>
                   <button type="button" class="btn-xs btn-ghost" id="credResetFiltersBtn" style="display:none;">重置筛选</button>
+                  <span class="bar-summary" id="credSelSummary">共 0 个凭证</span>
                 </div>
-                <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="credSelSummary">共 0 个凭证</span>
               </div>
               <div class="batch-bar-row" id="credBulkRow" style="display:none;">
                 <div class="batch-bar-group">
@@ -418,7 +412,6 @@ export const DASHBOARD_MARKUP = `
                   <button type="button" id="credBatchProxyBtn">设置代理</button>
                   <span class="bulk-sep"></span>
                   <button type="button" id="credBulkSyncAgentsBtn">同步智能体</button>
-                  <button type="button" id="credBulkDisableExtBtn" title="关闭所选账号的云端内置技能与连接器">关扩展</button>
                   <button type="button" id="credBulkRecheckBtn">重测</button>
                   <button type="button" id="credBulkExportBtn">导出</button>
                   <span class="bulk-sep"></span>
@@ -431,12 +424,12 @@ export const DASHBOARD_MARKUP = `
                 <thead>
                   <tr>
                     <th style="width:36px;"><input type="checkbox" id="credSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
-                    <th style="width:52px;">启用</th>
-                    <th>账号信息</th>
-                    <th style="width:128px;min-width:114px;">套餐与智能体</th>
-                    <th style="width:218px;min-width:192px;">额度余量</th>
-                    <th style="width:162px;min-width:150px;">运行状态</th>
-                    <th class="ops-cell" style="width:1%;">操作</th>
+                    <th style="width:50px;">启用</th>
+                    <th style="min-width:210px;">账号信息</th>
+                    <th style="width:188px;min-width:170px;">套餐与智能体</th>
+                    <th style="width:220px;min-width:196px;">额度余量</th>
+                    <th style="width:166px;min-width:152px;">运行状态</th>
+                    <th class="ops-cell" style="width:124px;min-width:116px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="credTableBody"></tbody>
@@ -458,18 +451,16 @@ export const DASHBOARD_MARKUP = `
                 <button class="btn-solid" id="openCreateCkModalBtn">+ 创建网关子密钥</button>
               </div>
             </div>
-            <div class="quick-chips-bar" id="ckQuickChipsBar">
-              <div class="quick-chips-left" id="ckQuickChips"></div>
-            </div>
             <div class="batch-bar" id="ckFilterBar">
               <div class="batch-bar-row" id="ckFilterRow">
-                <div class="batch-bar-group">
-                  <input id="ckSearchInput" type="text" placeholder="搜名称 / Token / 分组..." style="width:210px;" />
+                <div class="inline-chips" id="ckQuickChips"></div>
+                <div class="batch-bar-group batch-bar-right">
+                  <input id="ckSearchInput" type="text" placeholder="搜名称 / Token / 分组..." style="width:176px;" />
                   <select id="ckGroupFilter" data-clear-default="all">
                     <option value="all">全部分组</option>
                     <option value="__ungrouped__">全局凭证池</option>
                   </select>
-                  <select id="ckStatusFilter" data-clear-default="all">
+                  <select id="ckStatusFilter" data-clear-default="all" data-no-enhance="1" style="display:none;" aria-hidden="true" tabindex="-1">
                     <option value="all">全部状态</option>
                     <option value="active">正常可用</option>
                     <option value="expired">已过期</option>
@@ -483,8 +474,8 @@ export const DASHBOARD_MARKUP = `
                     <option value="requests">调用次数最多</option>
                   </select>
                   <button type="button" class="btn-xs btn-ghost" id="ckResetFiltersBtn" style="display:none;">重置筛选</button>
+                  <span class="bar-summary" id="ckFilterSummary">共 0 把密钥</span>
                 </div>
-                <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="ckFilterSummary">共 0 把密钥</span>
               </div>
               <div class="batch-bar-row" id="ckBulkRow" style="display:none;">
                 <div class="batch-bar-group">
@@ -693,25 +684,6 @@ export const DASHBOARD_MARKUP = `
                 <p>续聊更快更省额度，闲置 30 分钟自动彻底清理云端记录（将同步清空该账号云端回收站）；关闭则每轮用完立即清理。</p>
               </div>
               <label class="switch"><input type="checkbox" id="cfgTaskLaneStateful" checked disabled aria-label="Opus 5.5 热持续会话" /><span class="slider"></span></label>
-            </div>
-
-            <div class="setting-row setting-subrow is-collapsed" id="taskLaneAnchorTypeRow" aria-hidden="true">
-              <div class="setting-info">
-                <h3>任务通道锚点运行时 <code class="env-chip" title="对应 .env 配置项">TASK_LANE_ANCHOR_TYPE</code></h3>
-                <p>默认沿用标准计划锚点；切换为 Monitor 运行时可减小上游基础上下文并按请求放开思考强度上限。</p>
-              </div>
-              <select id="cfgTaskLaneAnchorType" style="width:276px;min-width:276px;flex-shrink:0;" disabled aria-label="任务通道锚点运行时">
-                <option value="scheduled">标准计划锚点（默认 · 稳定）</option>
-                <option value="monitor">Monitor 运行时（实验性 · 轻量）</option>
-              </select>
-            </div>
-
-            <div class="setting-row" id="autoDisableExtensionsRow">
-              <div class="setting-info">
-                <h3>自动关闭账号内置技能与连接器 <code class="env-chip" title="对应 .env 配置项">AUTO_DISABLE_ACCOUNT_EXTENSIONS</code></h3>
-                <p>默认关闭。开启后定时关闭账号云端内置 Skills 与 Connectors，降低提示词膨胀并减少云端工具劫持。</p>
-              </div>
-              <label class="switch"><input type="checkbox" id="cfgAutoDisableAccountExtensions" aria-label="自动关闭账号内置技能与连接器" /><span class="slider"></span></label>
             </div>
 
             <div class="setting-row">

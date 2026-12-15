@@ -18,8 +18,6 @@ import {
 } from "../../core/types.js";
 import { isRecord } from "../../protocols/common.js";
 import { openAiChatAdapter } from "../../protocols/openai.js";
-import { runAccountExtensionsSweep } from "../../services/account-extensions-sweeper.js";
-import { clearAccountExtensionsCache } from "./account-extension-routes.js";
 import {
   filterTaskLaneModels,
   listLiveModels,
@@ -61,20 +59,6 @@ export async function tryHandleAdminSettingsRoutes(
     }
     if (typeof body.taskLaneStateful === "boolean") {
       patch.taskLaneStateful = body.taskLaneStateful;
-    }
-    if (body.taskLaneAnchorType !== undefined) {
-      if (body.taskLaneAnchorType === "scheduled" || body.taskLaneAnchorType === "monitor") {
-        patch.taskLaneAnchorType = body.taskLaneAnchorType;
-      } else {
-        throw new GatewayError(
-          "Invalid `taskLaneAnchorType` value (expected 'scheduled' or 'monitor').",
-          400,
-          "invalid_request_error",
-        );
-      }
-    }
-    if (typeof body.autoDisableAccountExtensions === "boolean") {
-      patch.autoDisableAccountExtensions = body.autoDisableAccountExtensions;
     }
     if (typeof body.autoEnsureCodingAgent === "boolean") {
       patch.autoEnsureCodingAgent = body.autoEnsureCodingAgent;
@@ -196,8 +180,6 @@ export async function tryHandleAdminSettingsRoutes(
     config.incognitoMode = nextSettings.incognitoMode;
     config.taskLaneEnabled = nextSettings.taskLaneEnabled;
     config.taskLaneStateful = nextSettings.taskLaneStateful;
-    config.taskLaneAnchorType = nextSettings.taskLaneAnchorType;
-    config.autoDisableAccountExtensions = nextSettings.autoDisableAccountExtensions;
     config.autoEnsureCodingAgent = nextSettings.autoEnsureCodingAgent;
     config.chatAgentId = nextSettings.chatAgentId;
     config.customAgentPrompt = nextSettings.customAgentPrompt;
@@ -207,10 +189,7 @@ export async function tryHandleAdminSettingsRoutes(
     config.toolBridgeExtraNote = nextSettings.toolBridgeExtraNote;
     config.sanitizeClientSystemPrompt = nextSettings.sanitizeClientSystemPrompt;
     config.showRoutedModelInThinking = nextSettings.showRoutedModelInThinking;
-    if (
-      (prevSettings.taskLaneAnchorPrompt || "") !== (nextSettings.taskLaneAnchorPrompt || "") ||
-      prevSettings.taskLaneAnchorType !== nextSettings.taskLaneAnchorType
-    ) {
+    if ((prevSettings.taskLaneAnchorPrompt || "") !== (nextSettings.taskLaneAnchorPrompt || "")) {
       clearAllScheduledAnchorCaches();
       engine.invalidateTaskLaneAll();
     } else if (
@@ -219,9 +198,6 @@ export async function tryHandleAdminSettingsRoutes(
       prevSettings.taskLaneToolSpecEvery !== nextSettings.taskLaneToolSpecEvery
     ) {
       engine.invalidateTaskLaneAll();
-    }
-    if (!prevSettings.autoDisableAccountExtensions && nextSettings.autoDisableAccountExtensions) {
-      void runAccountExtensionsSweep(keyPool, { force: true }).finally(() => clearAccountExtensionsCache());
     }
     if (prevSettings.incognitoMode !== nextSettings.incognitoMode) {
       engine.invalidateWarmSessionsAll();
