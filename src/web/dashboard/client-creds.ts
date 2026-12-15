@@ -472,7 +472,52 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       };
     }
 
-    function renderCredTable() {
+    const credVirtualizer = createTableVirtualizer({
+      tbodyId: "credTableBody",
+      wrapId: "credTableWrap",
+      colCount: 7,
+      rowHeight: 66,
+      overscan: 8,
+      threshold: 40,
+      onScroll: () => { if (typeof closeCredRowMenu === "function") closeCredRowMenu(); }
+    });
+    window.__vscrollRegistry.credentials = credVirtualizer;
+
+    function buildCredRowHtml(s) {
+      const checked = selectedCredIds.has(s.slotId) ? "checked" : "";
+      const isSyncing = busySyncIds.has(s.slotId);
+      const isQueued = !isSyncing && queuedSyncIds.has(s.slotId);
+      const isClearing = busyClearIds.has(s.slotId);
+      const isQueuedClear = !isClearing && queuedClearIds.has(s.slotId);
+      const isJustDone = !isSyncing && !isClearing && justSyncedIds.has(s.slotId);
+      const cat = classifySlotStatus(s);
+      const rowCls = [!s.enabled ? 'row-disabled' : '', (isSyncing || isClearing) ? 'row-busy' : (isJustDone ? 'row-just-synced' : '')].filter(Boolean).join(' ');
+      const quickActionBtn = cat === "account_suspended"
+        ? '<button class="btn-xs btn-danger" data-click="deleteKey" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('该 AWS 账户已被风控冻结，无法恢复，点击直接移除', 'AWS account suspended / on hold — click to remove')) + '">' + esc(tr('删除冻结号', 'Delete')) + '</button>'
+        : cat === "token_revoked"
+          ? '<button class="btn-xs btn-revoked" data-click="reauthorizeSlot" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('打开网页授权弹窗并保留原备注、分组与代理重新登录救活', 'Re-authorize via OAuth while keeping label, group & proxy')) + '">' + esc(tr('重登救活', 'Re-auth')) + '</button>'
+          : (s.cooldownRemainingMs > 0
+            ? '<button class="btn-xs" data-click="clearKeyCd" data-arg="' + esc(s.slotId) + '">' + esc(tr('解封冷却', 'Unblock')) + '</button>'
+            : '');
+      return '<tr class="' + rowCls + '" data-slot-id="' + esc(s.slotId) + '">' +
+        '<td><input type="checkbox" ' + checked + ' data-change="toggleCredSelect" data-arg="' + esc(s.slotId) + '" aria-label="' + esc(tr("选择账号 ", "Select ") + (s.label || s.slotId)) + '" /></td>' +
+        '<td><label class="switch"><input type="checkbox" ' + (s.enabled ? 'checked' : '') + ' data-change="toggleKey" data-arg="' + esc(s.slotId) + '" aria-label="' + esc(tr("启停账号 ", "Toggle ") + (s.label || s.slotId)) + '" /><span class="slider"></span></label></td>' +
+        '<td title="' + esc(tr("凭证指纹: ", "Key: ") + s.maskedKey) + '">' + buildAccountInfoHtml(s, true) + '</td>' +
+        '<td>' + buildPlanAndAgentHtml(s) + '</td>' +
+        '<td>' + buildQuotaCellWithRefreshHtml(s, isSyncing, isQueued) + '</td>' +
+        buildCredRunCellHtml(s, isClearing, isQueuedClear) +
+        '<td class="ops-cell"><div class="ops-row">' +
+          quickActionBtn +
+          '<button class="btn-xs" data-click="jumpToAccountLogs" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('查看该账号的实时请求日志', 'View request logs for this account')) + '">' + esc(tr('日志', 'Logs')) + '</button>' +
+          '<button type="button" class="btn-xs row-menu-btn" data-click="toggleCredRowMenu" data-pass="1" data-arg="' + esc(s.slotId) + '" aria-haspopup="true" aria-expanded="false" title="' + esc(tr('修改备注、出口代理、自定义智能体等', 'Edit label, proxy, custom agent')) + '">' +
+            '<span>' + esc(tr('管理', 'Manage')) + '</span>' +
+            '<svg class="act-dd-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>' +
+          '</button>' +
+        '</div></td>' +
+      '</tr>';
+    }
+
+    function renderCredTable(opts) {
       closeCredRowMenu();
       const filtered = getFilteredCreds();
       const filterActive = isCredFilterActive();
@@ -535,40 +580,11 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       if ($("credSelectAllCb")) {
         $("credSelectAllCb").checked = filtered.length > 0 && filtered.every((s) => selectedCredIds.has(s.slotId));
       }
-      $("credTableBody").innerHTML = filtered.length ? filtered.map((s) => {
-        const checked = selectedCredIds.has(s.slotId) ? "checked" : "";
-        const isSyncing = busySyncIds.has(s.slotId);
-        const isQueued = !isSyncing && queuedSyncIds.has(s.slotId);
-        const isClearing = busyClearIds.has(s.slotId);
-        const isQueuedClear = !isClearing && queuedClearIds.has(s.slotId);
-        const isJustDone = !isSyncing && !isClearing && justSyncedIds.has(s.slotId);
-        const cat = classifySlotStatus(s);
-        const rowCls = [!s.enabled ? 'row-disabled' : '', (isSyncing || isClearing) ? 'row-busy' : (isJustDone ? 'row-just-synced' : '')].filter(Boolean).join(' ');
-        const quickActionBtn = cat === "account_suspended"
-          ? '<button class="btn-xs btn-danger" data-click="deleteKey" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('该 AWS 账户已被风控冻结，无法恢复，点击直接移除', 'AWS account suspended / on hold — click to remove')) + '">' + esc(tr('删除冻结号', 'Delete')) + '</button>'
-          : cat === "token_revoked"
-            ? '<button class="btn-xs btn-revoked" data-click="reauthorizeSlot" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('打开网页授权弹窗并保留原备注、分组与代理重新登录救活', 'Re-authorize via OAuth while keeping label, group & proxy')) + '">' + esc(tr('重登救活', 'Re-auth')) + '</button>'
-            : (s.cooldownRemainingMs > 0
-              ? '<button class="btn-xs" data-click="clearKeyCd" data-arg="' + esc(s.slotId) + '">' + esc(tr('解封冷却', 'Unblock')) + '</button>'
-              : '');
-        return '<tr class="' + rowCls + '" data-slot-id="' + esc(s.slotId) + '">' +
-          '<td><input type="checkbox" ' + checked + ' data-change="toggleCredSelect" data-arg="' + esc(s.slotId) + '" aria-label="' + esc(tr("选择账号 ", "Select ") + (s.label || s.slotId)) + '" /></td>' +
-          '<td><label class="switch"><input type="checkbox" ' + (s.enabled ? 'checked' : '') + ' data-change="toggleKey" data-arg="' + esc(s.slotId) + '" aria-label="' + esc(tr("启停账号 ", "Toggle ") + (s.label || s.slotId)) + '" /><span class="slider"></span></label></td>' +
-          '<td title="' + esc(tr("凭证指纹: ", "Key: ") + s.maskedKey) + '">' + buildAccountInfoHtml(s, true) + '</td>' +
-          '<td>' + buildPlanAndAgentHtml(s) + '</td>' +
-          '<td>' + buildQuotaCellWithRefreshHtml(s, isSyncing, isQueued) + '</td>' +
-          buildCredRunCellHtml(s, isClearing, isQueuedClear) +
-          '<td class="ops-cell"><div class="ops-row">' +
-            quickActionBtn +
-            '<button class="btn-xs" data-click="jumpToAccountLogs" data-arg="' + esc(s.slotId) + '" title="' + esc(tr('查看该账号的实时请求日志', 'View request logs for this account')) + '">' + esc(tr('日志', 'Logs')) + '</button>' +
-            '<button type="button" class="btn-xs row-menu-btn" data-click="toggleCredRowMenu" data-pass="1" data-arg="' + esc(s.slotId) + '" aria-haspopup="true" aria-expanded="false" title="' + esc(tr('修改备注、出口代理、自定义智能体等', 'Edit label, proxy, custom agent')) + '">' +
-              '<span>' + esc(tr('管理', 'Manage')) + '</span>' +
-              '<svg class="act-dd-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>' +
-            '</button>' +
-          '</div></td>' +
-        '</tr>';
-      }).join("") : '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:28px;">' + esc(poolSlotsCache.length ? tr("当前筛选条件下无匹配凭证", "No matching credentials") : tr("暂无凭证，点击右上角「+ 添加凭证」导入第一个账号", "No credentials yet — click + Add Key to import your first account")) + '</td></tr>';
-      if (typeof renderOverviewAccounts === "function") renderOverviewAccounts(poolSlotsCache);
+      const emptyHtml = '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:28px;">' + esc(poolSlotsCache.length ? tr("当前筛选条件下无匹配凭证", "No matching credentials") : tr("暂无凭证，点击右上角「+ 添加凭证」导入第一个账号", "No credentials yet — click + Add Key to import your first account")) + '</td></tr>';
+      credVirtualizer.setData(filtered, buildCredRowHtml, emptyHtml, opts);
+      if (activeTab === "overview" && typeof renderOverviewAccounts === "function") {
+        renderOverviewAccounts(poolSlotsCache);
+      }
     }
 
     window.toggleCredSelect = (slotId, checked) => {
@@ -583,10 +599,10 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         renderCredTable();
       };
     }
-    if ($("credSearchInput")) $("credSearchInput").oninput = renderCredTable;
+    if ($("credSearchInput")) $("credSearchInput").oninput = debounceFn(() => renderCredTable({ resetScroll: true }), 120);
     if ($("credGroupFilter")) $("credGroupFilter").onchange = () => {
       if (typeof syncSelectUi === "function") syncSelectUi($("credGroupFilter"));
-      renderCredTable();
+      renderCredTable({ resetScroll: true });
     };
     const restoreSelectPref = (sel, key) => {
       if (!sel) return;

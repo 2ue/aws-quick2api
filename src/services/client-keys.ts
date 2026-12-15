@@ -736,6 +736,47 @@ export class ClientGatewayKeyManager {
     return { source: entry.source };
   }
 
+  /**
+   * Atomically remove all currently expired keys in one persist cycle (recording `.env` tombstones if needed).
+   */
+  purgeExpiredKeys(): { purgedCount: number; remainingCount: number } {
+    const now = Date.now();
+    const expired: InternalClientKey[] = [];
+    const kept: InternalClientKey[] = [];
+    for (const k of this.keys) {
+      if (k.expiresAt !== null && now >= Date.parse(k.expiresAt)) {
+        expired.push(k);
+      } else {
+        kept.push(k);
+      }
+    }
+    if (expired.length === 0) {
+      return { purgedCount: 0, remainingCount: this.keys.length };
+    }
+    const addedDigests: string[] = [];
+    for (const entry of expired) {
+      if (entry.source === "env") {
+        const digest = sha256Hex(entry.token);
+        if (!this.tombstones.has(digest)) {
+          this.tombstones.add(digest);
+          addedDigests.push(digest);
+        }
+      }
+    }
+    if (addedDigests.length > 0) {
+      try {
+        this.persistTombstones();
+      } catch (err) {
+        for (const d of addedDigests) this.tombstones.delete(d);
+        throw err;
+      }
+    }
+    this.keys.length = 0;
+    this.keys.push(...kept);
+    this.persist();
+    return { purgedCount: expired.length, remainingCount: this.keys.length };
+  }
+
   private toView(k: InternalClientKey): ClientGatewayKeyView {
     const now = Date.now();
     const isExpired = k.expiresAt !== null && now >= Date.parse(k.expiresAt);

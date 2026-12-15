@@ -281,7 +281,7 @@ export const DASHBOARD_MARKUP = `
                 <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="logFilterSummary">共 0 条</span>
               </div>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap vscroll-wrap vscroll-logs" id="logsTableWrap">
               <table class="logs-table">
                 <thead>
                   <tr>
@@ -400,7 +400,7 @@ export const DASHBOARD_MARKUP = `
                 </div>
               </div>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap vscroll-wrap vscroll-cred" id="credTableWrap">
               <table class="cred-table">
                 <thead>
                   <tr>
@@ -427,13 +427,38 @@ export const DASHBOARD_MARKUP = `
                 <h2>网关子密钥管理</h2>
                 <p>支持创建多把网关子密钥分发给不同客户端或同事，每把密钥可独立勾选允许访问的模型白名单并统计用量</p>
               </div>
-              <button class="btn-solid" id="openCreateCkModalBtn">+ 创建网关子密钥</button>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn-danger" id="ckPurgeExpiredBtn" style="display:none;" title="一键批量删除所有已过期的网关子密钥">清理过期密钥</button>
+                <button class="btn-solid" id="openCreateCkModalBtn">+ 创建网关子密钥</button>
+              </div>
             </div>
-            <div class="table-wrap">
-              <table>
+            <div class="batch-bar" id="ckFilterBar">
+              <div class="batch-bar-row">
+                <div class="batch-bar-group">
+                  <input id="ckSearchInput" type="text" placeholder="搜名称 / Token / 分组..." style="width:220px;" />
+                  <select id="ckStatusFilter" data-clear-default="all">
+                    <option value="all">全部状态</option>
+                    <option value="active">正常可用</option>
+                    <option value="expired">已过期</option>
+                    <option value="disabled">已停用</option>
+                    <option value="exhausted">次数耗尽</option>
+                  </select>
+                  <select id="ckSortFilter" data-clear-default="default">
+                    <option value="default">默认顺序</option>
+                    <option value="recent">最近调用优先</option>
+                    <option value="tokens">Token 用量最多</option>
+                    <option value="requests">调用次数最多</option>
+                  </select>
+                  <button type="button" class="btn-xs btn-ghost" id="ckResetFiltersBtn" style="display:none;">重置筛选</button>
+                </div>
+                <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="ckFilterSummary">共 0 把密钥</span>
+              </div>
+            </div>
+            <div class="table-wrap vscroll-wrap vscroll-ck" id="clientKeysTableWrap">
+              <table class="ck-table">
                 <thead>
                   <tr>
-                    <th style="width:65px;">启用</th>
+                    <th style="width:56px;">启用</th>
                     <th>密钥名称</th>
                     <th>密钥 Token</th>
                     <th>可访问模型范围</th>

@@ -43,6 +43,17 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "保存路由配置": "Save Routing",
       "在思考过程顶部显示实际模型": "Show Actual Model in Thinking Header",
       "搜邮箱 / 备注 / 分组 / 代理...": "Search email / note / group / proxy...",
+      "搜名称 / Token / 分组...": "Search name / token / group...",
+      "正常可用": "Active",
+      "已过期": "Expired",
+      "次数耗尽": "Quota Exhausted",
+      "默认顺序": "Default Order",
+      "最近调用优先": "Most Recently Used",
+      "Token 用量最多": "Highest Token Usage",
+      "调用次数最多": "Most Requests",
+      "清理过期密钥": "Purge Expired",
+      "一键批量删除所有已过期的网关子密钥": "Batch delete all expired gateway sub-keys",
+      "共 0 把密钥": "0 keys",
       "输入新分组名称，例如：研发一组 / team-a / vip": "Enter new group name, e.g. team-a / vip",
       "默认开启（推荐）。开启深度思考时，会在思考内容第一行标出实际命中的底层模型和思考档位，方便核对有没有走错模型；普通不思考的对话不会额外插字。": "On by default (recommended). When thinking is enabled, shows the actual upstream model and effort on line 1 of the thinking block without touching plain non-thinking replies.",
       "仅思考时显示（默认 · 推荐）": "Thinking Only (Recommended)",
@@ -754,10 +765,16 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       if (lastOverviewData) renderOverview(lastOverviewData);
       if (typeof renderCredStatusMs === "function") renderCredStatusMs();
       if (typeof syncCredBatchHeaderUi === "function") syncCredBatchHeaderUi();
-      if (logsCache.length) renderLogsTable();
+      if (typeof dirtyTabs !== "undefined") {
+        if (activeTab === "logs") { if (logsCache.length) renderLogsTable(); } else { dirtyTabs.logs = true; }
+        if (activeTab === "clientkeys") { if (clientKeysCache.length) renderClientKeysTable(); } else { dirtyTabs.clientkeys = true; }
+        if (activeTab === "credentials") { renderCredTable(); } else { dirtyTabs.credentials = true; }
+      } else {
+        if (logsCache.length) renderLogsTable();
+        if (clientKeysCache.length) renderClientKeysTable();
+      }
       if (openTraceDetail) renderDrawerContent();
       if (modelsCatalogCache.length) renderModelsTable();
-      if (clientKeysCache.length) renderClientKeysTable();
       if (typeof renderCkConnectSnippets === "function") {
         const activeCk = clientKeysCache.find((k) => k.id === selectedCkConnectId) || null;
         renderCkConnectSnippets(activeCk, activeCk ? (ckRevealedCache[selectedCkConnectId] || "") : "");

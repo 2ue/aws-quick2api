@@ -713,7 +713,7 @@ try {
       document.querySelectorAll("table").forEach((tbl, ti) => {
         if (!isVisible(tbl)) return;
         const ths = Array.from(tbl.querySelectorAll("thead tr th"));
-        const firstRow = tbl.querySelector("tbody tr");
+        const firstRow = tbl.querySelector("tbody tr:not(.vscroll-spacer)");
         if (!firstRow) return;
         const tds = Array.from(firstRow.querySelectorAll("td"));
         if (tds.length !== ths.length) return;

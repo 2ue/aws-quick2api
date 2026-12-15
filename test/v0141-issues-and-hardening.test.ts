@@ -598,6 +598,42 @@ describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account
       const sBody = (await goodSettings.json()) as { settings: { taskLaneAnchorType: string; autoDisableAccountExtensions: boolean } };
       assert.equal(sBody.settings.taskLaneAnchorType, "monitor");
       assert.equal(sBody.settings.autoDisableAccountExtensions, false);
+
+      // Unauthenticated POST /v1/admin/client-keys/purge-expired -> 401
+      const unauthPurge = await fetch(`${baseUrl}/v1/admin/client-keys/purge-expired`, { method: "POST" });
+      assert.equal(unauthPurge.status, 401);
+
+      // Create 2 expired keys + 1 active key, then batch-purge expired keys in one call
+      const pastIso = new Date(Date.now() - 3_600_000).toISOString();
+      const futureIso = new Date(Date.now() + 86_400_000).toISOString();
+      for (const item of [
+        { name: "exp-1", expiresAt: pastIso },
+        { name: "exp-2", expiresAt: pastIso },
+        { name: "active-1", expiresAt: futureIso },
+      ]) {
+        const cr = await fetch(`${baseUrl}/v1/admin/client-keys`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+          body: JSON.stringify(item),
+        });
+        assert.equal(cr.status, 200);
+      }
+
+      const purgeRes = await fetch(`${baseUrl}/v1/admin/client-keys/purge-expired`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(purgeRes.status, 200);
+      const purgeBody = (await purgeRes.json()) as {
+        ok: boolean;
+        purgedCount: number;
+        clientKeys: Array<{ name: string; isExpired: boolean }>;
+      };
+      assert.equal(purgeBody.ok, true);
+      assert.equal(purgeBody.purgedCount, 2);
+      assert.equal(purgeBody.clientKeys.some((k) => k.name === "active-1"), true);
+      assert.equal(purgeBody.clientKeys.some((k) => k.isExpired), false);
     } finally {
       await gw.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

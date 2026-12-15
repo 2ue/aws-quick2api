@@ -127,6 +127,18 @@ export async function tryHandleAdminClientKeyRoutes(
     return true;
   }
 
+  if (route === "/v1/admin/client-keys/purge-expired" && req.method === "POST") {
+    const { purgedCount, remainingCount } = clientKeys.purgeExpiredKeys();
+    sendJson(res, 200, {
+      ok: true,
+      purgedCount,
+      remainingCount,
+      clientKeys: clientKeys.listKeys(),
+      groups: keyPool.listGroupSummaries(clientKeys.countByAccountGroup()),
+    });
+    return true;
+  }
+
   const clientKeyRevealMatch = /^\/v1\/admin\/client-keys\/(gk_[a-f0-9]+)\/reveal$/.exec(route);
   if (clientKeyRevealMatch && req.method === "GET") {
     const token = clientKeys.revealKeyToken(clientKeyRevealMatch[1]!);

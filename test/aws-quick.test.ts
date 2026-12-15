@@ -2593,10 +2593,11 @@ describe("Security hardening regressions (SSRF, CBOR/EventStream, wsHost, redact
     // P1-2: Dashboard HTML assigns window.__globalChatAgentId BEFORE rendering account tables
     {
       const html = renderDashboardHtml("/dashboard", "test-nonce");
-      const assignIdx = html.indexOf('window.__globalChatAgentId = settings.chatAgentId || "";');
-      const overviewIdx = html.indexOf('$("overviewAccountsBody").innerHTML');
-      const credTableIdx = html.indexOf("renderCredTable();");
-      assert.ok(assignIdx > 0 && overviewIdx > assignIdx && credTableIdx > assignIdx);
+      const renderAllIdx = html.indexOf("function renderAll(data)");
+      const assignIdx = html.indexOf('window.__globalChatAgentId = settings.chatAgentId || "";', renderAllIdx);
+      const overviewIdx = html.indexOf('$("overviewAccountsBody").innerHTML', renderAllIdx);
+      const credTableIdx = html.indexOf("renderCredTable();", renderAllIdx);
+      assert.ok(renderAllIdx > 0 && assignIdx > renderAllIdx && overviewIdx > assignIdx && credTableIdx > assignIdx);
     }
 
     // P1-3: thinking_delta arriving after buffered text_delta ("You") must flush prefix in-order before thinking

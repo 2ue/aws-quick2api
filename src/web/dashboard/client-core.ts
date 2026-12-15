@@ -112,11 +112,160 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       });
     }
 
+    const ESC_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    const ESC_RE = /[&<>"']/g;
     function esc(v) {
-      const d = document.createElement("div");
-      d.textContent = v == null ? "" : String(v);
-      return d.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+      if (v == null) return "";
+      const s = String(v);
+      return ESC_RE.test(s) ? ((ESC_RE.lastIndex = 0), s.replace(ESC_RE, (ch) => ESC_MAP[ch])) : s;
     }
+    function fmtLocalDateTime(val) {
+      if (!val) return "";
+      const d = val instanceof Date ? val : new Date(val);
+      const t = d.getTime();
+      if (!Number.isFinite(t)) return "";
+      const p = (n) => (n < 10 ? "0" + n : String(n));
+      return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+    }
+    function debounceFn(fn, delayMs) {
+      let timer = 0;
+      return function (...args) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timer = 0;
+          fn.apply(this, args);
+        }, delayMs);
+      };
+    }
+    const dirtyTabs = { credentials: false, clientkeys: false, logs: false };
+
+    function createTableVirtualizer(opts) {
+      const tbodyId = opts.tbodyId;
+      const wrapId = opts.wrapId;
+      const colCount = opts.colCount || 7;
+      let estRowH = opts.rowHeight || 60;
+      const overscan = opts.overscan || 8;
+      const threshold = opts.threshold || 40;
+      const onScrollHook = typeof opts.onScroll === "function" ? opts.onScroll : null;
+
+      let items = [];
+      let renderRowFn = null;
+      let emptyHtml = "";
+      let lastStart = -1;
+      let lastEnd = -1;
+      let rafId = 0;
+      let bound = false;
+
+      function ensureBound() {
+        if (bound) return;
+        const wrap = $(wrapId);
+        if (!wrap) return;
+        bound = true;
+        wrap.addEventListener("scroll", () => {
+          if (onScrollHook) onScrollHook();
+          if (items.length <= threshold) return;
+          if (rafId) return;
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            paint(false);
+          });
+        }, { passive: true });
+      }
+
+      function paint(force) {
+        const tbody = $(tbodyId);
+        const wrap = $(wrapId);
+        if (!tbody || !wrap) return;
+        ensureBound();
+
+        const total = items.length;
+        if (total === 0) {
+          lastStart = -1;
+          lastEnd = -1;
+          tbody.innerHTML = emptyHtml;
+          return;
+        }
+
+        if (total <= threshold) {
+          if (!force && lastStart === 0 && lastEnd === total) return;
+          lastStart = 0;
+          lastEnd = total;
+          const parts = new Array(total);
+          for (let i = 0; i < total; i++) parts[i] = renderRowFn(items[i], i);
+          tbody.innerHTML = parts.join("");
+          return;
+        }
+
+        const viewH = wrap.clientHeight || 540;
+        const totalH = total * estRowH;
+        const maxScroll = Math.max(0, totalH - viewH);
+        const scrollTop = Math.min(Math.max(0, wrap.scrollTop), maxScroll);
+        const start = Math.max(0, Math.floor(scrollTop / estRowH) - overscan);
+        const visibleCount = Math.ceil(viewH / estRowH) + overscan * 2;
+        const end = Math.min(total, start + visibleCount);
+
+        if (!force && start === lastStart && end === lastEnd) return;
+        lastStart = start;
+        lastEnd = end;
+
+        const topPx = Math.round(start * estRowH);
+        const bottomPx = Math.round(Math.max(0, (total - end) * estRowH));
+        const parts = [];
+        if (topPx > 0) {
+          parts.push('<tr class="vscroll-spacer" aria-hidden="true"><td colspan="' + colCount + '" style="height:' + topPx + 'px;"></td></tr>');
+        }
+        for (let i = start; i < end; i++) {
+          parts.push(renderRowFn(items[i], i));
+        }
+        if (bottomPx > 0) {
+          parts.push('<tr class="vscroll-spacer" aria-hidden="true"><td colspan="' + colCount + '" style="height:' + bottomPx + 'px;"></td></tr>');
+        }
+        tbody.innerHTML = parts.join("");
+
+        if (start === 0 && end >= 6) {
+          const sampleRows = tbody.querySelectorAll("tr:not(.vscroll-spacer)");
+          if (sampleRows.length >= 6) {
+            let sumH = 0;
+            const n = Math.min(sampleRows.length, 10);
+            for (let j = 0; j < n; j++) sumH += sampleRows[j].getBoundingClientRect().height || estRowH;
+            const measured = Math.round(sumH / n);
+            if (measured >= 36 && measured <= 140 && Math.abs(measured - estRowH) >= 3) {
+              estRowH = measured;
+              const nextBottom = Math.round(Math.max(0, (total - end) * estRowH));
+              const lastTr = tbody.lastElementChild;
+              if (lastTr && lastTr.classList.contains("vscroll-spacer") && lastTr.firstElementChild) {
+                lastTr.firstElementChild.style.height = nextBottom + "px";
+              }
+            }
+          }
+        }
+      }
+
+      return {
+        setData(nextItems, nextRenderRow, nextEmptyHtml, setOpts) {
+          items = Array.isArray(nextItems) ? nextItems : [];
+          renderRowFn = nextRenderRow;
+          emptyHtml = nextEmptyHtml || "";
+          if (setOpts && setOpts.resetScroll) {
+            const wrap = $(wrapId);
+            if (wrap) wrap.scrollTop = 0;
+          }
+          paint(true);
+        },
+        refresh(force) {
+          paint(Boolean(force));
+        },
+        getStats() {
+          const tbody = $(tbodyId);
+          return {
+            total: items.length,
+            rendered: tbody ? tbody.querySelectorAll("tr:not(.vscroll-spacer)").length : 0,
+            estRowH
+          };
+        }
+      };
+    }
+    window.__vscrollRegistry = {};
     function fmt(n) { return Number(n || 0).toLocaleString("en-US"); }
     // Friendly token counts: 1.2万 / 3.4亿 (zh) or 12.3K / 3.4M (en); full number stays in hover title.
     function fmtTok(n) {
@@ -287,12 +436,34 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.getAttribute("data-tab") === tab));
       document.querySelectorAll(".view-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + tab));
       $("topbarTitle").textContent = tabTitles[tab] ? tabTitles[tab]() : tr("控制台", "Console");
-      if (tab === "logs") fetchLogs();
-      if (tab === "credentials" && typeof window.loadAccountExtensions === "function") {
-        void window.loadAccountExtensions(false);
+      if (tab === "logs") {
+        if (dirtyTabs.logs && typeof renderLogsTable === "function") {
+          dirtyTabs.logs = false;
+          renderLogsTable();
+        } else if (window.__vscrollRegistry.logs) {
+          window.__vscrollRegistry.logs.refresh(true);
+        }
+        fetchLogs();
+      }
+      if (tab === "credentials") {
+        if (dirtyTabs.credentials && typeof renderCredTable === "function") {
+          dirtyTabs.credentials = false;
+          renderCredTable();
+        } else if (window.__vscrollRegistry.credentials) {
+          window.__vscrollRegistry.credentials.refresh(true);
+        }
+        if (typeof window.loadAccountExtensions === "function") {
+          void window.loadAccountExtensions(false);
+        }
       }
       if (tab === "models") loadModelsCatalog();
       if (tab === "clientkeys") {
+        if (dirtyTabs.clientkeys && typeof renderClientKeysTable === "function") {
+          dirtyTabs.clientkeys = false;
+          renderClientKeysTable();
+        } else if (window.__vscrollRegistry.clientkeys) {
+          window.__vscrollRegistry.clientkeys.refresh(true);
+        }
         loadClientKeys();
         loadModelsCatalog();
       }
@@ -326,15 +497,21 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if (typeof fetchLogs === "function") fetchLogs();
     };
 
+    let lastAccountFilterSig = "";
     function updateAccountFilterDropdown(pool) {
       const sel = $("logAccountFilter");
+      if (!sel) return;
+      const sig = currentLang + "|" + pool.map((s) => s.slotId + ":" + (s.label || s.maskedKey || "")).join(",");
+      if (sig === lastAccountFilterSig) return;
+      lastAccountFilterSig = sig;
       const prev = sel.value || "all";
-      let html = '<option value="all">' + esc(tr("全部执行账号", "All Accounts")) + '</option>';
-      pool.forEach((s) => {
+      const parts = ['<option value="all">' + esc(tr("全部执行账号", "All Accounts")) + '</option>'];
+      for (let i = 0; i < pool.length; i++) {
+        const s = pool[i];
         const title = (s.label ? (s.label + " (" + s.maskedKey + ")") : s.maskedKey);
-        html += '<option value="' + esc(s.slotId) + '">' + esc(title) + '</option>';
-      });
-      sel.innerHTML = html;
+        parts.push('<option value="' + esc(s.slotId) + '">' + esc(title) + '</option>');
+      }
+      sel.innerHTML = parts.join("");
       if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
       if (typeof syncSelectUi === "function") syncSelectUi(sel);
     }
@@ -1410,7 +1587,12 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if (data.runtime) renderWarmPoolCard(data.runtime, pool);
 
       renderOverviewAccounts(pool);
-      renderCredTable();
+      if (activeTab === "credentials") {
+        dirtyTabs.credentials = false;
+        renderCredTable();
+      } else {
+        dirtyTabs.credentials = true;
+      }
 
       if (settings.lbStrategy) { $("cfgLbStrategy").value = settings.lbStrategy; syncSelectUi($("cfgLbStrategy")); }
       $("cfgAffinityEnabled").checked = settings.sessionAffinityEnabled !== false;

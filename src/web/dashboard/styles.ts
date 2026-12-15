@@ -334,7 +334,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .nav-item.active { background: var(--subtle); color: var(--fg); border-color: var(--border); }
     .nav-item svg { width: 15px; height: 15px; stroke-width: 1.7; flex-shrink: 0; }
     .nav-count {
-      margin-left: auto; font-size: 11px; color: var(--fg-muted);
+      margin-left: auto; font-size: 11px; color: var(--fg-muted); flex-shrink: 0;
       background: var(--bg); border: 1px solid var(--border); border-radius: 99px; padding: 0 6px;
     }
 
@@ -714,6 +714,55 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       min-width: 0;
       -webkit-overflow-scrolling: touch;
       overscroll-behavior-x: contain;
+    }
+    .table-wrap.vscroll-wrap {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+    .table-wrap.vscroll-wrap::-webkit-scrollbar { width: 6px; height: 6px; }
+    .table-wrap.vscroll-wrap::-webkit-scrollbar-track { background: transparent; }
+    .table-wrap.vscroll-wrap::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 99px;
+    }
+    .table-wrap.vscroll-wrap::-webkit-scrollbar-thumb:hover { background: var(--fg-faint); }
+    .table-wrap.vscroll-ck { max-height: clamp(340px, 56vh, 620px); }
+    .table-wrap.vscroll-cred { max-height: clamp(380px, 66vh, 760px); }
+    .table-wrap.vscroll-logs { max-height: clamp(380px, 66vh, 760px); }
+    .table-wrap.vscroll-wrap thead th {
+      position: sticky;
+      top: 0;
+      z-index: 6;
+      background: var(--subtle);
+      box-shadow: inset 0 -1px 0 var(--border);
+    }
+    .table-wrap.vscroll-wrap thead th.ops-cell {
+      z-index: 8;
+    }
+    tr.vscroll-spacer, tr.vscroll-spacer td {
+      padding: 0 !important;
+      border: 0 !important;
+      background: transparent !important;
+      pointer-events: none;
+      line-height: 0;
+      font-size: 0;
+      height: 0;
+    }
+    tr.vscroll-spacer:hover td { background: transparent !important; }
+    table.ck-table { width: 100%; }
+    table.ck-table th, table.ck-table td { padding: 9px 8px; }
+    table.ck-table th:first-child, table.ck-table td:first-child { padding-left: 16px; }
+    table.ck-table th:last-child, table.ck-table td:last-child { padding-right: 16px; }
+    .ck-name-wrap {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 210px;
+    }
+    .ck-name-text {
+      font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
+    }
+    .ck-name-tags {
+      display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap;
     }
     table {
       width: max-content;
