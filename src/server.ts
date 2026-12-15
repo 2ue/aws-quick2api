@@ -1,14 +1,45 @@
+
+import crypto from "node:crypto";
+import { realpathSync } from "node:fs";
 import type { ParsedProtocolTurn } from "./core/types.js";
 import { RequestAdmission, explicitSessionKey } from "./core/request-admission.js";
 import { resolveModelRoute } from "./services/model-router.js";
+
 import http from "node:http";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SDKModel } from "./aws-quick/types.js";
-import { closeAllOAuthServers } from "./aws-quick/oauth-client.js";
-import { loadConfigFromEnv, loadDotEnv } from "./core/config.js";
-import { QuickExecutionEngine, mapSdkError, type AgentFactory } from "./core/engine.js";
+import { closeAllOAuthServers, isAccountSuspendedError, isPermanentOAuthRevocationError } from "./aws-quick/oauth-client.js";
+import {
+  assertDataDirWritable,
+  findInsecurePlaceholderConfig,
+  isDockerDataDirMounted,
+  isPlaceholderSecret,
+  loadConfigFromEnv,
+  loadDotEnv,
+} from "./core/config.js";
+import { QuickExecutionEngine, mapSdkError } from "./core/engine.js";
 import { UpstreamKeyPool } from "./core/key-pool.js";
 import { GatewayError, type GatewayConfig, type GatewayStreamEvent } from "./core/types.js";
+import {
+  anthropicModelEntry,
+  extractClientCredential,
+  ignoredParamsHeader,
+  isAdminSurfaceRoute,
+  isAnthropicCaller,
+  normalizeRoutePath,
+  pipeSseStream,
+  readJsonBody,
+  SECURITY_HEADERS,
+  sendHtml,
+  sendJson,
+  SSE_EARLY_FLUSH_BYTES,
+} from "./http/http-transport.js";
+import {
+  tapStreamWithLedger as tapStreamWithLedgerCore,
+  tapStreamWithTrace as tapStreamWithTraceCore,
+  type LedgerTapInfo,
+} from "./http/stream-telemetry.js";
 import {
   anthropicMessagesAdapter,
   estimateAnthropicTokens,
@@ -20,28 +51,53 @@ import {
   openAiChatAdapter,
   openAiResponsesAdapter
 } from "./protocols/openai.js";
-import { ClientGatewayKeyManager } from "./services/client-keys.js";
-import { ModelAccessController, normalizeBaseModelId } from "./services/model-access.js";
-import { formatOpenAiModelList, listLiveModels } from "./services/model-catalog.js";
-import { fetchAllAccountQuotas, type fetchAccountUsageQuota } from "./services/quota-service.js";
+
+import { ClientGatewayKeyManager, type AuthenticatedClientIdentity } from "./services/client-keys.js";
+import { ModelAccessController } from "./services/model-access.js";
+import {
+  filterTaskLaneModels,
+  formatOpenAiModelList,
+  listLiveModels,
+  resolveEffectiveCapabilityModelId,
+  resolveKnownModelId,
+  resolveModelSelection,
+  TASK_LANE_MODEL_IDS,
+  type ResolvedModelSelection,
+} from "./services/model-catalog.js";
+import { fetchAllAccountQuotas } from "./services/quota-service.js";
+import { fetchAccountUsageQuota } from "./services/quota-service.js";
 import { LimitQuotaProbe } from "./services/limit-quota-probe.js";
+
 import { RequestTraceLogger, type RequestProtocolTag } from "./services/request-logger.js";
+import { EXIT_CODE_SELF_UPDATE_RESTART } from "./services/self-updater.js";
+import { readPackageVersion } from "./services/update-checker.js";
 import { UsageLedger } from "./services/usage-ledger.js";
 import { UsageTracker } from "./services/usage-tracker.js";
-import { classifyClient, sanitizeUserAgent } from "./utils/user-agent.js";
+import { redactSecrets } from "./utils/hash.js";
+import { sanitizeUserAgent } from "./utils/user-agent.js";
 import { AdminAuthManager, AuthFailureThrottle, clientIpOf, isDirectLoopbackRequest } from "./web/admin-auth.js";
 import { localizeAdminError, resolveAdminLang } from "./web/admin-i18n.js";
 import { tryHandleWebAdminRoute } from "./web/admin-routes.js";
 
 export interface GatewayServerOptions {
   config: GatewayConfig;
-  agentFactory?: AgentFactory;
   modelListFetcher?: (apiKey: string) => Promise<SDKModel[]>;
   turnExecutor?: (turn: ParsedProtocolTurn, pool: UpstreamKeyPool) => AsyncGenerator<GatewayStreamEvent, void, unknown>;
   quotaHttpFetcher?: typeof fetch;
   sessionRpcFetcher?: typeof fetch;
   meFetcher?: NonNullable<Parameters<typeof fetchAllAccountQuotas>[1]>["meFetcher"];
+
+  /** Optional override for the 10s delayed post-dispatch SSE keepalive threshold (primarily for deterministic tests). */
+  flushEarlyDelayMs?: number;
+  /** Optional override for the 25s post-lease max-wait SSE keepalive floor preventing 30s client/proxy 499s. */
+  flushEarlyMaxTotalWaitMs?: number;
+  /** Optional callback triggered after a verified Web Console self-update/rollback requests process restart. */
+  requestSelfUpdateRestart?: () => void;
+  /** Optional custom fetch used by Web Console self-update downloads (primarily for tests). */
+  selfUpdateFetcher?: typeof fetch;
+  /** Optional override fetcher for the bounded limit-triggered quota probe (feature branch). */
   limitQuotaFetcher?: typeof fetchAccountUsageQuota;
+
 }
 
 export interface GatewayServerInstance {
@@ -57,16 +113,6 @@ export interface GatewayServerInstance {
   close: () => Promise<void>;
 }
 
-const SSE_KEEPALIVE_INTERVAL_MS = 10_000;
-const SSE_EARLY_FLUSH_BYTES = 50_000;
-
-const SECURITY_HEADERS: Record<string, string> = {
-  "x-frame-options": "DENY",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
-  "x-robots-tag": "noindex, nofollow"
-};
-
 const PROTOCOL_ROUTES: Record<string, { adapter: ProtocolAdapter; tag: RequestProtocolTag }> = {
   "/v1/chat/completions": { adapter: openAiChatAdapter, tag: "openai-chat" },
   "/chat/completions": { adapter: openAiChatAdapter, tag: "openai-chat" },
@@ -76,402 +122,240 @@ const PROTOCOL_ROUTES: Record<string, { adapter: ProtocolAdapter; tag: RequestPr
   "/messages": { adapter: anthropicMessagesAdapter, tag: "anthropic-messages" }
 };
 
-function extractClientCredential(req: http.IncomingMessage): string {
-  const auth = req.headers.authorization;
-  if (typeof auth === "string") {
-    const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
-    if (m?.[1]) return m[1].trim();
-  }
-  const xApiKey = req.headers["x-api-key"];
-  if (typeof xApiKey === "string" && xApiKey.trim()) {
-    return xApiKey.trim();
-  }
-  return "";
-}
-
-function normalizeRoutePath(rawUrl: string | undefined): string {
-  let pathname: string;
-  try {
-    pathname = new URL(rawUrl || "/", "http://localhost").pathname;
-  } catch {
-    // Malformed request target (e.g. `//[`): treat as an unknown route instead of crashing the process.
-    pathname = "/__invalid__";
-  }
-  const trimmed = pathname.replace(/\/+$/, "") || "/";
-  if (trimmed.startsWith("/v1/v1/")) return trimmed.slice(3);
-  return trimmed;
-}
-
-function isAdminSurfaceRoute(route: string, dashboardPath: string): boolean {
-  return (
-    route === dashboardPath ||
-    route === "/dashboard" ||
-    route.startsWith("/v1/admin") ||
-    route === "/v1/quota" ||
-    route === "/quota" ||
-    route === "/v1/usage" ||
-    route === "/usage"
-  );
-}
-
-function assertJsonContentType(req: http.IncomingMessage): void {
-  const raw = req.headers["content-type"];
-  const ct = Array.isArray(raw) ? raw[0] : raw;
-  if (!ct) return;
-  const mime = ct.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (mime === "application/json" || mime.endsWith("+json")) return;
-  throw new GatewayError("Content-Type must be application/json.", 415, "unsupported_media_type");
-}
-
-async function readJsonBody(req: http.IncomingMessage, res: http.ServerResponse, maxBytes: number): Promise<unknown> {
-  const declared = Number.parseInt(String(req.headers["content-length"] ?? ""), 10);
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    req.pause();
-    res.once("finish", () => {
-      if (!req.destroyed) req.destroy();
-    });
-    throw new GatewayError(`Request body exceeds limit of ${maxBytes} bytes.`, 413, "request_too_large");
-  }
-  assertJsonContentType(req);
-  const chunks: Buffer[] = [];
-  let total = 0;
-  try {
-    for await (const chunk of req) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > maxBytes) {
-        req.pause();
-        res.once("finish", () => {
-          if (!req.destroyed) req.destroy();
-        });
-        throw new GatewayError(`Request body exceeds limit of ${maxBytes} bytes.`, 413, "request_too_large");
-      }
-      chunks.push(buf);
-    }
-  } catch (err) {
-    if (err instanceof GatewayError) throw err;
-    throw new GatewayError("Failed to read request body.", 400, "invalid_request_error");
-  }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new GatewayError("Malformed JSON request body.", 400, "invalid_json");
-  }
-}
-
-function isAnthropicCaller(req: http.IncomingMessage): boolean {
-  return Boolean(req.headers["anthropic-version"]) || (!req.headers.authorization && Boolean(req.headers["x-api-key"]));
-}
-
-function anthropicModelEntry(m: { id: string; name?: string; created?: number }): Record<string, unknown> {
-  return {
-    type: "model",
-    id: m.id,
-    display_name: m.name || m.id,
-    created_at: new Date((m.created || 0) * 1000).toISOString()
-  };
-}
-
-function sendJson(
-  res: http.ServerResponse,
-  status: number,
-  payload: unknown,
-  opts: { allowCors?: boolean; extraHeaders?: Record<string, string> } = {}
-): void {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(body),
-    "cache-control": "no-store",
-    ...SECURITY_HEADERS,
-    ...(opts.allowCors ? { "access-control-allow-origin": "*" } : {}),
-    ...opts.extraHeaders
-  });
-  res.end(body);
-}
-
-function sendHtml(res: http.ServerResponse, html: string, nonce = ""): void {
-  res.writeHead(200, {
-    "content-security-policy": [
-      "default-src 'none'",
-      `script-src 'nonce-${nonce}'`,
-      "style-src 'unsafe-inline'",
-      "img-src 'self' data:",
-      "connect-src 'self'",
-      "base-uri 'none'",
-      "form-action 'self'",
-      "frame-ancestors 'none'"
-    ].join("; "),
-    "content-type": "text/html; charset=utf-8",
-    "content-length": Buffer.byteLength(html),
-    "cache-control": "no-store",
-    ...SECURITY_HEADERS
-  });
-  res.end(html);
-}
-
-/** Sampling / length hints AWS Quick cannot honour. Accepted for compatibility, but declared in a header. */
-const IGNORED_REQUEST_PARAMS = [
-  "temperature", "top_p", "top_k", "max_tokens", "max_completion_tokens", "max_output_tokens",
-  "stop", "stop_sequences", "seed", "presence_penalty", "frequency_penalty", "logit_bias", "logprobs"
-] as const;
-
-function ignoredParamsHeader(body: unknown): Record<string, string> {
-  if (typeof body !== "object" || body === null) return {};
-  const hit = IGNORED_REQUEST_PARAMS.filter((k) => (body as Record<string, unknown>)[k] != null);
-  return hit.length ? { "x-gateway-ignored-params": hit.join(",") } : {};
-}
-
-async function pipeSseStream(
-  res: http.ServerResponse,
-  chunks: AsyncIterable<string>,
-  onErrorChunk: (err: GatewayError) => string,
-  extraHeaders: Record<string, string> = {},
-  opts: { flushEarly?: boolean } = {}
-): Promise<void> {
-  const iterator = chunks[Symbol.asyncIterator]();
-  const commitHeaders = () => {
-    res.writeHead(200, {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-cache, no-transform",
-      connection: "keep-alive",
-      "x-accel-buffering": "no",
-      "access-control-allow-origin": "*",
-      ...SECURITY_HEADERS,
-      ...extraHeaders
-    });
-    res.flushHeaders();
-  };
-
-  let keepAlive: ReturnType<typeof setInterval> | null = null;
-  const startKeepAlive = () => {
-    if (keepAlive) return;
-    keepAlive = setInterval(() => {
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(": keepalive\n\n");
-      }
-    }, SSE_KEEPALIVE_INTERVAL_MS);
-    keepAlive.unref?.();
-  };
-
-  let first: IteratorResult<string>;
-  if (opts.flushEarly) {
-    // For huge multi-chunk (>50KB) streaming prompts, flush 200 OK + SSE keepalive immediately
-    // so reverse proxies like Cloudflare (100s 524 timeout) never drop the connection while chunking.
-    commitHeaders();
-    if (!res.writableEnded && !res.destroyed) res.write(": keepalive\n\n");
-    startKeepAlive();
-    try {
-      first = await iterator.next();
-    } catch (err) {
-      if (keepAlive) clearInterval(keepAlive);
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(onErrorChunk(mapSdkError(err)));
-        res.end();
-      }
-      await iterator.return?.().catch(() => undefined);
-      return;
-    }
-  } else {
-    // Pull the first frame BEFORE committing to a 200: errors raised before any output
-    // (no usable key, upstream 401/429, bad model) must surface as real HTTP statuses.
-    // A throw here propagates to the route's catch, which sends JSON with the proper status.
-    try {
-      first = await iterator.next();
-    } catch (err) {
-      await iterator.return?.().catch(() => undefined);
-      throw err;
-    }
-    commitHeaders();
-    startKeepAlive();
-  }
-
-  const write = async (frame: string): Promise<boolean> => {
-    if (res.writableEnded || res.destroyed) return false;
-    if (!res.write(frame)) {
-      // Resolve on drain OR close, otherwise a client that disconnects while we wait hangs forever.
-      await new Promise<void>((resolve) => {
-        const done = () => {
-          res.off("drain", done);
-          res.off("close", done);
-          resolve();
-        };
-        res.once("drain", done);
-        res.once("close", done);
-      });
-    }
-    return !(res.writableEnded || res.destroyed);
-  };
-
-  try {
-    let step = first;
-    while (!step.done) {
-      if (!(await write(step.value))) {
-        await iterator.return?.().catch(() => undefined);
-        break;
-      }
-      step = await iterator.next();
-    }
-  } catch (err) {
-    const gwErr = mapSdkError(err);
-    if (!res.writableEnded && !res.destroyed) {
-      res.write(onErrorChunk(gwErr));
-    }
-  } finally {
-    if (keepAlive) clearInterval(keepAlive);
-    if (!res.writableEnded && !res.destroyed) {
-      res.end();
-    }
-  }
-}
-
 export function createGatewayServer(options: GatewayServerOptions): GatewayServerInstance {
   const { config } = options;
   const adminAuth = new AdminAuthManager(config);
-  const clientKeys = new ClientGatewayKeyManager(config);
+  const keyPool = new UpstreamKeyPool(config);
+  const getRuntimeTaskLaneEnabled = () => keyPool.getSettings().taskLaneEnabled;
+  const clientKeys = new ClientGatewayKeyManager(config, { getTaskLaneEnabled: getRuntimeTaskLaneEnabled });
   const protocolAuthThrottle = new AuthFailureThrottle();
+  const protocolHighEntropyFailureThrottle = new AuthFailureThrottle(30, 15 * 60_000);
+  // Ephemeral per-process HMAC secret used to partition WarmSessionPool / TaskLane / SessionAffinity
+  // scopes across distinct client IPs sharing a public API key without persisting raw IPs in memory keys.
+  const scopeIpHmacKey = crypto.randomBytes(32);
+  const clientIpScopeTagOf = (ip: string): string =>
+    crypto.createHmac("sha256", scopeIpHmacKey).update(ip || "unknown").digest("hex").slice(0, 12);
+  const isHighEntropyClientToken = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (trimmed.length < 24) return false;
+    return new Set(trimmed).size >= 10;
+  };
   const authenticateProtocolClient = (req: http.IncomingMessage, opts: { checkQuotaCap?: boolean } = {}) => {
     const ip = clientIpOf(req, config.trustProxy);
     const cred = extractClientCredential(req);
+    const ipLockedOut = protocolAuthThrottle.isLockedOut(ip);
+    if (ipLockedOut) {
+      // Prevent collateral NAT/shared-IP DoS against legitimate holders of high-entropy (>=24 char,
+      // >=10 unique chars, e.g. 128-bit `sk-aq-...`) keys while strictly blocking short/weak brute-force
+      // attempts and disabled/expired/quota-exceeded key enumeration — and NEVER clearing the IP lockout.
+      // A bounded secondary failure budget caps high-entropy probing from a locked IP to 30 misses / 15m.
+      if (!isHighEntropyClientToken(cred)) {
+        protocolAuthThrottle.assertAllowed(ip);
+      }
+      protocolHighEntropyFailureThrottle.assertAllowed(ip);
+      try {
+        return clientKeys.authenticateClient(cred, opts);
+      } catch {
+        protocolHighEntropyFailureThrottle.recordFailure(ip);
+        protocolAuthThrottle.assertAllowed(ip);
+        throw new GatewayError("Too many failed authentication attempts. Please retry later.", 429, "rate_limit_exceeded");
+      }
+    }
     try {
-      const auth = clientKeys.authenticateClient(cred, opts);
-      protocolAuthThrottle.recordSuccess(ip);
-      return auth;
+      // Never clear `protocolAuthThrottle` on a valid key hit so a holder of one valid sub-key
+      // cannot reset their IP's failed-auth counter every 7 guesses to brute-force sibling keys.
+      return clientKeys.authenticateClient(cred, opts);
     } catch (err) {
       const gwErr = mapSdkError(err);
       if (gwErr.status === 401) {
-        protocolAuthThrottle.assertAllowed(ip);
         protocolAuthThrottle.recordFailure(ip);
-      } else {
-        // Locked-out IPs must not probe disabled/expired/exhausted keys to enumerate key metadata.
-        protocolAuthThrottle.assertAllowed(ip);
       }
       throw err;
     }
   };
-  const keyPool = new UpstreamKeyPool(config);
-  const modelAccess = new ModelAccessController(config);
+  const modelAccess = new ModelAccessController(config, { getTaskLaneEnabled: getRuntimeTaskLaneEnabled });
   const usageTracker = new UsageTracker();
   const usageLedger = new UsageLedger(config.usageLedgerFile, config.recordClientIp !== false);
-  const traceLogger = new RequestTraceLogger(100);
+
+  const traceFilePath = config.dataDir ? path.join(config.dataDir, "request-traces.json") : undefined;
+  const traceLogger = new RequestTraceLogger(100, traceFilePath, config.recordClientIp !== false);
   const limitQuotaProbe = new LimitQuotaProbe(keyPool, { fetcher: options.limitQuotaFetcher });
   const engine = new QuickExecutionEngine({
     config,
     usageTracker,
-    agentFactory: options.agentFactory,
     modelListFetcher: options.modelListFetcher,
-    onAccountLimit: (apiKey) => { void limitQuotaProbe.trigger(apiKey); },
-    limitQuotaStats: () => limitQuotaProbe.snapshot()
+    onAccountLimit: (apiKey) => {
+      void limitQuotaProbe.trigger(apiKey);
+    },
+    limitQuotaStats: () => limitQuotaProbe.snapshot(),
   });
+  engine.seedObservedModels(
+    traceLogger
+      .listSummaries(100)
+      .reverse()
+      .filter((r) => typeof r.metrics?.resolvedModel === "string" && r.metrics.resolvedModel.trim().length > 0)
+      .map((r) => {
+        let agentMode = r.agentMode;
+        if (!agentMode && r.requestedModel && resolveKnownModelId(r.requestedModel)) {
+          try {
+            agentMode = resolveModelSelection(r.requestedModel, {}).selection.agentMode;
+          } catch {
+            agentMode = undefined;
+          }
+        }
+        return {
+          slotId: r.slotId,
+          agentMode,
+          resolvedModel: r.metrics?.resolvedModel,
+        };
+      }),
+  );
+  keyPool.setOnSlotInvalidated((slotId, opts) => {
+    engine.invalidateWarmSessionsForSlot(slotId, opts);
+  });
+  keyPool.setOnSlotRekeyed((oldSlotId, newSlotId, newRawKey) => {
+    engine.rekeyWarmSessionsForSlot(oldSlotId, newSlotId, newRawKey);
+  });
+  keyPool.setStandbyProbe((slotId) => engine.hasOpenStandbyForSlot(slotId, keyPool.getSettings().incognitoMode));
 
 
-  async function* tapStreamWithTrace(
-    events: AsyncGenerator<GatewayStreamEvent, void, unknown>,
-    traceId: string | null,
-    clientKeyId?: string
-  ): AsyncGenerator<GatewayStreamEvent, void, unknown> {
-    const showThinking = config.showThinkingContent === true;
-    if (!traceId && !clientKeyId) {
-      for await (const event of events) {
-        if (event.type !== "thinking" || showThinking) yield event;
-      }
+  /** Reject unknown base model ids with 404 before any account-pool / spend-guard logic runs. Does not touch pool scheduling state. */
+  async function assertModelExists(requestedModel: string, accountGroup?: string | null): Promise<void> {
+    const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
+    const canonical = resolveKnownModelId(requestedModel, { taskLaneEnabled });
+    if (!canonical) {
+      throw new GatewayError(`Model '${requestedModel}' not found.`, 404, "model_not_found", "model");
+    }
+    if (
+      !taskLaneEnabled &&
+      (TASK_LANE_MODEL_IDS as readonly string[]).includes(canonical)
+    ) {
+      throw new GatewayError(
+        `Model '${requestedModel}' is not enabled on this gateway.`,
+        404,
+        "model_not_found",
+        "model",
+      );
+    }
+    if (!options.modelListFetcher) return;
+    const probeKey =
+      keyPool.enabledKeyCount(accountGroup) > 0
+        ? keyPool.peekKeyForCatalog(accountGroup)
+        : undefined;
+    if (!probeKey) return;
+    let catalog: Awaited<ReturnType<typeof listLiveModels>>;
+    try {
+      catalog = await listLiveModels(probeKey, options.modelListFetcher);
+    } catch {
       return;
     }
-    let doneReason: string | undefined;
-    let settled = false;
-    try {
-      for await (const ev of events) {
-        if (ev.type === "thinking") traceLogger.recordThinkingDelta(traceId, ev.text);
-        else if (ev.type === "text") traceLogger.recordTextDelta(traceId, ev.text);
-        else if (ev.type === "tool_calls") traceLogger.recordToolCalls(traceId, ev.calls);
-        else if (ev.type === "usage") {
-          traceLogger.recordUsage(traceId, ev.metrics);
-          clientKeys.recordUsage(clientKeyId, ev.metrics.inputTokens + ev.metrics.cacheReadTokens, ev.metrics.outputTokens);
-        } else if (ev.type === "done") doneReason = ev.stopReason;
-        if (ev.type !== "thinking" || showThinking) yield ev;
-      }
-      settled = true;
-      traceLogger.finishSuccess(traceId, doneReason);
-    } catch (err) {
-      settled = true;
-      const gwErr = mapSdkError(err);
-      traceLogger.finishError(traceId, gwErr.status, gwErr.message);
-      throw gwErr;
-    } finally {
-      if (!settled) {
-        traceLogger.finishError(traceId, 499, "Client disconnected before stream completed");
-      }
+    if (!catalog.some((m) => m.id.toLowerCase() === canonical.toLowerCase())) {
+      throw new GatewayError(`Model '${requestedModel}' not found.`, 404, "model_not_found", "model");
     }
   }
 
 
-  /** Records one metadata-only ledger row per finished request (success or failure); never message content. */
-  async function* tapStreamWithLedger(
-    events: AsyncGenerator<GatewayStreamEvent, void, unknown>,
-    info: { model: string; key: string; ip: string; ua: string; protocol: string; stream: boolean; meta: { account: string; execMode: string; usedProxy: boolean; startedAt: number } }
-  ): AsyncGenerator<GatewayStreamEvent, void, unknown> {
-    let usage = { inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 };
-    let routedModel: string | undefined;
-    let ttftMs: number | undefined;
-    let status = 200;
-    let logged = false;
-    const finish = () => {
-      if (logged) return;
-      logged = true;
-      usageLedger.record({
-        at: Date.now(),
-        model: info.model,
-        ...(routedModel ? { routedModel } : {}),
-        key: info.key,
-        ip: info.ip,
-        ua: info.ua,
-        client: classifyClient(info.ua),
-        account: info.meta.account,
-        ...(info.meta.execMode ? { execMode: info.meta.execMode } : {}),
-        ...(info.meta.usedProxy ? { usedProxy: true } : {}),
-        ok: status < 400,
-        status,
-        durationMs: Date.now() - info.meta.startedAt,
-        ...(ttftMs !== undefined ? { ttftMs } : {}),
-        protocol: info.protocol,
-        stream: info.stream,
-        ...usage
-      });
-    };
+  function isModelDisallowedForClient(
+    clientAuth: AuthenticatedClientIdentity,
+    modelId: string,
+  ): boolean {
+    if (!modelAccess.isModelEnabled(modelId)) return true;
     try {
-      for await (const ev of events) {
-        if (ttftMs === undefined && (ev.type === "text" || ev.type === "thinking" || ev.type === "tool_calls")) {
-          ttftMs = Date.now() - info.meta.startedAt;
-        }
-        if (ev.type === "usage") {
-          if (ev.metrics.resolvedModel) routedModel = ev.metrics.resolvedModel;
-          usage = {
-            inputTokens: ev.metrics.inputTokens,
-            cacheReadTokens: ev.metrics.cacheReadTokens,
-            outputTokens: ev.metrics.outputTokens
-          };
-        }
-        yield ev;
-      }
+      clientKeys.assertModelPermitted(clientAuth, modelId);
+      return false;
     } catch (err) {
-      status = mapSdkError(err).status;
+      if (
+        err instanceof GatewayError &&
+        err.status === 403 &&
+        err.code === "model_not_allowed_for_key"
+      ) {
+        return true;
+      }
       throw err;
-    } finally {
-      // Also covers a client that disconnects mid-stream (generator return()).
-      finish();
     }
   }
+
+  /**
+   * Enforce global disabled-model and per-key allowlist rules.
+   * When Claude Code 2.1.x sends its implicit default `thinking: { type: "adaptive", display: "omitted" }`
+   * on a non-`-think` base model (e.g. `quick-smart` or `quick-balanced`), keep thinking enabled when the
+   * `-think` capability is permitted, or cleanly fall back to the base model with thinking `"off"` if only
+   * the base model is allowed (preventing spurious 403s on restricted keys/servers).
+   * Also locks thinking disabled whenever the caller runs on a base model (`thinkingEffort === "off"`)
+   * whose `-think` capability variant is globally disabled or disallowed for `clientAuth`.
+   */
+  function enforceModelAccessWithAdaptiveFallback(
+    clientAuth: AuthenticatedClientIdentity,
+    canonicalModelId: string,
+    selection: ResolvedModelSelection,
+  ): { fallbackToBase: boolean; lockThinkingDisabled: boolean } {
+    const effectiveModelId = resolveEffectiveCapabilityModelId(selection);
+    let fallbackToBase = false;
+    if (selection.implicitAdaptiveOmitted && effectiveModelId !== canonicalModelId) {
+      modelAccess.assertModelAllowed(canonicalModelId);
+      clientKeys.assertModelPermitted(clientAuth, canonicalModelId);
+      try {
+        modelAccess.assertModelAllowed(effectiveModelId);
+        clientKeys.assertModelPermitted(clientAuth, effectiveModelId);
+      } catch (err) {
+        if (
+          err instanceof GatewayError &&
+          err.status === 403 &&
+          (err.code === "model_disabled" || err.code === "model_not_allowed_for_key")
+        ) {
+          selection.thinkingEffort = "off";
+          selection.explicitThinkingEffort = true;
+          fallbackToBase = true;
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      modelAccess.assertModelAllowed(canonicalModelId);
+      modelAccess.assertModelAllowed(effectiveModelId);
+      clientKeys.assertModelPermitted(clientAuth, canonicalModelId);
+      clientKeys.assertModelPermitted(clientAuth, effectiveModelId);
+    }
+
+    let lockThinkingDisabled = fallbackToBase;
+    if (!lockThinkingDisabled && selection.thinkingEffort === "off") {
+      const thinkVariantId = resolveEffectiveCapabilityModelId({ ...selection, thinkingEffort: "high" });
+      if (
+        thinkVariantId !== canonicalModelId &&
+        isModelDisallowedForClient(clientAuth, thinkVariantId)
+      ) {
+        selection.explicitThinkingEffort = true;
+        lockThinkingDisabled = true;
+      }
+    }
+    return { fallbackToBase, lockThinkingDisabled };
+  }
+
+  const tapStreamWithTrace = (
+    events: AsyncGenerator<GatewayStreamEvent, void, unknown>,
+    traceId: string | null,
+
+    clientKeyId?: string,
+  ): AsyncGenerator<GatewayStreamEvent, void, unknown> =>
+    tapStreamWithTraceCore(events, traceId, clientKeyId, { traceLogger, clientKeys, showThinkingContent: config.showThinkingContent });
+
+
+  const tapStreamWithLedger = (
+    events: AsyncGenerator<GatewayStreamEvent, void, unknown>,
+    info: LedgerTapInfo,
+  ): AsyncGenerator<GatewayStreamEvent, void, unknown> =>
+    tapStreamWithLedgerCore(events, info, { traceLogger, usageLedger });
 
   const syncKeyQuotas = async (opts: {
     includeDisabled?: boolean;
     forceRefresh?: boolean;
+    bypassCooldown?: boolean;
     includeRecoveryProbes?: boolean;
+    includeRescuableAuthProbes?: boolean;
     slotIds?: string[];
   } = {}) => {
     const managed = keyPool.allManagedKeys();
-    const slotFilter = opts.slotIds?.length ? new Set(opts.slotIds) : null;
+    const slotFilter = opts.slotIds?.length ? new Set(opts.slotIds.map((id) => keyPool.resolveSlotId(id))) : null;
     const targetManaged = slotFilter
       ? managed.filter((m) => slotFilter.has(m.slotId))
       : opts.includeDisabled
@@ -481,43 +365,91 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
       ? targetManaged.map((m) => m.rawKey)
       : [];
     if (opts.includeRecoveryProbes && !slotFilter) {
-      for (const k of keyPool.recoveryProbeKeys()) if (!rawKeys.includes(k)) rawKeys.push(k);
+      for (const k of keyPool.recoveryProbeKeys({ includeRescuableAuth: Boolean(opts.includeRescuableAuthProbes) })) {
+        if (!rawKeys.includes(k)) rawKeys.push(k);
+      }
     }
 
     const reports = await fetchAllAccountQuotas(rawKeys, {
       forceRefresh: opts.forceRefresh,
+      bypassCooldown: opts.bypassCooldown,
       fetcher: options.quotaHttpFetcher,
       meFetcher: options.meFetcher,
       proxyByKey: (k) => keyPool.proxyUrlForKey(k),
     });
 
+    const annotatedReports = reports.map((rep, idx) => {
+      const rawKey = rawKeys[idx];
+      const allNow = keyPool.allManagedKeys();
+      const matchedSlot =
+        (rawKey ? allNow.find((m) => m.rawKey === rawKey) : undefined) ||
+        (targetManaged[idx]
+          ? allNow.find((m) => m.slotId === keyPool.resolveSlotId(targetManaged[idx]!.slotId))
+          : undefined);
+      const slotId = matchedSlot?.slotId ?? (targetManaged[idx] ? keyPool.resolveSlotId(targetManaged[idx]!.slotId) : undefined);
+      return slotId ? { ...rep, slotId } : rep;
+    });
+
     rawKeys.forEach((rawKey, idx) => {
-      const rep = reports[idx];
+      const rep = annotatedReports[idx];
       if (rep) {
         keyPool.updateSlotQuotaCache(rawKey, rep.identity, rep.quota, rep.bot, {
           cloudSessionCount: rep.cloudSessionCount,
           tokenRemainingSec: rep.tokenRemainingSec,
+          capabilities: rep.capabilities,
           syncError: rep.status === "error" ? (rep.error || "Sync failed") : null,
         });
+        if (rep.status === "error" && (isPermanentOAuthRevocationError(rep.error) || isAccountSuspendedError(rep.error))) {
+          keyPool.reportAuthFailure(
+            rawKey,
+            rep.error || "OAuth token revoked/expired (invalid_grant) — please re-authorize",
+            {
+              permanent: true,
+              fromQuotaSync: true,
+            },
+          );
+        }
         const detectedEmail = rep.identity?.userEmail;
         if (detectedEmail && detectedEmail.includes("@")) {
-          const slot = keyPool.allManagedKeys().find((m) => m.rawKey === rawKey);
+          const allNow = keyPool.allManagedKeys();
+          const slot =
+            allNow.find((m) => m.rawKey === rawKey) ||
+            (targetManaged[idx]
+              ? allNow.find((m) => m.slotId === keyPool.resolveSlotId(targetManaged[idx]!.slotId))
+              : undefined);
           const curLabel = (slot?.label || "").trim();
-          if (slot && (!curLabel || /^(Account #\d+|AWS #[A-Za-z0-9]+)$/i.test(curLabel))) {
-            keyPool.updateSlotMeta(slot.slotId, { label: detectedEmail });
+          const isLegacyMaskedEmailLabel = /^[^\s@]+\*\*\*[^\s@]*@[^\s@]+$/.test(curLabel);
+          if (slot && (!curLabel || /^(Account #\d+|AWS #[A-Za-z0-9]+)$/i.test(curLabel) || isLegacyMaskedEmailLabel)) {
+            keyPool.updateSlotMeta(slot.slotId, { label: detectedEmail.trim() });
           }
         }
       }
     });
-    return reports;
+    return annotatedReports;
   };
 
-  // Quota sync is explicit or triggered by an account limit. No startup sync or periodic polling.
 
-  const admission = new RequestAdmission({ maxConcurrent: config.globalMaxConcurrent ?? 20,
-    maxQueued: config.maxQueuedRequests ?? 200, waitTimeoutMs: config.queueWaitTimeoutMs ?? 30000 });
-  const sessionAdmission = new RequestAdmission({ maxConcurrent: config.globalMaxConcurrent ?? 20,
-    maxQueued: config.globalMaxConcurrent ?? 20, waitTimeoutMs: config.queueWaitTimeoutMs ?? 30000 });
+  // Upstream quota is fetched on explicit admin action AND as a single debounced one-shot probe
+  // when an account trips runtime quota exhaustion (so 5h burst trips immediately learn AWS's exact resume_in_minutes).
+  keyPool.setOnQuotaExhausted((slotId) => {
+    void syncKeyQuotas({ includeDisabled: true, forceRefresh: true, bypassCooldown: true, slotIds: [slotId] }).catch(() => undefined);
+  });
+
+  // Feature-branch bounded inference admission (global + per-session lanes).
+  const admission = new RequestAdmission({
+    maxConcurrent: config.globalMaxConcurrent ?? 20,
+    maxQueued: config.maxQueuedRequests ?? 200,
+    waitTimeoutMs: config.queueWaitTimeoutMs ?? 30000,
+  });
+  const sessionAdmission = new RequestAdmission({
+    maxConcurrent: config.globalMaxConcurrent ?? 20,
+    maxQueued: config.globalMaxConcurrent ?? 20,
+    waitTimeoutMs: config.queueWaitTimeoutMs ?? 30000,
+  });
+
+  const activeByClientKey = new Map<string, number>();
+  const activeByClientKeyIp = new Map<string, number>();
+
   const server = http.createServer({ maxHeaderSize: 16_384 }, async (req, res) => {
     const route = normalizeRoutePath(req.url);
     const adminSurface = isAdminSurfaceRoute(route, config.dashboardPath);
@@ -526,11 +458,23 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
       if (adminSurface) {
         res.writeHead(204, SECURITY_HEADERS);
       } else {
+        const staticCorsHeaders =
+          "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access, openai-beta, openai-organization, openai-project, x-session-id, session-id, x-conversation-id, openai-conversation-id, x-session-affinity, x-stainless-lang, x-stainless-package-version, x-stainless-os, x-stainless-arch, x-stainless-runtime, x-stainless-runtime-version, x-stainless-retry-count, x-stainless-timeout, x-stainless-helper-method, http-referer, x-title, x-request-id";
+        const reqCorsHdrRaw = Array.isArray(req.headers["access-control-request-headers"])
+          ? req.headers["access-control-request-headers"].join(", ")
+          : String(req.headers["access-control-request-headers"] || "");
+        const sanitizedReqHdrs = reqCorsHdrRaw
+          .replace(/[\r\n\x00-\x1f\x7f]/g, "")
+          .replace(/[^a-zA-Z0-9_,\-\s]/g, "")
+          .trim()
+          .slice(0, 1024);
         res.writeHead(204, {
           "access-control-allow-origin": "*",
+          "access-control-expose-headers": "x-gateway-ignored-params, retry-after, x-quick-mode, x-quick-effort, x-quick-routed-model",
           "access-control-allow-methods": "GET, POST, OPTIONS",
-          "access-control-allow-headers":
-            "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access, openai-beta, openai-organization, openai-project, x-session-id, session-id, x-conversation-id, openai-conversation-id, x-session-affinity, x-stainless-lang, x-stainless-package-version, x-stainless-os, x-stainless-arch, x-stainless-runtime, x-stainless-runtime-version, x-stainless-retry-count, x-stainless-timeout, x-stainless-helper-method",
+          "access-control-allow-headers": sanitizedReqHdrs || staticCorsHeaders,
+          "access-control-max-age": "86400",
+          ...(sanitizedReqHdrs ? { vary: "Access-Control-Request-Headers" } : {}),
           ...SECURITY_HEADERS
         });
       }
@@ -566,14 +510,22 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         return;
       }
 
-      // 1. Liveness Probe (`/health`)
-      if (route === "/health" && (req.method === "GET" || req.method === "HEAD")) {
+      // Claude Code CLI startup connectivity probe (`HEAD /api/hello` / `GET /api/hello`)
+      if (route === "/api/hello" && (req.method === "GET" || req.method === "HEAD")) {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(req.method === "HEAD" ? undefined : '{"message":"hello"}');
+        return;
+      }
+
+      // 1. Liveness Probe (`/health` & `/healthz`)
+      if ((route === "/health" || route === "/healthz") && (req.method === "GET" || req.method === "HEAD")) {
         const detailed = isDirectLoopbackRequest(req);
         sendJson(res, 200, {
           ok: true,
           ...(detailed
             ? {
               service: "aws-quick2api",
+              version: readPackageVersion(),
               uptimeSeconds: Math.floor(process.uptime()),
               enabledKeys: keyPool.enabledKeyCount(),
               ...engine.runtimeStats()
@@ -599,6 +551,8 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           modelListFetcher: options.modelListFetcher,
           sessionRpcFetcher: options.sessionRpcFetcher,
           onDemandFetcher: options.quotaHttpFetcher,
+          selfUpdateFetcher: options.selfUpdateFetcher,
+          requestSelfUpdateRestart: options.requestSelfUpdateRestart,
           syncKeyQuotas,
           tapStreamWithTrace,
           extractClientCredential,
@@ -612,9 +566,14 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
       // 3. Standard Protocol Layer: Models Catalog (`GET /v1/models` & `/v1/models/:id`)
       if ((route === "/v1/models" || route === "/models") && req.method === "GET") {
         const clientAuth = authenticateProtocolClient(req, { checkQuotaCap: false });
-        const catalogKey = keyPool.enabledKeyCount() > 0 ? keyPool.peekKeyForCatalog() : "";
+        const catalogKey =
+          keyPool.enabledKeyCount(clientAuth.accountGroup) > 0
+            ? keyPool.peekKeyForCatalog(clientAuth.accountGroup)
+            : "";
         const models = await listLiveModels(catalogKey, options.modelListFetcher);
-        const globallyEnabled = modelAccess.filterOpenAiModels(formatOpenAiModelList(models));
+        const globallyEnabled = modelAccess.filterOpenAiModels(
+          formatOpenAiModelList(filterTaskLaneModels(models, keyPool.getSettings().taskLaneEnabled))
+        );
         const permittedForKey = clientKeys.filterModelsForClient(clientAuth, globallyEnabled);
         if (isAnthropicCaller(req)) {
           const data = permittedForKey.map(anthropicModelEntry);
@@ -639,20 +598,35 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         } catch {
           throw new GatewayError("Malformed model identifier.", 400, "invalid_request_error", "model");
         }
-        modelAccess.assertModelAllowed(targetId);
-        clientKeys.assertModelPermitted(clientAuth, targetId);
-        const catalogKey = keyPool.enabledKeyCount() > 0 ? keyPool.peekKeyForCatalog() : "";
-        const models = formatOpenAiModelList(await listLiveModels(catalogKey, options.modelListFetcher));
-        // Variant ids such as `quick-balanced[effort=high]` are accepted by POST; accept them here too.
+        const catalogKey =
+          keyPool.enabledKeyCount(clientAuth.accountGroup) > 0
+            ? keyPool.peekKeyForCatalog(clientAuth.accountGroup)
+            : "";
+        const rawModels = await listLiveModels(catalogKey, options.modelListFetcher);
+        const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
+        const canonicalId = resolveKnownModelId(targetId, { taskLaneEnabled });
+        if (!canonicalId) {
+          throw new GatewayError(`Model '${targetId}' not found.`, 404, "model_not_found", "model");
+        }
+        const models = formatOpenAiModelList(filterTaskLaneModels(rawModels, taskLaneEnabled));
+        // Variant/alias ids such as `quick-balanced[effort=high]` or `quick/claude-opus-4-6-high` are accepted by POST; accept them here too.
         const found =
           models.find((m) => m.id === targetId) ??
           (() => {
-            const base = models.find((m) => m.id === normalizeBaseModelId(targetId));
+            const base = models.find((m) => m.id === canonicalId);
             return base ? { ...base, id: targetId } : undefined;
           })();
         if (!found) {
           throw new GatewayError(`Model '${targetId}' not found.`, 404, "model_not_found", "model");
         }
+        const { selection: detailSelection } = resolveModelSelection(targetId, {}, undefined, {
+          taskLaneEnabled: keyPool.getSettings().taskLaneEnabled,
+        });
+        const effectiveDetailId = resolveEffectiveCapabilityModelId(detailSelection);
+        modelAccess.assertModelAllowed(canonicalId);
+        modelAccess.assertModelAllowed(effectiveDetailId);
+        clientKeys.assertModelPermitted(clientAuth, canonicalId);
+        clientKeys.assertModelPermitted(clientAuth, effectiveDetailId);
         sendJson(res, 200, anthropicModels ? anthropicModelEntry(found) : found, { allowCors: true });
         return;
       }
@@ -660,15 +634,27 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
       // 4. Standard Protocol Layer: Anthropic Token Estimation (`POST /v1/messages/count_tokens`)
       if ((route === "/v1/messages/count_tokens" || route === "/messages/count_tokens") && req.method === "POST") {
         const clientAuth = authenticateProtocolClient(req, { checkQuotaCap: false });
-        const body = await readJsonBody(req, res, Math.min(config.maxBodyBytes, 4 * 1024 * 1024));
-        if (clientAuth.kind === "gateway_key") {
-          const limit = clientKeys.concurrencyLimitFor(clientAuth.keyId, config.clientKeyMaxConcurrent);
-          if (limit > 0 && admission.activeForKey(clientAuth.keyId) >= limit) {
-            throw Object.assign(
-              new GatewayError(`Too many concurrent requests for this API key (limit ${limit}).`, 429, "concurrency_limit_exceeded"),
-              { retryAfter: 2 }
-            );
+
+        const body = await readJsonBody(req, res, config.maxBodyBytes);
+        const rawCountModel =
+          body && typeof body === "object" && "model" in body
+            ? (body as { model?: unknown }).model
+            : undefined;
+        if (typeof rawCountModel === "string" && rawCountModel.trim()) {
+          const trimmedCountModel = rawCountModel.trim();
+          if (trimmedCountModel.length > 256) {
+            throw new GatewayError("`model` must be 256 characters or fewer.", 400, "invalid_request_error", "model");
+
           }
+          const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
+          const canonicalModelId = resolveKnownModelId(trimmedCountModel, { taskLaneEnabled }) ?? trimmedCountModel;
+          await assertModelExists(canonicalModelId, clientAuth.accountGroup);
+          const countBodyObj =
+            body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+          const { selection: countSelection } = resolveModelSelection(trimmedCountModel, countBodyObj, undefined, {
+            taskLaneEnabled,
+          });
+          enforceModelAccessWithAdaptiveFallback(clientAuth, canonicalModelId, countSelection);
         }
         sendJson(res, 200, { input_tokens: estimateAnthropicTokens(body) }, { allowCors: true });
         return;
@@ -677,45 +663,214 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
       // 5. Standard Protocol Layer: OpenAI Chat, OpenAI Responses & Anthropic Messages
       if (protocolEntry && protocolAdapter && req.method === "POST") {
         const clientAuth = authenticateProtocolClient(req, { checkQuotaCap: true });
+        const body = await readJsonBody(req, res, config.maxBodyBytes);
+        const turn = protocolAdapter.parse(body, req.headers, abortController.signal);
         const clientKeyId = clientAuth.kind === "gateway_key" ? clientAuth.keyId : undefined;
+
+        const reqClientIp = clientIpOf(req, config.trustProxy) || "unknown";
+        turn.modelRoute = resolveModelRoute(turn.requestedModel, turn.rawBody, {
+          taskLaneEnabled: keyPool.getSettings().taskLaneEnabled,
+          allowAdvanced: process.env.ENABLE_ADVANCED_MODEL === "true",
+        });
+        turn.scope = `${clientKeyId ?? "master"}:ip_${clientIpScopeTagOf(reqClientIp)}`;
+        if (turn.conversationKey) {
+          turn.conversationKey = `${turn.scope}:${turn.modelRoute.canonicalModel}:${turn.modelRoute.thinkingEffort}:${turn.conversationKey}`;
+        }
         const concurrencyLimit = clientKeyId ? clientKeys.concurrencyLimitFor(clientKeyId, config.clientKeyMaxConcurrent) : 0;
-        const releaseAdmission = await admission.acquire({ clientKey: clientKeyId ?? "master", clientLimit: concurrencyLimit,
-          signal: abortController.signal });
+        const perIpConcurrencyLimit = clientKeyId ? clientKeys.perIpConcurrencyLimitFor(clientKeyId) : 0;
+        const perIpBucketKey =
+          clientKeyId && perIpConcurrencyLimit > 0
+            ? `${clientKeyId}\0${reqClientIp}`
+            : "";
+
+        // Atomic pre-checks before mutating any counter: 1) Per-IP concurrency -> 2) Key-wide concurrency.
+        if (perIpBucketKey) {
+          const activeIp = activeByClientKeyIp.get(perIpBucketKey) ?? 0;
+          if (activeIp >= perIpConcurrencyLimit) {
+            throw new GatewayError(
+              `Too many concurrent requests from your IP for this API key (limit ${perIpConcurrencyLimit} per IP).`,
+              429,
+              "ip_concurrency_limit_exceeded",
+              undefined,
+              3,
+            );
+          }
+        }
+        if (clientKeyId && concurrencyLimit > 0) {
+          const active = activeByClientKey.get(clientKeyId) ?? 0;
+          if (active >= concurrencyLimit) {
+            throw new GatewayError(
+              `Too many concurrent requests for this API key (limit ${concurrencyLimit}).`,
+              429,
+              "concurrency_limit_exceeded",
+              undefined,
+              2,
+            );
+          }
+        }
+
+        // Bail out before mutating concurrency counters if client already disconnected during body read.
+        if (res.closed || res.writableEnded || abortController.signal.aborted) {
+          return;
+        }
+
+        // Both gates passed — increment active counters atomically and guarantee release via BOTH
+        // socket lifecycle listeners AND `try ... finally` (eliminating early-disconnect counter leaks).
+        const trackKeyConc = Boolean(clientKeyId && concurrencyLimit > 0);
+        const trackIpConc = Boolean(perIpBucketKey);
+        if (trackKeyConc && clientKeyId) {
+          activeByClientKey.set(clientKeyId, (activeByClientKey.get(clientKeyId) ?? 0) + 1);
+        }
+        if (trackIpConc) {
+          activeByClientKeyIp.set(perIpBucketKey, (activeByClientKeyIp.get(perIpBucketKey) ?? 0) + 1);
+        }
+        let releaseConcurrency: (() => void) | undefined;
+        if (trackKeyConc || trackIpConc) {
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            if (trackKeyConc && clientKeyId) {
+              const n = (activeByClientKey.get(clientKeyId) ?? 1) - 1;
+              if (n <= 0) activeByClientKey.delete(clientKeyId);
+              else activeByClientKey.set(clientKeyId, n);
+            }
+            if (trackIpConc) {
+              const n = (activeByClientKeyIp.get(perIpBucketKey) ?? 1) - 1;
+              if (n <= 0) activeByClientKeyIp.delete(perIpBucketKey);
+              else activeByClientKeyIp.set(perIpBucketKey, n);
+            }
+          };
+          releaseConcurrency = release;
+          res.once("close", release);
+          res.once("finish", release);
+        }
+        // Feature-branch bounded admission: global account-pool capacity plus one lane per explicit session.
+        const releaseAdmission = await admission.acquire({
+          clientKey: clientKeyId ?? "master",
+          clientLimit: 0,
+          signal: abortController.signal,
+        });
         let releaseSession: (() => void) | undefined;
+        const sessionId = explicitSessionKey(req.headers, turn.rawBody);
+        if (sessionId) {
+          releaseSession = await sessionAdmission.acquire({
+            clientKey: turn.scope,
+            clientLimit: 0,
+            sessionKey: `${turn.scope}:${sessionId}`,
+            signal: abortController.signal,
+          });
+        }
         try {
-          const body = await readJsonBody(req, res, config.maxBodyBytes);
-          const turn = protocolAdapter.parse(body, req.headers, abortController.signal);
-          turn.modelRoute = resolveModelRoute(turn.requestedModel, turn.rawBody, process.env.ENABLE_ADVANCED_MODEL === "true");
-          turn.scope = clientKeyId ?? "master";
-          if (turn.conversationKey) turn.conversationKey = `${turn.scope}:${turn.modelRoute.canonicalModel}:${turn.modelRoute.thinkingEffort}:${turn.conversationKey}`;
-          modelAccess.assertModelAllowed(turn.modelRoute.canonicalModel);
-          clientKeys.assertModelPermitted(clientAuth, turn.modelRoute.canonicalModel);
-          const sessionId = explicitSessionKey(req.headers, turn.rawBody);
-          if (sessionId) releaseSession = await sessionAdmission.acquire({ clientKey: turn.scope, clientLimit: 0,
-            sessionKey: `${turn.scope}:${sessionId}`, signal: turn.signal });
           const ua = sanitizeUserAgent(req.headers["user-agent"]);
           const recordedIp = config.recordClientIp !== false ? clientIpOf(req, config.trustProxy) : "";
           const traceId = config.enableDashboard
-            ? traceLogger.startTrace(protocolEntry.tag, turn, { keyId: clientKeyId, keyName: clientAuth.keyName, clientIp: recordedIp, userAgent: ua })
+            ? traceLogger.startTrace(protocolEntry.tag, turn, {
+              keyId: clientKeyId,
+              keyName: clientAuth.keyName,
+              ...(clientAuth.accountGroup ? { accountGroup: clientAuth.accountGroup } : {}),
+              clientIp: recordedIp,
+              userAgent: ua,
+            })
             : null;
+          let reqSelection: ResolvedModelSelection;
           try {
+            const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
+            const canonicalModelId = resolveKnownModelId(turn.requestedModel, { taskLaneEnabled }) ?? turn.requestedModel;
+            await assertModelExists(canonicalModelId, clientAuth.accountGroup);
+            reqSelection = resolveModelSelection(turn.requestedModel, turn.rawBody, undefined, {
+              taskLaneEnabled,
+            }).selection;
+            const { lockThinkingDisabled } = enforceModelAccessWithAdaptiveFallback(
+              clientAuth,
+              canonicalModelId,
+              reqSelection,
+            );
+            if (lockThinkingDisabled) {
+              // Lock thinking explicitly disabled so `engine.ts` (`explicitThinkingEffort=true`) cannot
+              // silently upgrade a disabled/disallowed `-think` capability to `"low"` via
+              // `SMART_TOOLS_DEFAULT_LOW_EFFORT=true` or `tool_soft_refusal_retry`, even when `rawBody`
+              // had no `thinking` field.
+              turn.rawBody = { ...(turn.rawBody ?? {}), thinking: { type: "disabled" } };
+            }
+
             clientKeys.tryReserveRequest(clientKeyId);
           } catch (err) {
             const gwErr = mapSdkError(err);
             traceLogger.finishError(traceId, gwErr.status, gwErr.message);
             throw gwErr;
           }
-          const routeHeaders = { "X-Quick-Agent-Mode": turn.modelRoute.agentMode, "X-Quick-Thinking-Effort": turn.modelRoute.thinkingEffort, "X-Quick-Thinking-Visible": String(config.showThinkingContent === true), ...(turn.modelRoute.normalizations.length ? { "X-Quick-Normalized": turn.modelRoute.normalizations.join(", ") } : {}) };
+
           const ledgerMeta = { account: "", execMode: "", usedProxy: false, startedAt: Date.now() };
-          const rawEvents = options.turnExecutor ? options.turnExecutor(turn, keyPool) : engine.executeTurnWithPool(turn, keyPool, (meta) => {
-            traceLogger.bindExecutionMeta(traceId, meta);
-            ledgerMeta.account = meta.accountLabel || meta.maskedKey;
-            ledgerMeta.execMode = meta.execMode;
-            ledgerMeta.usedProxy = Boolean(meta.usedProxy);
-          });
+          const sanitizeHeaderVal = (v?: string): string | undefined => {
+            if (!v) return undefined;
+            const clean = v.replace(/[^\x21-\x7e]/g, "").slice(0, 128);
+            return clean || undefined;
+          };
+          const routingHeadersState: { mode?: string; effort?: string; routedModel?: string } = {};
+          const buildProtocolResponseHeaders = (): Record<string, string> => {
+            const mode = sanitizeHeaderVal(routingHeadersState.mode);
+            const effort = sanitizeHeaderVal(routingHeadersState.effort);
+            const routedModel = sanitizeHeaderVal(routingHeadersState.routedModel);
+            const routeMeta = turn.modelRoute;
+            const visibleThinking = config.showThinkingContent === true;
+            return {
+              ...ignoredParamsHeader(turn.rawBody),
+              ...(mode ? { "x-quick-mode": mode } : {}),
+              ...(effort ? { "x-quick-effort": effort } : {}),
+              ...(routedModel ? { "x-quick-routed-model": routedModel } : {}),
+              ...(routeMeta?.agentMode ? { "x-quick-agent-mode": sanitizeHeaderVal(routeMeta.agentMode) } : {}),
+              ...(routeMeta ? { "x-quick-thinking-effort": sanitizeHeaderVal(String(routeMeta.thinkingEffort)) } : {}),
+              "x-quick-thinking-visible": String(visibleThinking),
+              ...(routeMeta?.normalizations?.length ? { "x-quick-normalized": sanitizeHeaderVal(routeMeta.normalizations.join(", ")) } : {}),
+            };
+          };
+          let flushEarlyArmed: boolean | undefined;
+          let flushEarlyListener: ((armed: boolean) => void) | null = null;
+          const setFlushEarlyArmed = (armed: boolean) => {
+            flushEarlyArmed = armed;
+            flushEarlyListener?.(armed);
+          };
+          const flushEarlyController = {
+            subscribe(cb: (armed: boolean) => void) {
+              flushEarlyListener = cb;
+              if (flushEarlyArmed !== undefined) cb(flushEarlyArmed);
+              return () => {
+                if (flushEarlyListener === cb) flushEarlyListener = null;
+              };
+            },
+          };
+          const rawEvents = options.turnExecutor
+            ? options.turnExecutor(turn, keyPool)
+            : engine.executeTurnWithPool(
+            turn,
+            keyPool,
+            (meta) => {
+              traceLogger.bindExecutionMeta(traceId, meta);
+              ledgerMeta.account = meta.accountLabel || meta.maskedKey;
+              ledgerMeta.execMode = meta.execMode;
+              ledgerMeta.usedProxy = Boolean(meta.usedProxy);
+              if (meta.agentMode) routingHeadersState.mode = meta.agentMode;
+              if (meta.thinkingEffort) routingHeadersState.effort = meta.thinkingEffort;
+              if (meta.flushEarlyReady === false) {
+                routingHeadersState.routedModel = undefined;
+              }
+              if (meta.resolvedModel) {
+                routingHeadersState.routedModel = meta.resolvedModel;
+              } else if (!routingHeadersState.routedModel && meta.agentMode) {
+                const hinted = engine.getObservedModelHint(meta.slotId || "", meta.agentMode);
+                if (hinted) routingHeadersState.routedModel = hinted;
+              }
+              if (meta.flushEarlyReady !== undefined) {
+                setFlushEarlyArmed(meta.flushEarlyReady !== false);
+              }
+            },
+            { accountGroup: clientAuth.accountGroup },
+            );
           const events = tapStreamWithLedger(
             tapStreamWithTrace(rawEvents, traceId, clientKeyId),
             {
+              traceId,
               model: turn.requestedModel,
               key: clientAuth.keyName || "master",
               ip: recordedIp,
@@ -727,25 +882,67 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           );
 
           if (turn.stream) {
-            const approxPayloadBytes =
-              Buffer.byteLength(turn.fullTranscriptText || "", "utf8") +
-              Buffer.byteLength(turn.systemPrompt || "", "utf8") +
-              (turn.tools.length > 0 ? Buffer.byteLength(JSON.stringify(turn.tools), "utf8") : 0);
-            const flushEarly =
-              keyPool.enabledKeyCount() > 0 && approxPayloadBytes > SSE_EARLY_FLUSH_BYTES;
+            let flushEarly = false;
+            if (keyPool.enabledKeyCount(clientAuth.accountGroup) > 0) {
+              if (
+                (protocolEntry.tag === "anthropic-messages" && turn.tools.length > 0) ||
+                turn.images.length > 0 ||
+                (turn.files && turn.files.length > 0) ||
+                reqSelection.agentMode === "smart" ||
+                reqSelection.agentMode === "advanced" ||
+                (Boolean(reqSelection.thinkingEffort) && reqSelection.thinkingEffort !== "off")
+              ) {
+                flushEarly = true;
+              } else {
+                const transcriptStr = turn.fullTranscriptText || "";
+                const sysStr = turn.systemPrompt || "";
+                // Fast UTF-16 length lower-bound avoids UTF-8 byte scans and `JSON.stringify(turn.tools)` on large payloads.
+                if (transcriptStr.length + sysStr.length > SSE_EARLY_FLUSH_BYTES) {
+                  flushEarly = true;
+                } else {
+                  const textBytes = Buffer.byteLength(transcriptStr, "utf8") + Buffer.byteLength(sysStr, "utf8");
+                  if (textBytes > SSE_EARLY_FLUSH_BYTES) {
+                    flushEarly = true;
+                  } else if (turn.tools.length > 0) {
+                    flushEarly = textBytes + Buffer.byteLength(JSON.stringify(turn.tools), "utf8") > SSE_EARLY_FLUSH_BYTES;
+                  }
+                }
+              }
+            }
+
             await pipeSseStream(
               res,
               protocolAdapter.streamSse(events, turn),
               (err) => protocolAdapter.formatSseErrorFrame(err),
-              { ...ignoredParamsHeader(turn.rawBody), ...routeHeaders },
-              { flushEarly }
+
+              buildProtocolResponseHeaders,
+              {
+                flushEarly,
+                ...(flushEarly
+                  ? {
+                    flushEarlyController,
+                    ...(options.flushEarlyDelayMs !== undefined ? { flushEarlyDelayMs: options.flushEarlyDelayMs } : {}),
+                    ...(options.flushEarlyMaxTotalWaitMs !== undefined
+                      ? { flushEarlyMaxTotalWaitMs: options.flushEarlyMaxTotalWaitMs }
+                      : {}),
+                  }
+                  : {}),
+                ...(protocolEntry.tag === "anthropic-messages"
+                  ? { postStartKeepAliveFrame: 'event: ping\ndata: {"type":"ping"}\n\n' }
+                  : {}),
+              }
             );
           } else {
             const json = await protocolAdapter.collectJson(events, turn);
-            sendJson(res, 200, json, { allowCors: true, extraHeaders: { ...ignoredParamsHeader(turn.rawBody), ...routeHeaders } });
+            sendJson(res, 200, json, { allowCors: true, extraHeaders: buildProtocolResponseHeaders() });
           }
           return;
-        } finally { releaseSession?.(); releaseAdmission(); }
+        } finally {
+          releaseSession?.();
+          releaseAdmission();
+          releaseConcurrency?.();
+        }
+
       }
 
       const allow = isModelsRoute
@@ -774,8 +971,10 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           allowCors: !adminSurface,
           extraHeaders: {
             ...(gwErr.status === 429
-              ? { "retry-after": String((gwErr as { retryAfter?: number }).retryAfter ?? (gwErr.code === "api_key_quota_exceeded" ? 3600 : 5)) }
-              : {}),
+              ? { "retry-after": String(gwErr.retryAfter ?? (gwErr.code === "api_key_quota_exceeded" ? 3600 : 5)) }
+              : gwErr.status === 503 && gwErr.retryAfter
+                ? { "retry-after": String(gwErr.retryAfter) }
+                : {}),
             ...((gwErr as { allow?: string }).allow ? { allow: (gwErr as { allow?: string }).allow! } : {})
           }
         }
@@ -787,8 +986,10 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
   server.requestTimeout = Math.max(120_000, config.runMaxTimeoutMs + 30_000);
   server.keepAliveTimeout = 65_000;
 
+  let closePromise: Promise<void> | null = null;
   return {
     server,
+    admission,
     engine,
     keyPool,
     clientKeys,
@@ -796,30 +997,155 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
     usageTracker,
     usageLedger,
     traceLogger,
-    admission,
-    close: async () => {
-      limitQuotaProbe.close();
-      admission.close();
-      sessionAdmission.close();
-      keyPool.close();
-      closeAllOAuthServers();
-      await engine.disposeAll();
-      server.closeAllConnections?.();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      clientKeys.flushStatsToDisk();
-      usageLedger.flush();
+
+    close: () => {
+      if (!closePromise) {
+        closePromise = (async () => {
+          limitQuotaProbe.close();
+        admission.close();
+        sessionAdmission.close();
+        closeAllOAuthServers();
+          // Stop accepting new HTTP requests first before disposing upstream engine & draining sockets
+          const serverCloseDone = new Promise<void>((resolve) => server.close(() => resolve()));
+          await engine.disposeAll();
+          server.closeAllConnections?.();
+          await serverCloseDone;
+          await keyPool.flushStateAsync().catch(() => { });
+          await keyPool.flushEnvMirrorAsync().catch(() => { });
+          keyPool.dispose();
+          await clientKeys.flushAsync().catch(() => { });
+          clientKeys.flushStatsToDisk();
+          await usageLedger.flushAsync().catch(() => { });
+          usageLedger.flush();
+          await traceLogger.flushAsync().catch(() => { });
+          traceLogger.flush();
+        })();
+      }
+      return closePromise;
+
     }
   };
 }
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return path.resolve(fileURLToPath(import.meta.url)) === path.resolve(process.argv[1]);
+  }
+})();
 if (isMain) {
-  const envFilePath = loadDotEnv();
-  const config = loadConfigFromEnv(process.env, envFilePath);
-  const instance = createGatewayServer({ config });
+  let envFilePath: string | undefined;
+  let config: GatewayConfig;
+  try {
+    envFilePath = loadDotEnv();
+    config = loadConfigFromEnv(process.env, envFilePath);
+    assertDataDirWritable(config.dataDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    console.error(
+      JSON.stringify({
+        event: "gateway_refused_to_start",
+        reason: err instanceof Error ? err.message : String(err),
+        ...(code === "EACCES"
+          ? { hint: "Permission denied reading/writing .env or data directory. If upgrading Docker to v0.1.16+ (non-root uid 1000), run: chown -R 1000:1000 data .env" }
+          : code === "EROFS"
+            ? { hint: "Data directory is mounted read-only (EROFS). Remove ':ro' from the /app/data volume mount in Docker or docker-compose.yml." }
+            : {}),
+      }),
+    );
+    process.exit(1);
+  }
+  if (!isDockerDataDirMounted(config.dataDir)) {
+    console.warn(
+      JSON.stringify({
+        event: "data_dir_not_mounted_warning",
+        dataDir: config.dataDir,
+        note: "Running inside Docker without a persistent volume mounted at DATA_DIR. Structural account edits will best-effort mirror to .env when writable, but sub-keys, usage ledger, and quota state will reset on container recreate. Mount `-v ./data:/app/data` (or use docker-compose.yml).",
+      }),
+    );
+  }
+  const insecureIssues = findInsecurePlaceholderConfig(config);
+  if (insecureIssues.length > 0) {
+    console.error(
+      JSON.stringify({
+        event: "gateway_refused_to_start",
+        reason: "Refusing to start with documented placeholder secrets.",
+        issues: insecureIssues
+      })
+    );
+    process.exit(1);
+  }
+  let instance: ReturnType<typeof createGatewayServer>;
+  let selfUpdateRestartScheduled = false;
+  const triggerSelfUpdateRestart = () => {
+    if (selfUpdateRestartScheduled) return;
+    selfUpdateRestartScheduled = true;
+    console.log(JSON.stringify({ event: "gateway_self_update_restart" }));
+    try {
+      process.send?.({ type: "self_update_restart" });
+    } catch {
+      // ignore if IPC channel closed
+    }
+    setTimeout(async () => {
+      try {
+        await instance.close();
+      } catch {
+        // ensure exit even if close throws
+      }
+      process.exit(EXIT_CODE_SELF_UPDATE_RESTART);
+    }, 250);
+  };
+  try {
+    instance = createGatewayServer({ config, requestSelfUpdateRestart: triggerSelfUpdateRestart });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    console.error(
+      JSON.stringify({
+        event: "gateway_refused_to_start",
+        reason: err instanceof Error ? err.message : String(err),
+        ...(code === "EACCES"
+          ? { hint: "Permission denied accessing data directory or .env. If upgrading Docker to v0.1.16+ (non-root uid 1000), run: chown -R 1000:1000 data .env" }
+          : {}),
+      }),
+    );
+    process.exit(1);
+  }
+  const storedPlaceholderKeys = instance.clientKeys
+    .listKeys()
+    .filter((k) => k.enabled && isPlaceholderSecret(instance.clientKeys.revealKeyToken(k.id)));
+  if (storedPlaceholderKeys.length > 0) {
+    console.error(
+      JSON.stringify({
+        event: "gateway_refused_to_start",
+        reason: "Refusing to start with an enabled placeholder key still stored in gateway-keys.json.",
+        keyNames: storedPlaceholderKeys.map((k) => k.name),
+        hint: "Delete or disable the placeholder key in gateway-keys.json (or remove the file to auto-generate a strong random key).",
+      }),
+    );
+    process.exit(1);
+  }
+  for (const ev of instance.clientKeys.startupEvents) {
+    console.log(JSON.stringify(ev));
+  }
   if (instance.clientKeys.listKeys().length === 0) {
     if (config.enableDashboard) {
-      instance.clientKeys.createKey({ name: "Default Key (Auto-Generated)" });
+      try {
+        instance.clientKeys.createKey({ name: "Default Key (Auto-Generated)" });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        console.error(
+          JSON.stringify({
+            event: "gateway_refused_to_start",
+            reason: err instanceof Error ? err.message : String(err),
+            ...(code === "EACCES"
+              ? { hint: "Permission denied writing gateway-keys.json in data directory. If using Docker non-root uid 1000, run: chown -R 1000:1000 data" }
+              : {}),
+          }),
+        );
+        process.exit(1);
+      }
       console.log(
         JSON.stringify({
           event: "gateway_default_key_generated",
@@ -837,7 +1163,23 @@ if (isMain) {
     }
   }
 
+  const onListenError = (err: Error) => {
+    console.error(
+      JSON.stringify({
+        event: "gateway_refused_to_start",
+        reason: err.message,
+      }),
+    );
+    process.exit(1);
+  };
+  instance.server.once("error", onListenError);
   instance.server.listen({ port: config.port, host: config.host, backlog: 512 }, () => {
+    instance.server.off("error", onListenError);
+    try {
+      process.send?.({ type: "gateway_ready", version: readPackageVersion() });
+    } catch {
+      // Not supervised via IPC
+    }
     console.log(
       JSON.stringify({
         event: "gateway_listening",
@@ -852,21 +1194,51 @@ if (isMain) {
         lbStrategy: config.lbStrategy
       })
     );
+    // Non-blocking staggered standby WS + OAuth token pre-warm + auto-replenishment after listen.
+    const standbyStartTimer = setTimeout(() => {
+      instance.engine.warmStandbyPool(instance.keyPool);
+      instance.engine.startStandbyMaintenance(instance.keyPool);
+    }, 1_500);
+    standbyStartTimer.unref?.();
   });
 
-  process.on("unhandledRejection", (reason) => {
-    console.error(JSON.stringify({ event: "unhandled_rejection", message: reason instanceof Error ? reason.message : String(reason) }));
-  });
-  process.on("uncaughtException", (err) => {
-    console.error(JSON.stringify({ event: "uncaught_exception", message: err.message }));
-  });
-
-  const shutdown = async (sig: string) => {
-    console.log(JSON.stringify({ event: "gateway_shutdown", signal: sig }));
-    await instance.close();
-    process.exit(0);
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = (sig: string, exitCode = 0) => {
+    if (shutdownPromise) return shutdownPromise;
+    console.log(JSON.stringify({ event: "gateway_shutdown", signal: sig, exitCode }));
+    const hardExitTimer = setTimeout(() => {
+      process.exit(exitCode || 1);
+    }, 5_000);
+    hardExitTimer.unref?.();
+    shutdownPromise = (async () => {
+      try {
+        await instance.close();
+      } finally {
+        clearTimeout(hardExitTimer);
+        process.exit(exitCode);
+      }
+    })();
+    return shutdownPromise;
   };
 
-  process.on("SIGINT", () => void shutdown("SIGINT"));
-  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    console.error(JSON.stringify({ event: "unhandled_rejection", message: redactSecrets(msg) }));
+  });
+  process.on("uncaughtException", (err) => {
+    console.error(
+      JSON.stringify({
+        event: "uncaught_exception",
+        message: redactSecrets(err.message),
+        stack: redactSecrets((err.stack || "").slice(0, 1200)),
+      }),
+    );
+    // Fail-fast exit so corrupted in-memory state never persists and bootstrap.ts auto-rollback triggers cleanly.
+    const crashExitTimer = setTimeout(() => process.exit(1), 2_500);
+    crashExitTimer.unref?.();
+    void shutdown("uncaughtException", 1);
+  });
+
+  process.on("SIGINT", () => void shutdown("SIGINT", 0));
+  process.on("SIGTERM", () => void shutdown("SIGTERM", 0));
 }

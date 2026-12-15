@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -26,26 +27,45 @@ interface Bucket extends LedgerCounters {
 
 export interface LedgerRecord {
   at: number;
+  /** Optional in-memory/persisted request trace ID so Overview recent rows can open the diagnostics drawer. */
+  traceId?: string;
   model: string;
   /** Actual underlying upstream model returned by AWS Quick dynamic routing (e.g. claude-opus-5-5). */
   routedModel?: string;
   key: string;
   ip: string;
   account: string;
+  accountGroup?: string;
+  accountFailoverCount?: number;
   ok: boolean;
   status: number;
   durationMs: number;
   ttftMs?: number;
   execMode?: string;
   usedProxy?: boolean;
+  warmFallbackToCold?: boolean;
+  usedDefaultSystemAgent?: boolean;
+  /** Strictly metadata-only fixed recovery/self-healing tags (never prompt or output text). */
+  recoveryEvents?: string[];
   protocol: string;
   stream: boolean;
   /** Sanitized User-Agent (capped); metadata only. */
   ua?: string;
   /** Coarse client label derived from the User-Agent (Kilo / Claude Code / ...). */
   client?: string;
+  /** Short 8-char one-way conversation fingerprint; never raw text. */
+  conversationHash?: string;
+  contextWindow?: number;
+  contextPercent?: number;
+  toolCount?: number;
+  emittedToolCallsCount?: number;
+  hasThinking?: boolean;
+  thinkingEffort?: string;
+  outputChars?: number;
+  transcriptTotalChars?: number;
   inputTokens: number;
   cacheReadTokens: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
 }
 
@@ -53,7 +73,8 @@ export type LedgerRange = "today" | "7d" | "30d";
 
 const HOUR = 3_600_000;
 const RETENTION_HOURS = 24 * 30;
-const MAX_BUCKETS = 40_000;
+const MAX_BUCKETS = 15_000;
+const FLUSH_DEBOUNCE_MS = 60_000;
 const RECENT_LIMIT = 100;
 const UNKNOWN = "-";
 
@@ -70,8 +91,13 @@ const totalTokens = (c: LedgerCounters): number => c.inputTokens + c.cacheReadTo
 export class UsageLedger {
   private buckets = new Map<string, Bucket>();
   private recent: LedgerRecord[] = [];
-  private dirty = false;
+  private dirtyVersion = 0;
+  private flushedVersion = 0;
   private timer: NodeJS.Timeout | null = null;
+  private writeChain: Promise<void> = Promise.resolve();
+  private writeEpoch = 0;
+  private tmpSeq = 0;
+  private asyncFlushInFlight = false;
 
   constructor(
     private readonly filePath: string | undefined,
@@ -194,25 +220,90 @@ export class UsageLedger {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (!this.dirty || !this.filePath) return;
-    this.dirty = false;
+    if (this.flushedVersion >= this.dirtyVersion || !this.filePath) return;
+    const filePath = this.filePath;
+    const syncEpoch = ++this.writeEpoch;
+    const targetVersion = this.dirtyVersion;
+    const payload = JSON.stringify({ v: 1, buckets: [...this.buckets.values()], recent: this.recent.slice(0, 30) });
     try {
-      mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, buckets: [...this.buckets.values()], recent: this.recent.slice(0, 30) }), { mode: 0o600 });
-      renameSync(tmp, this.filePath);
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      const tmp = `${filePath}.${process.pid}.${++this.tmpSeq}.tmp`;
+      writeFileSync(tmp, payload, { mode: 0o600 });
+      renameSync(tmp, filePath);
+      this.flushedVersion = Math.max(this.flushedVersion, targetVersion);
+      if (this.asyncFlushInFlight) {
+        this.writeChain = this.writeChain
+          .then(async () => {
+            if (syncEpoch !== this.writeEpoch) return;
+            this.asyncFlushInFlight = true;
+            const reconcileTmp = `${filePath}.${process.pid}.${++this.tmpSeq}.reconcile.tmp`;
+            try {
+              await writeFile(reconcileTmp, payload, { mode: 0o600 });
+              if (syncEpoch !== this.writeEpoch) {
+                await unlink(reconcileTmp).catch(() => { });
+                return;
+              }
+              await rename(reconcileTmp, filePath);
+            } catch {
+              await unlink(reconcileTmp).catch(() => { });
+            } finally {
+              this.asyncFlushInFlight = false;
+            }
+          })
+          .catch(() => { });
+      }
     } catch {
-      this.dirty = true; // keep counting in memory; retry on the next flush
+      // Keep dirtyVersion > flushedVersion so next flush retries cleanly
     }
   }
 
+  async flushAsync(): Promise<void> {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.flushedVersion < this.dirtyVersion && this.filePath) {
+      this.enqueueAsyncFlush();
+    }
+    await this.writeChain;
+  }
+
+  private enqueueAsyncFlush(): void {
+    if (this.flushedVersion >= this.dirtyVersion || !this.filePath) return;
+    const filePath = this.filePath;
+    const epoch = ++this.writeEpoch;
+    const targetVersion = this.dirtyVersion;
+    const payload = JSON.stringify({ v: 1, buckets: [...this.buckets.values()], recent: this.recent.slice(0, 30) });
+    this.writeChain = this.writeChain
+      .then(async () => {
+        if (epoch !== this.writeEpoch) return;
+        this.asyncFlushInFlight = true;
+        const tmp = `${filePath}.${process.pid}.${++this.tmpSeq}.tmp`;
+        try {
+          await mkdir(path.dirname(filePath), { recursive: true });
+          await writeFile(tmp, payload, { mode: 0o600 });
+          if (epoch !== this.writeEpoch) {
+            await unlink(tmp).catch(() => { });
+            return;
+          }
+          await rename(tmp, filePath);
+          this.flushedVersion = Math.max(this.flushedVersion, targetVersion);
+        } catch {
+          await unlink(tmp).catch(() => { });
+        } finally {
+          this.asyncFlushInFlight = false;
+        }
+      })
+      .catch(() => { });
+  }
+
   private markDirty(): void {
-    this.dirty = true;
+    this.dirtyVersion += 1;
     if (this.timer || !this.filePath) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.flush();
-    }, 30_000);
+      this.enqueueAsyncFlush();
+    }, FLUSH_DEBOUNCE_MS);
     this.timer.unref?.();
   }
 
@@ -220,8 +311,11 @@ export class UsageLedger {
     const cutoff = nowHour - RETENTION_HOURS;
     for (const [id, b] of this.buckets) if (b.hour < cutoff) this.buckets.delete(id);
     if (this.buckets.size <= MAX_BUCKETS) return;
+    // Evict a 10% headroom batch so reaching MAX_BUCKETS does not trigger an O(N log N) sort on every insert.
+    const targetSize = Math.floor(MAX_BUCKETS * 0.9);
+    const toRemove = Math.max(1, this.buckets.size - targetSize);
     const sorted = [...this.buckets.entries()].sort((a, b) => a[1].hour - b[1].hour);
-    for (const [id] of sorted.slice(0, this.buckets.size - MAX_BUCKETS)) this.buckets.delete(id);
+    for (const [id] of sorted.slice(0, toRemove)) this.buckets.delete(id);
   }
 
   private load(): void {
@@ -229,12 +323,44 @@ export class UsageLedger {
     try {
       const data = JSON.parse(readFileSync(this.filePath, "utf8")) as { buckets?: Bucket[]; recent?: LedgerRecord[] };
       const cutoff = Math.floor(Date.now() / HOUR) - RETENTION_HOURS;
+      let scrubbedIpOnLoad = false;
       for (const b of data.buckets ?? []) {
+        const rawIp = b.ip || UNKNOWN;
+        if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
         if (typeof b.hour !== "number" || b.hour < cutoff) continue;
-        const ip = this.recordIp ? b.ip || UNKNOWN : UNKNOWN;
-        this.buckets.set(`${b.hour}|${b.model}|${b.routedModel || ""}|${b.key}|${ip}|${b.account}`, { ...zero(), ...b, ip });
+        const ip = this.recordIp ? rawIp : UNKNOWN;
+        const normalized: Bucket = {
+          ...zero(),
+          ...b,
+          ip,
+          requests: Number.isFinite(b.requests) ? b.requests : 0,
+          errors: Number.isFinite(b.errors) ? b.errors : 0,
+          inputTokens: Number.isFinite(b.inputTokens) ? b.inputTokens : 0,
+          cacheReadTokens: Number.isFinite(b.cacheReadTokens) ? b.cacheReadTokens : 0,
+          outputTokens: Number.isFinite(b.outputTokens) ? b.outputTokens : 0,
+        };
+        const key = `${b.hour}|${b.model}|${b.routedModel || ""}|${b.key}|${ip}|${b.account}`;
+        const existing = this.buckets.get(key);
+        if (existing) {
+          add(existing, normalized);
+        } else {
+          this.buckets.set(key, normalized);
+        }
       }
-      this.recent = (data.recent ?? []).slice(0, RECENT_LIMIT);
+      this.recent = (data.recent ?? []).slice(0, RECENT_LIMIT).map((r) => {
+        const rawIp = r.ip || UNKNOWN;
+        if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
+        return {
+          ...r,
+          ip: this.recordIp ? rawIp : UNKNOWN,
+        };
+      });
+      if (this.buckets.size > MAX_BUCKETS) {
+        this.prune(Math.floor(Date.now() / HOUR));
+      }
+      if (scrubbedIpOnLoad) {
+        this.markDirty();
+      }
     } catch {
       // A corrupt ledger must never block startup; start empty.
     }

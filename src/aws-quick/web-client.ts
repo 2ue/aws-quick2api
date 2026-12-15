@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import { resolveUploadTimeoutMs } from "../core/upload-timeouts.js";
 import { fetchViaOptionalProxy } from "../utils/proxy-agent.js";
+import { formatQbsErrorField, normalizeOAuthUploadContentType, type QuickFileAttachment } from "./oauth-client.js";
 import type { CloudSessionMeta, QuickQuotaUsage } from "./types.js";
 
 export interface WebCookieCredential {
@@ -151,70 +153,126 @@ export function buildWebWsConnection(cred: WebCookieCredential, workingSessionId
   return { url, protocols, headers };
 }
 
-async function callWebQbsProxy(
+export async function callWebQbsProxy(
   cred: WebCookieCredential,
   invocationPath: string,
   method: "GET" | "POST",
   bodyObj: Record<string, unknown> = {},
   proxyUrl?: string,
   signal?: AbortSignal,
+  timeoutMs?: number,
+  opts?: { noInvocations?: boolean },
 ): Promise<unknown> {
-  signal?.throwIfAborted();
   const mbtcEnc = encodeURIComponent(cred.mbtc);
   const workingSessionId = crypto.randomUUID();
+  const cleanPath = invocationPath.replace(/^\/+/, "");
+  const queryJoin = cleanPath.includes("?") ? "&" : "?";
   const url =
     `https://quick.aws.com/sn/account/${encodeURIComponent(cred.accountId)}` +
     `/qbsproxy/quicksight/accounts/${encodeURIComponent(cred.accountId)}` +
-    `/invocations/${invocationPath.replace(/^\/+/, "")}` +
-    `?_method=${method}&surfaceType=WEB_EXPERIENCE&appVersion=qbiz-web-bridge` +
+    (opts?.noInvocations ? `/${cleanPath}` : `/invocations/${cleanPath}`) +
+    `${queryJoin}_method=${method}&surfaceType=WEB_EXPERIENCE&appVersion=qbiz-web-bridge` +
     `&mbtc=${mbtcEnc}&outpostId=web0&workingSessionId=${workingSessionId}`;
 
-  const resp = await fetchViaOptionalProxy(
-    url,
-    {
-      method: "POST",
-      signal,
-      headers: {
-        "Content-Type": "application/json",
-        Origin: "https://quick.aws.com",
-        Cookie: cred.cookie,
-        "User-Agent": WEB_UA,
-        "x-amzn-csrf-token": mbtcEnc,
+  const bodyStr = JSON.stringify(bodyObj);
+  let resp!: Awaited<ReturnType<typeof fetchViaOptionalProxy>>;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    resp = await fetchViaOptionalProxy(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://quick.aws.com",
+          Referer: "https://quick.aws.com/",
+          Cookie: cred.cookie,
+          "User-Agent": WEB_UA,
+          "x-amzn-csrf-token": mbtcEnc,
+        },
+        body: bodyStr,
+        ...(signal ? { signal } : {}),
       },
-      body: JSON.stringify(bodyObj),
-    },
-    proxyUrl,
-  );
+      proxyUrl,
+      { maxRetries: attempt === 0 ? 1 : 0, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+    );
+    if (
+      attempt === 0 &&
+      !signal?.aborted &&
+      (resp.status === 429 || (resp.status >= 500 && resp.status <= 599))
+    ) {
+      await resp.text().catch(() => "");
+      const backoffMs = 350 + Math.floor(Math.random() * 200);
+      await new Promise<void>((resolve) => {
+        const onAbort = () => {
+          clearTimeout(t);
+          resolve();
+        };
+        const t = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, backoffMs);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      continue;
+    }
+    break;
+  }
 
   if (!resp.ok) {
-    throw new Error(`AWS Quick Web qbsproxy ${invocationPath} failed (${resp.status})`);
+    let summary = "";
+    try {
+      summary = (await resp.text()).replace(/\s+/g, " ").trim().slice(0, 220);
+    } catch {
+      summary = "";
+    }
+    throw new Error(`AWS Quick Web qbsproxy ${invocationPath} failed (${resp.status})${summary ? `: ${summary}` : ""}`);
   }
 
   const rawText = await resp.text();
   let outer: unknown;
   try {
     outer = JSON.parse(rawText);
+    if (typeof outer === "string") {
+      outer = JSON.parse(outer);
+    }
   } catch {
-    return {};
+    throw new Error(`AWS Quick Web qbsproxy ${invocationPath} returned non-JSON response (session may be expired)`);
   }
   // qbsproxy returns either a JSON string containing `{ body: "..." }` or an object `{ body: "..." }`
-  const parsed = typeof outer === "string" ? (JSON.parse(outer) as { body?: string }) : (outer as { body?: string });
+  if (!outer || typeof outer !== "object" || Array.isArray(outer)) {
+    throw new Error(`AWS Quick Web qbsproxy ${invocationPath} returned non-JSON response (session may be expired)`);
+  }
+  const parsed = outer as { status?: number; statusCode?: number; body?: unknown; errorMessage?: unknown; error?: unknown };
+  const innerStatus = typeof parsed.status === "number" ? parsed.status : parsed.statusCode;
+  const innerErr = formatQbsErrorField(parsed.errorMessage) || formatQbsErrorField(parsed.error);
+  if (innerErr) {
+    throw new Error(`AWS Quick Web qbsproxy ${invocationPath} error: ${innerErr.slice(0, 220)}`);
+  }
+  if (typeof innerStatus === "number" && innerStatus >= 400) {
+    const bodySnippet = formatQbsErrorField(parsed.body).slice(0, 220);
+    throw new Error(
+      `AWS Quick Web qbsproxy ${invocationPath} failed (inner ${innerStatus})${bodySnippet ? `: ${bodySnippet}` : ""}`,
+    );
+  }
   if (typeof parsed?.body === "string") {
+    if (!parsed.body.trim()) return {};
     try {
       return JSON.parse(parsed.body);
     } catch {
-      return {};
+      throw new Error(`AWS Quick Web qbsproxy ${invocationPath} returned malformed body payload`);
     }
   }
-  return parsed ?? {};
+  if (parsed?.body && typeof parsed.body === "object") {
+    return parsed.body;
+  }
+  return parsed;
 }
 
 export async function fetchWebProfileUsage(
   cred: WebCookieCredential,
   proxyUrl?: string,
-  signal?: AbortSignal,
 ): Promise<QuickQuotaUsage> {
-  const data = await callWebQbsProxy(cred, "profile/usage", "GET", {}, proxyUrl, signal);
+  const data = await callWebQbsProxy(cred, "profile/usage", "GET", {}, proxyUrl);
   return (data && typeof data === "object" ? data : {}) as QuickQuotaUsage;
 }
 
@@ -241,4 +299,124 @@ export async function listWebCloudSessions(
     updated_at: Number(s.updated_at || 0),
     message_count: Number(s.message_count || 0),
   }));
+}
+
+/**
+ * Native Web Cookie out-of-band attachment upload (matches official quick.aws.com web capture):
+ * 1. POST `/qbsproxy/qs-file-proxy/accounts/{acct}/attachments/presigned-url` with raw binary bytes → `attachmentId`
+ * 2. POST `/qbsproxy/quicksight/accounts/{acct}/invocations/files/upload/{threadId}` with `{ attachmentId }` → `path`
+ */
+export async function uploadWebBinaryAttachment(
+  cred: WebCookieCredential,
+  bytes: Uint8Array,
+  filename: string,
+  mimeType: string,
+  threadId: string,
+  proxyUrl?: string,
+  signal?: AbortSignal,
+  opts?: { uploadTimeoutMs?: number },
+): Promise<QuickFileAttachment> {
+  const uploadTimeoutMs = resolveUploadTimeoutMs(opts?.uploadTimeoutMs);
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (buf.byteLength === 0) {
+    throw new Error("AWS Quick Web attachment upload rejected: empty file (0 bytes).");
+  }
+  const contentSha256 = crypto.createHash("sha256").update(buf).digest("hex");
+  const normalizedMime = normalizeOAuthUploadContentType(mimeType, filename);
+  const mbtcEnc = encodeURIComponent(cred.mbtc);
+  const acctEnc = encodeURIComponent(cred.accountId);
+
+  // Align 1:1 with official quick.aws.com web capture (`req-1431-presigned-url.json`):
+  // Operation=ConversationServiceFileAttachmentProxy, awsAccountId, name, contentType, contentLength, mbtc
+  // plus `x-amzn-target: api`, `x-amzn-web-client-version: 0.1.4`, and chat `Referer`.
+  const uploadUrl =
+    `https://quick.aws.com/sn/account/${acctEnc}` +
+    `/qbsproxy/qs-file-proxy/accounts/${acctEnc}` +
+    `/attachments/presigned-url?Operation=ConversationServiceFileAttachmentProxy` +
+    `&awsAccountId=${acctEnc}` +
+    `&name=${encodeURIComponent(filename)}` +
+    `&contentType=${encodeURIComponent(normalizedMime)}` +
+    `&contentLength=${buf.byteLength}` +
+    `&mbtc=${mbtcEnc}`;
+
+  let upResp!: Awaited<ReturnType<typeof fetchViaOptionalProxy>>;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    upResp = await fetchViaOptionalProxy(
+      uploadUrl,
+      {
+        method: "POST",
+        headers: {
+          Accept: "*/*",
+          "Content-Type": normalizedMime,
+          Origin: "https://quick.aws.com",
+          Referer: `https://quick.aws.com/sn/account/${acctEnc}/start/chat?conversationId=${encodeURIComponent(threadId)}`,
+          Cookie: cred.cookie,
+          "User-Agent": WEB_UA,
+          "x-amzn-csrf-token": mbtcEnc,
+          "x-amzn-target": "api",
+          "x-amzn-web-client-version": "0.1.4",
+        },
+        body: buf,
+        ...(signal ? { signal } : {}),
+      },
+      proxyUrl,
+      { maxRetries: attempt === 0 ? 1 : 0, timeoutMs: uploadTimeoutMs },
+    );
+    if (
+      attempt === 0 &&
+      !signal?.aborted &&
+      (upResp.status === 429 || (upResp.status >= 500 && upResp.status <= 599))
+    ) {
+      await upResp.text().catch(() => "");
+      const backoffMs = 350 + Math.floor(Math.random() * 200);
+      await new Promise<void>((resolve) => {
+        const onAbort = () => {
+          clearTimeout(t);
+          resolve();
+        };
+        const t = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, backoffMs);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      continue;
+    }
+    break;
+  }
+  if (!upResp.ok) {
+    const errText = await upResp.text().catch(() => "");
+    throw new Error(`AWS Quick Web attachment upload failed (${upResp.status}): ${errText.slice(0, 200)}`);
+  }
+  const upData = (await upResp.json()) as { attachmentId?: string; id?: string };
+  const attachmentId = upData?.attachmentId || upData?.id;
+  if (!attachmentId) {
+    throw new Error("AWS Quick Web attachment upload response missing attachmentId.");
+  }
+
+  const bindTimeoutMs = Math.max(20_000, Math.min(uploadTimeoutMs, 120_000));
+  const bindData = (await callWebQbsProxy(
+    cred,
+    `files/upload/${encodeURIComponent(threadId)}`,
+    "POST",
+    { attachmentId },
+    proxyUrl,
+    signal,
+    bindTimeoutMs,
+  )) as { path?: string; workspace_path?: string; name?: string; files?: Array<{ path?: string }> };
+
+  const serverPath = bindData?.path || bindData?.files?.[0]?.path;
+  if (!serverPath) {
+    throw new Error("AWS Quick Web files/upload response missing workspace file path.");
+  }
+
+  return {
+    type: normalizedMime.startsWith("image/") ? "image" : "file",
+    name: bindData?.name || filename,
+    size: buf.byteLength,
+    mimeType: normalizedMime,
+    path: serverPath,
+    attachmentId,
+    contentSha256,
+  };
 }

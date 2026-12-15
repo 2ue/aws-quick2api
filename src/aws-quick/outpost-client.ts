@@ -1,8 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { QUICK_APP_VERSION, QUICK_DESKTOP_USER_AGENT } from './oauth-client.js';
+import { assertSafeWsHost } from './host-policy.js';
 import type { CloudSessionMeta, QuickQuotaUsage } from './types.js';
+
+const OUTPOST_SURFACE_TYPE =
+  process.platform === 'win32' ? 'QUICK_WORK_DESKTOP_WINDOWS' : 'QUICK_WORK_DESKTOP_MAC';
 
 export interface SncsSession {
   jwt: string;
@@ -47,10 +53,6 @@ export class OutpostHandle {
     };
   }
 
-  getAuthSource(): 'imported' | 'outpost' {
-    return this.importedToken ? 'imported' : 'outpost';
-  }
-
   private constructor(child: ChildProcessWithoutNullStreams, port: number, instanceToken: string) {
     this.child = child;
     this.port = port;
@@ -69,44 +71,107 @@ export class OutpostHandle {
     const instanceToken = crypto.randomBytes(32).toString('hex');
     const resourcesPath = path.resolve(path.dirname(agentPath), '..');
 
+    const rawPath = process.env.PATH || process.env.Path || '';
+    const childPath =
+      process.platform === 'win32'
+        ? rawPath
+        : [rawPath, '/usr/bin', '/bin'].filter(Boolean).join(path.delimiter);
+    const childTmp = process.env.TMPDIR || process.env.TEMP || process.env.TMP || os.tmpdir();
+    const winEnv: Record<string, string> = {};
+    if (process.platform === 'win32') {
+      for (const k of [
+        'USERPROFILE',
+        'USERNAME',
+        'SystemRoot',
+        'SYSTEMROOT',
+        'WINDIR',
+        'COMSPEC',
+        'PATHEXT',
+        'TEMP',
+        'TMP',
+        'APPDATA',
+        'LOCALAPPDATA',
+      ]) {
+        const v = process.env[k];
+        if (typeof v === 'string' && v) winEnv[k] = v;
+      }
+    }
+
     const child = spawn(agentPath, ['--outpost-only', '--manifest', 'desktop', '--port', String(port)], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
-        HOME: process.env.HOME || '',
-        PATH: `${process.env.PATH || ''}:/usr/bin:/bin`,
-        USER: process.env.USER || '',
-        TMPDIR: process.env.TMPDIR || '/tmp',
+        HOME: process.env.HOME || process.env.USERPROFILE || os.homedir(),
+        PATH: childPath,
+        USER: process.env.USER || process.env.USERNAME || '',
+        TMPDIR: childTmp,
         LANG: process.env.LANG || 'en_US.UTF-8',
         PYTHONUTF8: '1',
         QUICKWORK_BUILD_STAGE: 'prod',
         QUICKWORK_CLOUD_MODE: '1',
         QUICKWORK_OUTPOST_PORT: String(port),
         QUICKWORK_RESOURCES_PATH: fs.existsSync(resourcesPath) ? resourcesPath : DEFAULT_RESOURCES_PATH,
+        ...winEnv,
         ...(process.env.HTTPS_PROXY ? { HTTPS_PROXY: process.env.HTTPS_PROXY } : {}),
         ...(process.env.HTTP_PROXY ? { HTTP_PROXY: process.env.HTTP_PROXY } : {}),
       },
     });
 
+    child.stderr?.resume();
+    child.stdin.on('error', () => {});
     child.stdin.write(`${instanceToken}\n`);
 
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out waiting for OUTPOST_PORT')), timeoutMs);
+      let settled = false;
       let buf = '';
       const onData = (chunk: Buffer) => {
         buf += chunk.toString('utf8');
         if (buf.includes('OUTPOST_PORT:')) {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
           child.stdout.off('data', onData);
+          child.off('exit', onExit);
+          child.off('error', onError);
+          child.stdout?.resume();
+          child.stderr?.resume();
           resolve();
         }
       };
-      child.stdout.on('data', onData);
-      child.once('exit', (code) => {
+      const onExit = (code: number | null) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        child.stdout.off('data', onData);
+        child.off('error', onError);
         reject(new Error(`quickwork-agent exited early with code ${code}`));
-      });
+      };
+      const onError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.stdout.off('data', onData);
+        child.off('exit', onExit);
+        reject(err);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.stdout.off('data', onData);
+        child.off('exit', onExit);
+        child.off('error', onError);
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        reject(new Error('Timed out waiting for OUTPOST_PORT'));
+      }, timeoutMs);
+      child.stdout.on('data', onData);
+      child.once('exit', onExit);
+      child.once('error', onError);
     });
 
+    child.on('error', () => {});
     return new OutpostHandle(child, port, instanceToken);
   }
 
@@ -131,6 +196,7 @@ export class OutpostHandle {
     this.inFlightSession = (async () => {
       const resp = await fetch(`http://127.0.0.1:${this.port}/auth/sncs-session`, {
         headers: { Authorization: `Bearer ${this.instanceToken}` },
+        signal: AbortSignal.timeout(15_000),
       });
       if (!resp.ok) {
         const text = await resp.text().catch(() => '');
@@ -162,8 +228,10 @@ export class OutpostHandle {
     if (this.cachedOutpostId) return this.cachedOutpostId;
     const resp = await fetch(`http://127.0.0.1:${this.port}/local/outpost-id`, {
       headers: { Authorization: `Bearer ${this.instanceToken}` },
+      signal: AbortSignal.timeout(15_000),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`Outpost /local/outpost-id failed (${resp.status})`);
     }
     const body = (await resp.json()) as { outpostId?: string };
@@ -176,21 +244,24 @@ export class OutpostHandle {
 
   async getProfileUsage(): Promise<QuickQuotaUsage> {
     const [session, outpostId] = await Promise.all([this.getSncsSession(), this.getOutpostId()]);
-    const resp = await fetch(`https://${session.wsHost}/integration/quick-work/qbs-event`, {
+    const safeHost = assertSafeWsHost(session.wsHost);
+    const resp = await fetch(`https://${safeHost}/integration/quick-work/qbs-event`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.jwt}`,
+        'User-Agent': QUICK_DESKTOP_USER_AGENT,
         'x-amzn-qs-internal-trace-id': crypto.randomUUID(),
       },
+      signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
         eventType: 'invokeAgent',
         eventBody: {
           invokeAgent: {
             path: 'profile/usage',
             queryParams: {
-              surfaceType: 'QUICK_WORK_DESKTOP_MAC',
-              appVersion: '1.2.4660',
+              surfaceType: OUTPOST_SURFACE_TYPE,
+              appVersion: QUICK_APP_VERSION,
               _method: 'GET',
             },
             body: {},
@@ -200,6 +271,7 @@ export class OutpostHandle {
       }),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`profile/usage failed with HTTP ${resp.status}`);
     }
     const envelope = (await resp.json()) as {
@@ -213,21 +285,24 @@ export class OutpostHandle {
 
   async listCloudSessions(limit = 50): Promise<CloudSessionMeta[]> {
     const [session, outpostId] = await Promise.all([this.getSncsSession(), this.getOutpostId()]);
-    const resp = await fetch(`https://${session.wsHost}/integration/quick-work/qbs-event`, {
+    const safeHost = assertSafeWsHost(session.wsHost);
+    const resp = await fetch(`https://${safeHost}/integration/quick-work/qbs-event`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session.jwt}`,
+        'User-Agent': QUICK_DESKTOP_USER_AGENT,
         'x-amzn-qs-internal-trace-id': crypto.randomUUID(),
       },
+      signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
         eventType: 'invokeAgent',
         eventBody: {
           invokeAgent: {
             path: 'api/ws-rpc',
             queryParams: {
-              surfaceType: 'QUICK_WORK_DESKTOP_MAC',
-              appVersion: '1.2.4660',
+              surfaceType: OUTPOST_SURFACE_TYPE,
+              appVersion: QUICK_APP_VERSION,
               _method: 'POST',
             },
             body: {
@@ -245,6 +320,7 @@ export class OutpostHandle {
       }),
     });
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
       throw new Error(`session_list failed with HTTP ${resp.status}`);
     }
     const envelope = (await resp.json()) as {
@@ -261,6 +337,18 @@ export class OutpostHandle {
       updated_at: Number(s.updated_at || 0),
       message_count: Number(s.message_count || 0),
     }));
+  }
+
+  isAlive(): boolean {
+    return this.child.exitCode === null && this.child.signalCode === null && !this.child.killed;
+  }
+
+  onExit(cb: () => void): void {
+    if (!this.isAlive()) {
+      cb();
+      return;
+    }
+    this.child.once('exit', () => cb());
   }
 
   stop(): void {

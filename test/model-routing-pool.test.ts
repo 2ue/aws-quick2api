@@ -60,7 +60,10 @@ describe("Unified model routing", () => {
     assert.equal(resolveModelRoute("claude-opus-5-5-think").thinkingEffort, "high");
     assert.throws(() => resolveModelRoute("claude-haiku-5-5-think"));
     assert.equal(resolveModelRoute("quick-opus-5.5-thinking").thinkingEffort, "high");
-    for (const name of ["claude-opus-99", "gpt-5", "typo-opus", "quick-smart[bad=high]"]) assert.throws(() => resolveModelRoute(name));
+    // Merge note: the main branch added Codex CLI / GPT alias support (`gpt-5` & friends route to
+    // the smart tier), so unknown-model rejection now covers only truly unknown names.
+    for (const name of ["claude-opus-99", "typo-opus", "quick-smart[bad=high]"]) assert.throws(() => resolveModelRoute(name));
+    assert.equal(resolveModelRoute("gpt-5").agentMode, "smart");
     assert.throws(() => resolveModelRoute("quick-advanced"), /not enabled/);
   });
 

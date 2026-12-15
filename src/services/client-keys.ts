@@ -1,9 +1,22 @@
 import crypto from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { normalizeAccountGroup } from "../core/key-pool.js";
 import { GatewayError, type GatewayConfig } from "../core/types.js";
-import { safeStringEquals } from "../utils/hash.js";
 import { normalizeBaseModelId } from "./model-access.js";
+import {
+  resolveEffectiveCapabilityModelId,
+  resolveKnownModelId,
+  resolveModelSelection,
+} from "./model-catalog.js";
+
+/**
+ * Where a gateway key came from:
+ * - `env`: seeded from `GATEWAY_TOKEN` in `.env` (declarative bootstrap; removing the token from `.env` removes the key).
+ * - `dashboard`: created in the Web Console (fully managed by the console, never touched by `.env`).
+ */
+export type ClientKeySource = "env" | "dashboard";
 
 export interface ClientKeyStats {
   requests: number;
@@ -19,15 +32,20 @@ export interface ClientGatewayKeyView {
   enabled: boolean;
   allowAllModels: boolean;
   allowedModels: string[];
+  /** Optional bound account group for strict pool isolation (`null` = unrestricted global pool). */
+  accountGroup: string | null;
   /** Maximum total requests allowed; `null` = unlimited. */
   maxRequests: number | null;
   /** Max simultaneous in-flight requests for this key; `null` = use the gateway default (unlimited unless configured). */
   maxConcurrent: number | null;
+  /** Max simultaneous in-flight inference requests per client IP for this key; `null` = unlimited. */
+  perIpMaxConcurrent: number | null;
   /** ISO-8601 expiration timestamp; `null` = never expires. */
   expiresAt: string | null;
   isExpired: boolean;
   isQuotaExhausted: boolean;
   createdAt: string;
+  source: ClientKeySource;
   stats: ClientKeyStats;
 }
 
@@ -35,24 +53,37 @@ interface InternalClientKey {
   id: string;
   name: string;
   token: string;
+  tokenSha256: Buffer;
   enabled: boolean;
   allowAllModels: boolean;
   allowedModels: Set<string>;
+  accountGroup: string | null;
   maxRequests: number | null;
   maxConcurrent: number | null;
+  perIpMaxConcurrent: number | null;
   expiresAt: string | null;
   createdAt: string;
+  source: ClientKeySource;
   stats: ClientKeyStats;
 }
 
 export type AuthenticatedClientIdentity =
   | {
-      kind: "gateway_key";
-      keyId: string;
-      keyName: string;
-      allowAllModels: boolean;
-      allowedModels: ReadonlySet<string>;
-    };
+    kind: "gateway_key";
+    keyId: string;
+    keyName: string;
+    allowAllModels: boolean;
+    allowedModels: ReadonlySet<string>;
+    accountGroup: string | null;
+  };
+
+function sha256Buffer(value: string): Buffer {
+  return crypto.createHash("sha256").update(value, "utf8").digest();
+}
+
+function sha256Hex(value: string): string {
+  return sha256Buffer(value).toString("hex");
+}
 
 function maskGatewayToken(tok: string): string {
   if (tok.length < 24) return `${tok.slice(0, 2)}***`;
@@ -78,18 +109,62 @@ function normalizeExpiresAt(val: unknown): string | null {
 export class ClientGatewayKeyManager {
   private readonly keys: InternalClientKey[] = [];
   private readonly stateFilePath?: string;
+  /** SHA-256 digests (never plaintext) of `.env` tokens the operator explicitly deleted in the console. */
+  private readonly tombstoneFilePath?: string;
+  private readonly tombstones = new Set<string>();
   private persistTimer: NodeJS.Timeout | null = null;
+  private persistWriteChain: Promise<void> = Promise.resolve();
+  private persistEpoch = 0;
+  private persistTmpSeq = 0;
+  private asyncPersistInFlight = false;
+  /** Notable startup reconciliation events (pruned / suppressed env keys) for the caller to log. */
+  readonly startupEvents: Array<{ event: string; id: string; name: string }> = [];
 
-  constructor(config: Pick<GatewayConfig, "gatewayTokens" | "envFilePath" | "dataDir">) {
+  constructor(
+    config: Pick<GatewayConfig, "gatewayTokens" | "envFilePath" | "dataDir">,
+    opts?: { getTaskLaneEnabled?: () => boolean },
+  ) {
+    this.getTaskLaneEnabled = opts?.getTaskLaneEnabled;
     const dir = config.dataDir ?? (config.envFilePath ? path.dirname(config.envFilePath) : undefined);
     if (dir) {
       this.stateFilePath = path.join(dir, "gateway-keys.json");
+      this.tombstoneFilePath = path.join(dir, "env-key-tombstones.json");
     }
     this.loadAndSeed(config.gatewayTokens);
   }
 
+  private loadTombstones(): void {
+    if (!this.tombstoneFilePath || !existsSync(this.tombstoneFilePath)) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.tombstoneFilePath, "utf8")) as unknown;
+      const hashes = raw && typeof raw === "object" ? (raw as { hashes?: unknown }).hashes : undefined;
+      if (Array.isArray(hashes)) {
+        for (const h of hashes) if (typeof h === "string" && /^[a-f0-9]{64}$/.test(h)) this.tombstones.add(h);
+      }
+    } catch {
+      // Corrupt tombstone file: ignore (worst case an env key is re-seeded once and can be deleted again).
+    }
+  }
+
+  private persistTombstones(): void {
+    if (!this.tombstoneFilePath) return;
+    const dir = path.dirname(this.tombstoneFilePath);
+    mkdirSync(dir, { recursive: true });
+    const tmpPath = `${this.tombstoneFilePath}.${process.pid}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify({ v: 1, hashes: [...this.tombstones].sort() }, null, 2) + "\n", { mode: 0o600 });
+    try {
+      chmodSync(tmpPath, 0o600);
+    } catch {
+      // Ignore on platforms/filesystems without POSIX chmod
+    }
+    renameSync(tmpPath, this.tombstoneFilePath);
+  }
+
   private loadAndSeed(envTokens: ReadonlySet<string>): void {
     let loadedFromFile = false;
+    let changed = false;
+    let tombstonesChanged = false;
+    this.loadTombstones();
     if (this.stateFilePath && existsSync(this.stateFilePath)) {
       try {
         const raw = JSON.parse(readFileSync(this.stateFilePath, "utf8")) as unknown;
@@ -101,26 +176,48 @@ export class ClientGatewayKeyManager {
             const token = typeof rec.token === "string" ? rec.token.trim() : "";
             if (!token) continue;
             const allowedList = Array.isArray(rec.allowedModels)
-              ? rec.allowedModels.filter((x): x is string => typeof x === "string").map((m) => normalizeBaseModelId(m))
+              ? rec.allowedModels
+                  .filter((x): x is string => typeof x === "string")
+                  .map((m) => normalizeBaseModelId(m, this.laneOpts()))
               : [];
             const st = rec.stats && typeof rec.stats === "object" ? (rec.stats as Record<string, unknown>) : {};
+            // Files written before `source` existed: a key whose token is currently in `.env` is env-managed, the rest are console keys.
+            let source: ClientKeySource;
+            if (rec.source === "env" || rec.source === "dashboard") {
+              source = rec.source;
+            } else {
+              source = envTokens.has(token) ? "env" : "dashboard";
+              changed = true;
+            }
             let expiresAt: string | null = null;
             try {
               expiresAt = normalizeExpiresAt(rec.expiresAt);
             } catch {
               expiresAt = null;
             }
+            let loadedGroup: string | null = null;
+            if (typeof rec.accountGroup === "string" && rec.accountGroup.trim()) {
+              try {
+                loadedGroup = normalizeAccountGroup(rec.accountGroup) ?? null;
+              } catch {
+                loadedGroup = null;
+              }
+            }
             this.keys.push({
               id: typeof rec.id === "string" && rec.id ? rec.id : `gk_${crypto.randomBytes(4).toString("hex")}`,
               name: typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Gateway Key",
               token,
+              tokenSha256: sha256Buffer(token),
               enabled: rec.enabled !== false,
               allowAllModels: rec.allowAllModels !== false,
               allowedModels: new Set(allowedList),
+              accountGroup: loadedGroup,
               maxRequests: normalizeMaxRequests(rec.maxRequests),
               maxConcurrent: normalizeMaxRequests(rec.maxConcurrent),
+              perIpMaxConcurrent: normalizeMaxRequests(rec.perIpMaxConcurrent),
               expiresAt,
               createdAt: typeof rec.createdAt === "string" ? rec.createdAt : new Date().toISOString(),
+              source,
               stats: {
                 requests: typeof st.requests === "number" ? st.requests : 0,
                 inputTokens: typeof st.inputTokens === "number" ? st.inputTokens : 0,
@@ -135,33 +232,62 @@ export class ClientGatewayKeyManager {
       }
     }
 
-    let addedSeed = false;
-    let idx = 0;
-    for (const tok of envTokens) {
-      if (!this.keys.some((k) => k.token === tok)) {
-        idx += 1;
-        this.keys.push({
-          id: `gk_${crypto.createHash("sha256").update(tok).digest("hex").slice(0, 8)}`,
-          name: idx === 1 && !loadedFromFile ? "Default Gateway Key" : `Env Key #${idx}`,
-          token: tok,
-          enabled: true,
-          allowAllModels: true,
-          allowedModels: new Set(),
-          maxRequests: null,
-          maxConcurrent: null,
-          expiresAt: null,
-          createdAt: new Date().toISOString(),
-          stats: { requests: 0, inputTokens: 0, outputTokens: 0 }
-        });
-        addedSeed = true;
+    // `.env` GATEWAY_TOKEN is a declarative bootstrap, not a permanent override of the console:
+    //  1) env-sourced keys whose token was removed from `.env` (rotation) or was deleted in the console are dropped;
+    //  2) tombstones for tokens no longer in `.env` are forgotten, so deliberately re-adding a token later re-seeds it;
+    //  3) env tokens that are not tombstoned and not yet known are seeded once.
+    const envHashes = new Map<string, string>();
+    for (const tok of envTokens) envHashes.set(tok, sha256Hex(tok));
+    for (let i = this.keys.length - 1; i >= 0; i -= 1) {
+      const k = this.keys[i]!;
+      if (k.source !== "env") continue;
+      const removedFromEnv = !envTokens.has(k.token);
+      const deletedInConsole = this.tombstones.has(sha256Hex(k.token));
+      if (removedFromEnv || deletedInConsole) {
+        this.keys.splice(i, 1);
+        this.startupEvents.push({ event: removedFromEnv ? "gateway_env_key_pruned" : "gateway_env_key_tombstoned", id: k.id, name: k.name });
+        changed = true;
+      }
+    }
+    const liveHashes = new Set(envHashes.values());
+    for (const h of [...this.tombstones]) {
+      if (!liveHashes.has(h)) {
+        this.tombstones.delete(h);
+        tombstonesChanged = true;
       }
     }
 
-    if (addedSeed) this.persist();
+    let idx = this.keys.filter((k) => k.source === "env").length;
+    for (const tok of envTokens) {
+      const digest = envHashes.get(tok)!;
+      if (this.tombstones.has(digest)) continue;
+      if (this.keys.some((k) => k.token === tok)) continue;
+      idx += 1;
+      this.keys.push({
+        id: `gk_${digest.slice(0, 8)}`,
+        name: idx === 1 && !loadedFromFile ? "Default Gateway Key" : `Env Key #${idx}`,
+        token: tok,
+        tokenSha256: sha256Buffer(tok),
+        enabled: true,
+        allowAllModels: true,
+        allowedModels: new Set(),
+        accountGroup: null,
+        maxRequests: null,
+        maxConcurrent: null,
+        perIpMaxConcurrent: null,
+        expiresAt: null,
+        createdAt: new Date().toISOString(),
+        source: "env",
+        stats: { requests: 0, inputTokens: 0, outputTokens: 0 }
+      });
+      changed = true;
+    }
+
+    if (tombstonesChanged) this.persistTombstones();
+    if (changed) this.persist();
   }
 
-  private persist(): void {
-    if (!this.stateFilePath) return;
+  private serializeKeysPayload(): string {
     const payload = this.keys.map((k) => ({
       id: k.id,
       name: k.name,
@@ -169,37 +295,105 @@ export class ClientGatewayKeyManager {
       enabled: k.enabled,
       allowAllModels: k.allowAllModels,
       allowedModels: [...k.allowedModels].sort(),
+      accountGroup: k.accountGroup,
       maxRequests: k.maxRequests,
       maxConcurrent: k.maxConcurrent,
+      perIpMaxConcurrent: k.perIpMaxConcurrent,
       expiresAt: k.expiresAt,
       createdAt: k.createdAt,
+      source: k.source,
       stats: k.stats
     }));
+    return JSON.stringify(payload, null, 2) + "\n";
+  }
+
+  private persist(): void {
+    if (!this.stateFilePath) return;
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
-    const dir = path.dirname(this.stateFilePath);
+    const targetPath = this.stateFilePath;
+    const syncEpoch = ++this.persistEpoch;
+    const serialized = this.serializeKeysPayload();
+    const dir = path.dirname(targetPath);
     mkdirSync(dir, { recursive: true });
-    const tmpPath = `${this.stateFilePath}.${process.pid}.tmp`;
-    writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", { mode: 0o600 });
+    const tmpPath = `${targetPath}.${process.pid}.${++this.persistTmpSeq}.tmp`;
+    writeFileSync(tmpPath, serialized, { mode: 0o600 });
     try {
       chmodSync(tmpPath, 0o600);
     } catch {
       // Ignore
     }
-    renameSync(tmpPath, this.stateFilePath);
+    renameSync(tmpPath, targetPath);
+    // If an older libuv async rename was already in flight, queue a trailing reconciliation write
+    // so a stale async rename completing later can never resurrect deleted keys or clobber new ones.
+    if (this.asyncPersistInFlight) {
+      this.persistWriteChain = this.persistWriteChain
+        .then(async () => {
+          if (syncEpoch !== this.persistEpoch) return;
+          this.asyncPersistInFlight = true;
+          const reconcileTmp = `${targetPath}.${process.pid}.${++this.persistTmpSeq}.reconcile.tmp`;
+          try {
+            await writeFile(reconcileTmp, serialized, { mode: 0o600 });
+            await chmod(reconcileTmp, 0o600).catch(() => { });
+            if (syncEpoch !== this.persistEpoch) {
+              await unlink(reconcileTmp).catch(() => { });
+              return;
+            }
+            await rename(reconcileTmp, targetPath);
+          } catch {
+            await unlink(reconcileTmp).catch(() => { });
+          } finally {
+            this.asyncPersistInFlight = false;
+          }
+        })
+        .catch(() => { });
+    }
+  }
+
+  private enqueueAsyncPersist(): void {
+    if (!this.stateFilePath) return;
+    const targetPath = this.stateFilePath;
+    const epoch = ++this.persistEpoch;
+    const serialized = this.serializeKeysPayload();
+    this.persistWriteChain = this.persistWriteChain
+      .then(async () => {
+        if (epoch !== this.persistEpoch) return;
+        this.asyncPersistInFlight = true;
+        const tmpPath = `${targetPath}.${process.pid}.${++this.persistTmpSeq}.tmp`;
+        try {
+          await mkdir(path.dirname(targetPath), { recursive: true });
+          await writeFile(tmpPath, serialized, { mode: 0o600 });
+          await chmod(tmpPath, 0o600).catch(() => { });
+          if (epoch !== this.persistEpoch) {
+            await unlink(tmpPath).catch(() => { });
+            return;
+          }
+          await rename(tmpPath, targetPath);
+        } catch {
+          await unlink(tmpPath).catch(() => { });
+        } finally {
+          this.asyncPersistInFlight = false;
+        }
+      })
+      .catch(() => { });
+  }
+
+  async flushAsync(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+      this.enqueueAsyncPersist();
+    }
+    await this.persistWriteChain;
   }
 
   private schedulePersist(): void {
     if (!this.stateFilePath || this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
-      try {
-        this.persist();
-      } catch {
-        // Best-effort periodic flush
-      }
+      this.enqueueAsyncPersist();
     }, 2000);
     this.persistTimer.unref?.();
   }
@@ -210,11 +404,18 @@ export class ClientGatewayKeyManager {
     return k?.maxConcurrent ?? defaultLimit;
   }
 
+  /** Effective per-IP concurrency cap for a key (`0` = unlimited). */
+  perIpConcurrencyLimitFor(keyId: string): number {
+    const k = this.keys.find((x) => x.id === keyId);
+    return k?.perIpMaxConcurrent ?? 0;
+  }
+
   authenticateClient(clientToken: string, opts: { checkQuotaCap?: boolean } = {}): AuthenticatedClientIdentity {
     const trimmed = clientToken.trim();
+    const incomingHash = sha256Buffer(trimmed);
     let matchedManaged: InternalClientKey | undefined;
     for (const k of this.keys) {
-      if (safeStringEquals(k.token, trimmed)) {
+      if (crypto.timingSafeEqual(incomingHash, k.tokenSha256)) {
         matchedManaged = k;
       }
     }
@@ -246,7 +447,8 @@ export class ClientGatewayKeyManager {
         keyId: matchedManaged.id,
         keyName: matchedManaged.name,
         allowAllModels: matchedManaged.allowAllModels,
-        allowedModels: matchedManaged.allowedModels
+        allowedModels: matchedManaged.allowedModels,
+        accountGroup: matchedManaged.accountGroup,
       };
     }
 
@@ -259,6 +461,12 @@ export class ClientGatewayKeyManager {
     throw new GatewayError("Invalid or missing gateway API key.", 401, "authentication_error");
   }
 
+  private getTaskLaneEnabled?: () => boolean;
+
+  private laneOpts(): { taskLaneEnabled: boolean } | undefined {
+    return this.getTaskLaneEnabled ? { taskLaneEnabled: this.getTaskLaneEnabled() } : undefined;
+  }
+
   filterModelsForClient<T extends { id: string }>(
     auth: AuthenticatedClientIdentity,
     models: readonly T[]
@@ -266,12 +474,18 @@ export class ClientGatewayKeyManager {
     if (auth.kind !== "gateway_key" || auth.allowAllModels) {
       return [...models];
     }
-    return models.filter((m) => auth.allowedModels.has(normalizeBaseModelId(m.id)));
+    const opts = this.laneOpts();
+    return models.filter((m) => auth.allowedModels.has(normalizeBaseModelId(m.id, opts)));
   }
 
-  assertModelPermitted(auth: AuthenticatedClientIdentity, requestedModel: string): void {
+  assertModelPermitted(
+    auth: AuthenticatedClientIdentity,
+    requestedModel: string,
+    rawBody?: Record<string, unknown>,
+  ): void {
     if (auth.kind !== "gateway_key" || auth.allowAllModels) return;
-    const norm = normalizeBaseModelId(requestedModel);
+    const opts = this.laneOpts();
+    const norm = normalizeBaseModelId(requestedModel, opts);
     if (!auth.allowedModels.has(norm)) {
       throw new GatewayError(
         `Gateway key '${auth.keyName}' is not authorized to access model '${norm}'.`,
@@ -279,6 +493,22 @@ export class ClientGatewayKeyManager {
         "model_not_allowed_for_key",
         "model"
       );
+    }
+    if (resolveKnownModelId(requestedModel, opts)) {
+      try {
+        const { selection } = resolveModelSelection(requestedModel, rawBody ?? {}, undefined, opts);
+        const effectiveId = resolveEffectiveCapabilityModelId(selection);
+        if (!auth.allowedModels.has(effectiveId)) {
+          throw new GatewayError(
+            `Gateway key '${auth.keyName}' is not authorized to access model '${effectiveId}'.`,
+            403,
+            "model_not_allowed_for_key",
+            "model"
+          );
+        }
+      } catch (err) {
+        if (err instanceof GatewayError && err.code === "model_not_allowed_for_key") throw err;
+      }
     }
   }
 
@@ -296,7 +526,11 @@ export class ClientGatewayKeyManager {
     found.stats.requests += 1;
     found.stats.lastUsedAt = new Date().toISOString();
     if (found.maxRequests !== null && found.stats.requests >= found.maxRequests) {
-      this.persist();
+      if (this.persistTimer) {
+        clearTimeout(this.persistTimer);
+        this.persistTimer = null;
+      }
+      this.enqueueAsyncPersist();
     } else {
       this.schedulePersist();
     }
@@ -336,8 +570,10 @@ export class ClientGatewayKeyManager {
     enabled?: boolean;
     allowAllModels?: boolean;
     allowedModels?: readonly string[];
+    accountGroup?: string | null;
     maxRequests?: unknown;
     maxConcurrent?: unknown;
+    perIpMaxConcurrent?: unknown;
     expiresAt?: unknown;
   }): { view: ClientGatewayKeyView; rawToken: string } {
     const name = params.name.trim() || "New Sub-Key";
@@ -349,27 +585,37 @@ export class ClientGatewayKeyManager {
       throw new GatewayError("A gateway key with this token already exists.", 400, "duplicate_token");
     }
 
+    const opts = this.laneOpts();
     const allowAllModels = params.allowAllModels !== false;
     const allowedSet = new Set(
-      (params.allowedModels ?? []).map((m) => normalizeBaseModelId(m)).filter(Boolean)
+      (params.allowedModels ?? []).map((m) => normalizeBaseModelId(m, opts)).filter(Boolean)
     );
     if (!allowAllModels && allowedSet.size === 0) {
       throw new GatewayError("Select at least one allowed model under custom allowlist mode.", 400, "empty_model_allowlist");
     }
+    const accountGroup = normalizeAccountGroup(params.accountGroup) ?? null;
 
     const entry: InternalClientKey = {
       id: `gk_${crypto.randomBytes(8).toString("hex")}`,
       name,
       token,
+      tokenSha256: sha256Buffer(token),
       enabled: params.enabled !== false,
       allowAllModels,
       allowedModels: allowedSet,
+      accountGroup,
       maxRequests: normalizeMaxRequests(params.maxRequests),
       maxConcurrent: normalizeMaxRequests(params.maxConcurrent),
+      perIpMaxConcurrent: normalizeMaxRequests(params.perIpMaxConcurrent),
       expiresAt: normalizeExpiresAt(params.expiresAt),
       createdAt: new Date().toISOString(),
+      source: "dashboard",
       stats: { requests: 0, inputTokens: 0, outputTokens: 0 }
     };
+
+    // Explicitly re-creating a previously deleted `.env` token in the console is an intentional re-add.
+    const digest = sha256Hex(token);
+    if (this.tombstones.delete(digest)) this.persistTombstones();
 
     this.keys.push(entry);
     this.persist();
@@ -383,8 +629,10 @@ export class ClientGatewayKeyManager {
       enabled?: boolean;
       allowAllModels?: boolean;
       allowedModels?: readonly string[];
+      accountGroup?: string | null;
       maxRequests?: unknown;
       maxConcurrent?: unknown;
+      perIpMaxConcurrent?: unknown;
       expiresAt?: unknown;
       resetRequests?: boolean;
     }
@@ -392,31 +640,37 @@ export class ClientGatewayKeyManager {
     const entry = this.keys.find((k) => k.id === id);
     if (!entry) throw new GatewayError(`Gateway key '${id}' not found.`, 404, "not_found");
 
+    const opts = this.laneOpts();
     const nextAllowAll = typeof patch.allowAllModels === "boolean" ? patch.allowAllModels : entry.allowAllModels;
     const nextAllowed = Array.isArray(patch.allowedModels)
-      ? new Set(patch.allowedModels.map((m) => normalizeBaseModelId(m)).filter(Boolean))
+      ? new Set(patch.allowedModels.map((m) => normalizeBaseModelId(m, opts)).filter(Boolean))
       : entry.allowedModels;
     if (!nextAllowAll && nextAllowed.size === 0) {
       throw new GatewayError("Select at least one allowed model under custom allowlist mode.", 400, "empty_model_allowlist");
     }
 
-    if (typeof patch.name === "string" && patch.name.trim()) {
-      entry.name = patch.name.trim();
-    }
-    if (typeof patch.enabled === "boolean") {
-      entry.enabled = patch.enabled;
-    }
+    const nextName = typeof patch.name === "string" && patch.name.trim() ? patch.name.trim() : entry.name;
+    const nextEnabled = typeof patch.enabled === "boolean" ? patch.enabled : entry.enabled;
+    const nextAccountGroup =
+      patch.accountGroup !== undefined ? (normalizeAccountGroup(patch.accountGroup) ?? null) : entry.accountGroup;
+    const nextMaxRequests =
+      patch.maxRequests !== undefined ? normalizeMaxRequests(patch.maxRequests) : entry.maxRequests;
+    const nextMaxConcurrent =
+      patch.maxConcurrent !== undefined ? normalizeMaxRequests(patch.maxConcurrent) : entry.maxConcurrent;
+    const nextPerIpMaxConcurrent =
+      patch.perIpMaxConcurrent !== undefined ? normalizeMaxRequests(patch.perIpMaxConcurrent) : entry.perIpMaxConcurrent;
+    const nextExpiresAt =
+      patch.expiresAt !== undefined ? normalizeExpiresAt(patch.expiresAt) : entry.expiresAt;
+
+    entry.name = nextName;
+    entry.enabled = nextEnabled;
     entry.allowAllModels = nextAllowAll;
     entry.allowedModels = nextAllowed;
-    if (patch.maxRequests !== undefined) {
-      entry.maxRequests = normalizeMaxRequests(patch.maxRequests);
-    }
-    if (patch.maxConcurrent !== undefined) {
-      entry.maxConcurrent = normalizeMaxRequests(patch.maxConcurrent);
-    }
-    if (patch.expiresAt !== undefined) {
-      entry.expiresAt = normalizeExpiresAt(patch.expiresAt);
-    }
+    entry.accountGroup = nextAccountGroup;
+    entry.maxRequests = nextMaxRequests;
+    entry.maxConcurrent = nextMaxConcurrent;
+    entry.perIpMaxConcurrent = nextPerIpMaxConcurrent;
+    entry.expiresAt = nextExpiresAt;
     if (patch.resetRequests === true) {
       entry.stats.requests = 0;
     }
@@ -425,11 +679,161 @@ export class ClientGatewayKeyManager {
     return this.toView(entry);
   }
 
-  deleteKey(id: string): void {
+  countByAccountGroup(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const k of this.keys) {
+      if (k.accountGroup) {
+        counts.set(k.accountGroup, (counts.get(k.accountGroup) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  renameAccountGroup(oldName: string, newName: string): number {
+    const normOld = normalizeAccountGroup(oldName);
+    const normNew = normalizeAccountGroup(newName);
+    if (!normOld || !normNew || normOld === normNew) return 0;
+    const touched: Array<(typeof this.keys)[number]> = [];
+    for (const k of this.keys) {
+      if (k.accountGroup === normOld) {
+        k.accountGroup = normNew;
+        touched.push(k);
+      }
+    }
+    if (touched.length > 0) {
+      try {
+        this.persist();
+      } catch (err) {
+        for (const k of touched) k.accountGroup = normOld;
+        throw err;
+      }
+    }
+    return touched.length;
+  }
+
+  /**
+   * Delete a key. Deleting a key that came from `.env` records a tombstone (token digest) so the next restart
+   * does not silently re-create it; delete therefore always means revoke.
+   */
+  deleteKey(id: string): { source: ClientKeySource } {
     const idx = this.keys.findIndex((k) => k.id === id);
     if (idx < 0) throw new GatewayError(`Gateway key '${id}' not found.`, 404, "not_found");
+    const entry = this.keys[idx]!;
+    if (entry.source === "env") {
+      const digest = sha256Hex(entry.token);
+      if (!this.tombstones.has(digest)) {
+        this.tombstones.add(digest);
+        try {
+          this.persistTombstones();
+        } catch (err) {
+          this.tombstones.delete(digest);
+          throw err;
+        }
+      }
+    }
     this.keys.splice(idx, 1);
     this.persist();
+    return { source: entry.source };
+  }
+
+  /**
+   * Atomically remove all currently expired keys in one persist cycle (recording `.env` tombstones if needed).
+   */
+  purgeExpiredKeys(): { purgedCount: number; remainingCount: number } {
+    const now = Date.now();
+    const expired: InternalClientKey[] = [];
+    const kept: InternalClientKey[] = [];
+    for (const k of this.keys) {
+      if (k.expiresAt !== null && now >= Date.parse(k.expiresAt)) {
+        expired.push(k);
+      } else {
+        kept.push(k);
+      }
+    }
+    if (expired.length === 0) {
+      return { purgedCount: 0, remainingCount: this.keys.length };
+    }
+    const addedDigests: string[] = [];
+    for (const entry of expired) {
+      if (entry.source === "env") {
+        const digest = sha256Hex(entry.token);
+        if (!this.tombstones.has(digest)) {
+          this.tombstones.add(digest);
+          addedDigests.push(digest);
+        }
+      }
+    }
+    if (addedDigests.length > 0) {
+      try {
+        this.persistTombstones();
+      } catch (err) {
+        for (const d of addedDigests) this.tombstones.delete(d);
+        throw err;
+      }
+    }
+    this.keys.length = 0;
+    this.keys.push(...kept);
+    this.persist();
+    return { purgedCount: expired.length, remainingCount: this.keys.length };
+  }
+
+  /**
+   * Batch enable or disable multiple keys in one atomic persist cycle.
+   */
+  batchSetEnabled(ids: readonly string[], enabled: boolean): { updatedCount: number } {
+    const idSet = new Set(ids.filter((x) => typeof x === "string" && x.length > 0));
+    if (idSet.size === 0) return { updatedCount: 0 };
+    let updatedCount = 0;
+    for (const k of this.keys) {
+      if (idSet.has(k.id) && k.enabled !== enabled) {
+        k.enabled = enabled;
+        updatedCount++;
+      }
+    }
+    if (updatedCount > 0) {
+      this.persist();
+    }
+    return { updatedCount };
+  }
+
+  /**
+   * Atomically delete multiple keys in one persist cycle (recording `.env` tombstones if any came from `.env`).
+   */
+  batchDeleteKeys(ids: readonly string[]): { deletedCount: number; envDeletedCount: number } {
+    const idSet = new Set(ids.filter((x) => typeof x === "string" && x.length > 0));
+    if (idSet.size === 0) return { deletedCount: 0, envDeletedCount: 0 };
+    const removed: InternalClientKey[] = [];
+    const kept: InternalClientKey[] = [];
+    for (const k of this.keys) {
+      if (idSet.has(k.id)) removed.push(k);
+      else kept.push(k);
+    }
+    if (removed.length === 0) return { deletedCount: 0, envDeletedCount: 0 };
+
+    const addedDigests: string[] = [];
+    let envDeletedCount = 0;
+    for (const entry of removed) {
+      if (entry.source === "env") {
+        envDeletedCount++;
+        const digest = sha256Hex(entry.token);
+        if (!this.tombstones.has(digest)) {
+          this.tombstones.add(digest);
+          addedDigests.push(digest);
+        }
+      }
+    }
+    if (addedDigests.length > 0) {
+      try {
+        this.persistTombstones();
+      } catch (err) {
+        for (const d of addedDigests) this.tombstones.delete(d);
+        throw err;
+      }
+    }
+    this.keys.length = 0;
+    this.keys.push(...kept);
+    this.persist();
+    return { deletedCount: removed.length, envDeletedCount };
   }
 
   private toView(k: InternalClientKey): ClientGatewayKeyView {
@@ -443,12 +847,15 @@ export class ClientGatewayKeyManager {
       enabled: k.enabled,
       allowAllModels: k.allowAllModels,
       allowedModels: [...k.allowedModels].sort(),
+      accountGroup: k.accountGroup,
       maxRequests: k.maxRequests,
       maxConcurrent: k.maxConcurrent,
+      perIpMaxConcurrent: k.perIpMaxConcurrent,
       expiresAt: k.expiresAt,
       isExpired,
       isQuotaExhausted,
       createdAt: k.createdAt,
+      source: k.source,
       stats: { ...k.stats }
     };
   }
