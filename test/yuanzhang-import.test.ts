@@ -37,7 +37,7 @@ function harness(envFilePath?: string) {
   const auth = new AdminAuthManager(config);
   const token = auth.verifyPasswordAndIssueSession("test-admin").token;
   const syncs: unknown[] = [];
-  const ctx = { config, keyPool: pool, adminAuth: auth,
+  const ctx = { config, keyPool: pool, adminAuth: auth, clientKeys: { countByAccountGroup: () => new Map() }, engine: { ensureCodingAgentForKey: async () => undefined },
     extractClientCredential: (req: http.IncomingMessage) => req.headers.authorization?.slice(7) || "",
     syncKeyQuotas: async (opts: unknown) => { syncs.push(opts); return []; },
   } as unknown as WebAdminContext;
@@ -122,7 +122,7 @@ describe("Explicit yuanzhang JSON import", () => {
   it("requires explicit selection: the native import endpoint does not detect accounts", async () => {
     const h = harness();
     try {
-      await assert.rejects(h.request({ accounts: [account()] }, "/v1/admin/keys/import-json"), /credentials.*array required/);
+      await assert.rejects(h.request({ accounts: [account()] }, "/v1/admin/keys/import-json"), /credentials.*array or credential object required/);
       assert.equal(h.pool.allManagedKeys().length, 1);
       const native = await h.request([{ apiKey: "native-token", enabled: false }], "/v1/admin/keys/import-json");
       assert.equal(native.payload.imported, 1);
@@ -154,9 +154,10 @@ describe("Explicit yuanzhang JSON import", () => {
       assert.equal(response.payload.imported, 2); assert.equal(response.payload.skipped, 1);
       assert.equal(h.syncs.length, 1);
       const active = h.pool.allManagedKeys().find(s => s.label === "测试 one")!;
-      assert.deepEqual(h.syncs[0], { slotIds: [active.slotId] });
+      assert.deepEqual(h.syncs[0], { slotIds: [active.slotId], includeDisabled: false });
       assert.deepEqual(h.pool.getSettings(), originalSettings);
       assert.ok(h.pool.allManagedKeys().some(s => s.rawKey === "existing-token"));
+      await h.pool.flushStateAsync();
       reloaded = new UpstreamKeyPool(loadConfigFromEnv({}, env));
       assert.equal(reloaded.allManagedKeys().length, 3);
       assert.equal(reloaded.allManagedKeys().find(s => s.label === "测试 two")!.enabled, false);
@@ -226,8 +227,8 @@ describe("yuanzhang format selector", () => {
     const script = /<script nonce="test-nonce">([\s\S]*?)<\/script>/.exec(html)![1]!;
     const start = script.indexOf("function batchJsonFormat()");
     const end = script.indexOf('let activeAddMode = "oauth"', start);
-    const fields: Record<string, any> = { batchJsonFormatSelect: { value: "native" }, batchJsonFormatHint: {}, modalBatchJsonInput: {} };
-    const context = vm.createContext({ $: (id: string) => fields[id], tr: (zh: string) => zh, syncSelectUi: () => {} });
+    const fields: Record<string, any> = { batchJsonFormatSelect: { value: "native" }, batchJsonFormatHint: {}, modalBatchJsonInput: { value: "" } };
+    const context = vm.createContext({ $: (id: string) => fields[id], tr: (zh: string) => zh, syncSelectUi: () => {}, extractJsonCredItems: (parsed: any) => Array.isArray(parsed) ? parsed : parsed?.credentials ?? (parsed?.apiKey ? [parsed] : []) });
     vm.runInContext(script.slice(start, end), context);
     assert.equal(vm.runInContext("batchJsonEndpoint()", context), "/v1/admin/keys/import-json");
     assert.equal(vm.runInContext("batchJsonCount({accounts:[1,2]})", context), 0);
@@ -245,7 +246,7 @@ describe("yuanzhang format selector", () => {
     const html = renderDashboardHtml("/dashboard", "test-nonce");
     const script = /<script nonce="test-nonce">([\s\S]*?)<\/script>/.exec(html)![1]!;
     const fields: Record<string, any> = { batchJsonFormatSelect: { value: "native" }, batchJsonFormatHint: {},
-      modalBatchJsonInput: { value: "" }, batchFileStatusLabel: {}, importJsonFileBtn: {}, importJsonFileInput: {}, confirmAddKeyBtn: {} };
+      modalBatchJsonInput: { value: "", addEventListener: () => {} }, batchFileStatusLabel: {}, importJsonFileBtn: {}, importJsonFileInput: {}, confirmAddKeyBtn: {} };
     const requests: { path: string; body: any }[] = [];
     const notices: string[] = [];
     const reloads: string[] = [];
@@ -255,7 +256,7 @@ describe("yuanzhang format selector", () => {
       api: async (path: string, opts: any) => { requests.push({ path, body: JSON.parse(opts.body) }); return { imported: 1, skipped: 2 }; } });
     const a = script.indexOf("function batchJsonFormat()");
     vm.runInContext(script.slice(a, script.indexOf('let activeAddMode = "oauth"', a)), context);
-    const b = script.indexOf('if ($("importJsonFileBtn") && $("importJsonFileInput"))');
+    const b = script.indexOf("function extractJsonCredItems(parsed)");
     vm.runInContext(script.slice(b, script.indexOf('if ($("credClearSessionsBtn"))', b)), context);
 
     fields.modalBatchJsonInput.value = '[{"apiKey":"native-test"}]';

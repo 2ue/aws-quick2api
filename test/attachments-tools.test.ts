@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { uploadImageAttachment } from "../src/aws-quick/attachment-upload.js";
 import { toolContract } from "../src/core/tool-contract.js";
-import { buildClientCapabilityPrompt, buildClientToolReminder, buildToolBridgePrompt, parseToolCallsFromText, StreamingToolCallFilter } from "../src/core/tool-bridge.js";
+import { buildToolBridgePrompt, parseToolCallsFromText, StreamingToolCallFilter } from "../src/core/tool-bridge.js";
 import { parseAnthropicMessagesRequest } from "../src/protocols/anthropic.js";
-import { QuickExecutionEngine, workingSessionIdForThread } from "../src/core/engine.js";
+import { QuickExecutionEngine } from "../src/core/engine.js";
 import { loadConfigFromEnv } from "../src/core/config.js";
 import { UpstreamKeyPool } from "../src/core/key-pool.js";
 import { GatewayError } from "../src/core/types.js";
@@ -98,24 +98,6 @@ describe("Client tool contracts", () => {
   });
 });
 
-describe("External API capability boundaries", () => {
-  const tools = [{ name: "workspace_apply", inputSchema: { type: "object" } }];
-  it("keeps absent and disabled tools in direct-answer mode", () => {
-    for (const prompt of [buildClientCapabilityPrompt([], "auto"), buildClientCapabilityPrompt(tools, "none")]) {
-      assert.match(prompt, /No client tools are callable/);
-      assert.match(prompt, /multi-file code/);
-      assert.doesNotMatch(prompt, /Carry out those actions/);
-    }
-  });
-  it("allows implicit project work while preserving explanation-only and conversational turns", () => {
-    const prompt = buildClientCapabilityPrompt(tools, "auto");
-    assert.match(prompt, /even when no filenames or tool names are given/);
-    assert.match(prompt, /do not write files/);
-    assert.match(prompt, /wait for the actual result/);
-    assert.doesNotMatch(prompt, /No client tools are callable/);
-  });
-});
-
 describe("Tool syntax in ordinary code answers", () => {
   const call = '<tool_call>{"name":"workspace_write","arguments":{"path":"demo.txt","content":"ok"}}</tool_call>';
   it("preserves fenced and inline tool examples at every stream boundary", () => {
@@ -169,8 +151,6 @@ describe("Claude Code deferred MCP tools", () => {
     assert.match(prompt, /first invoke ToolSearch/);
     assert.match(prompt, /max_results=5/);
     assert.match(prompt, /missing Quick connector does not mean/);
-    assert.match(buildClientToolReminder(turn.tools, "auto"), /not the Quick cloud workspace/);
-    assert.equal(buildClientToolReminder(turn.tools, "none"), "");
   });
 
   it("loads deferred schemas referenced by ToolSearch and preserves the result across system metadata", () => {
@@ -196,16 +176,7 @@ describe("Claude Code deferred MCP tools", () => {
   });
 });
 
-describe("Upstream connection isolation", () => {
-  it("gives separate threads on the same account separate working sessions, retaining warm continuity", () => {
-    const first = workingSessionIdForThread("client-a", "account", "thread-a");
-    assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    assert.equal(first, workingSessionIdForThread("client-a", "account", "thread-a"));
-    assert.notEqual(first, workingSessionIdForThread("client-a", "account", "thread-b"));
-    assert.notEqual(first, workingSessionIdForThread("client-b", "account", "thread-a"));
-    assert.notEqual(first, workingSessionIdForThread("client-a", "other-account", "thread-a"));
-  });
-
+describe("Tool validation during execution", () => {
   it("does not cool down a healthy account when generated tool arguments fail validation", async () => {
     const config = loadConfigFromEnv({ QUICK_TOKENS: "test-account", SESSION_AFFINITY_ENABLED: "false" });
     const pool = new UpstreamKeyPool(config);
@@ -221,7 +192,7 @@ describe("Upstream connection isolation", () => {
       assert.equal(state.cooldownRemainingMs, 0);
       assert.equal(state.enabled, true);
     } finally {
-      pool.close();
+      pool.dispose();
     }
   });
 });

@@ -7,7 +7,11 @@ export function sanitizeUserAgent(raw: string | string[] | undefined): string {
   const v = Array.isArray(raw) ? raw[0] : raw;
   if (typeof v !== "string") return "";
   // eslint-disable-next-line no-control-regex
-  return v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, MAX_UA_CHARS);
+  const cleaned = v.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  if (!cleaned) return "";
+  const capped = cleaned.length > MAX_UA_CHARS ? cleaned.slice(0, MAX_UA_CHARS) : cleaned;
+  // Detach V8 SlicedString so a 160-char slice never retains a multi-KB hostile User-Agent header.
+  return v.length > MAX_UA_CHARS ? Buffer.from(capped, "utf8").toString("utf8") : capped;
 }
 
 /** Coarse, stable client label used for grouping/filtering in the console. */

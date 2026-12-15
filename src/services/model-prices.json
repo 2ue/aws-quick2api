@@ -1,0 +1,823 @@
+{
+  "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+  "fetchedAt": "2026-12-15T19:31:34.396Z",
+  "models": {
+    "anthropic.claude-3-5-haiku-20241022-v1:0": {
+      "cache_creation_input_token_cost": 0.000001,
+      "cache_read_input_token_cost": 8e-8,
+      "input_cost_per_token": 8e-7,
+      "output_cost_per_token": 0.000004
+    },
+    "anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "cache_creation_input_token_cost": 0.00000125,
+      "cache_creation_input_token_cost_above_1hr": 0.000002,
+      "cache_read_input_token_cost": 1e-7,
+      "input_cost_per_token": 0.000001,
+      "output_cost_per_token": 0.000005,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-haiku-4-5@20251001": {
+      "cache_creation_input_token_cost": 0.00000125,
+      "cache_creation_input_token_cost_above_1hr": 0.000002,
+      "cache_read_input_token_cost": 1e-7,
+      "input_cost_per_token": 0.000001,
+      "output_cost_per_token": 0.000005,
+      "source": "https://aws.amazon.com/about-aws/whats-new/2025/10/claude-4-5-haiku-anthropic-amazon-bedrock"
+    },
+    "anthropic.claude-3-5-sonnet-20240620-v1:0": {
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7
+    },
+    "anthropic.claude-3-5-sonnet-20241022-v2:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015
+    },
+    "anthropic.claude-3-7-sonnet-20240620-v1:0": {
+      "cache_creation_input_token_cost": 0.0000045,
+      "cache_read_input_token_cost": 3.6e-7,
+      "input_cost_per_token": 0.0000036,
+      "output_cost_per_token": 0.000018
+    },
+    "anthropic.claude-3-7-sonnet-20250219-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015
+    },
+    "anthropic.claude-3-opus-20240229-v1:0": {
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075,
+      "cache_read_input_token_cost": 0.0000015,
+      "cache_creation_input_token_cost": 0.00001875
+    },
+    "anthropic.claude-instant-v1": {
+      "input_cost_per_token": 8e-7,
+      "output_cost_per_token": 0.0000024
+    },
+    "anthropic.claude-opus-4-1-20250805-v1:0": {
+      "cache_creation_input_token_cost": 0.00001875,
+      "cache_read_input_token_cost": 0.0000015,
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075
+    },
+    "anthropic.claude-opus-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00001875,
+      "cache_read_input_token_cost": 0.0000015,
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075
+    },
+    "anthropic.claude-opus-4-5-20251101-v1:0": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-opus-4-6-v1": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-opus-4-6-v1": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-opus-4-6-v1": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-opus-4-6-v1": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-opus-4-7": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-mythos-preview": {
+      "cache_creation_input_token_cost": 0.000034375,
+      "cache_creation_input_token_cost_above_1hr": 0.000055,
+      "cache_read_input_token_cost": 0.00000275,
+      "input_cost_per_token": 0.0000275,
+      "output_cost_per_token": 0.0001375,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-opus-4-7": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-opus-4-7": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-opus-4-7": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-fable-5": {
+      "cache_creation_input_token_cost": 0.0000125,
+      "cache_creation_input_token_cost_above_1hr": 0.00002,
+      "cache_read_input_token_cost": 0.000001,
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-fable-5-1": {
+      "cache_creation_input_token_cost": 0.0000125,
+      "cache_creation_input_token_cost_above_1hr": 0.00002,
+      "cache_read_input_token_cost": 2.5e-7,
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-fable-5": {
+      "cache_creation_input_token_cost": 0.0000125,
+      "cache_creation_input_token_cost_above_1hr": 0.00002,
+      "cache_read_input_token_cost": 0.000001,
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "global.anthropic.claude-fable-5-1": {
+      "cache_creation_input_token_cost": 0.0000125,
+      "cache_creation_input_token_cost_above_1hr": 0.00002,
+      "cache_read_input_token_cost": 2.5e-7,
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-fable-5": {
+      "cache_creation_input_token_cost": 0.00001375,
+      "cache_creation_input_token_cost_above_1hr": 0.000022,
+      "cache_read_input_token_cost": 0.0000011,
+      "input_cost_per_token": 0.000011,
+      "output_cost_per_token": 0.000055,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-fable-5-1": {
+      "cache_creation_input_token_cost": 0.00001375,
+      "cache_creation_input_token_cost_above_1hr": 0.000022,
+      "cache_read_input_token_cost": 2.75e-7,
+      "input_cost_per_token": 0.000011,
+      "output_cost_per_token": 0.000055,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-fable-5": {
+      "cache_creation_input_token_cost": 0.00001375,
+      "cache_creation_input_token_cost_above_1hr": 0.000022,
+      "cache_read_input_token_cost": 0.0000011,
+      "input_cost_per_token": 0.000011,
+      "output_cost_per_token": 0.000055,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-fable-5-1": {
+      "cache_creation_input_token_cost": 0.00001375,
+      "cache_creation_input_token_cost_above_1hr": 0.000022,
+      "cache_read_input_token_cost": 2.75e-7,
+      "input_cost_per_token": 0.000011,
+      "output_cost_per_token": 0.000055
+    },
+    "anthropic.claude-opus-5": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json"
+    },
+    "anthropic.claude-opus-5-5": {
+      "cache_creation_input_token_cost": 0.000005,
+      "cache_creation_input_token_cost_above_1hr": 0.000008,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000004,
+      "output_cost_per_token": 0.00002,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-opus-5": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json"
+    },
+    "global.anthropic.claude-opus-5-5": {
+      "cache_creation_input_token_cost": 0.000005,
+      "cache_creation_input_token_cost_above_1hr": 0.000008,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000004,
+      "output_cost_per_token": 0.00002,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-opus-5": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/us-east-1/index.json"
+    },
+    "us.anthropic.claude-opus-5-5": {
+      "cache_creation_input_token_cost": 0.0000055,
+      "cache_creation_input_token_cost_above_1hr": 0.0000088,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000044,
+      "output_cost_per_token": 0.000022,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-opus-5": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/eu-west-1/index.json"
+    },
+    "eu.anthropic.claude-opus-5-5": {
+      "cache_creation_input_token_cost": 0.0000055,
+      "cache_creation_input_token_cost_above_1hr": 0.0000088,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000044,
+      "output_cost_per_token": 0.000022,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-opus-4-8": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-opus-4-8": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-opus-4-8": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-opus-4-8": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-sonnet-5": {
+      "cache_creation_input_token_cost": 0.0000025,
+      "cache_creation_input_token_cost_above_1hr": 0.000004,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-sonnet-5": {
+      "cache_creation_input_token_cost": 0.0000025,
+      "cache_creation_input_token_cost_above_1hr": 0.000004,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-sonnet-5": {
+      "cache_creation_input_token_cost": 0.00000275,
+      "cache_creation_input_token_cost_above_1hr": 0.0000044,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000022,
+      "output_cost_per_token": 0.000011,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-sonnet-5": {
+      "cache_creation_input_token_cost": 0.00000275,
+      "cache_creation_input_token_cost_above_1hr": 0.0000044,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000022,
+      "output_cost_per_token": 0.000011,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-sonnet-4-6": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_creation_input_token_cost_above_1hr": 0.000006,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-sonnet-4-6": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_creation_input_token_cost_above_1hr": 0.000006,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-sonnet-4-6": {
+      "cache_creation_input_token_cost": 0.000004125,
+      "cache_creation_input_token_cost_above_1hr": 0.0000066,
+      "cache_read_input_token_cost": 3.3e-7,
+      "input_cost_per_token": 0.0000033,
+      "output_cost_per_token": 0.0000165,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-sonnet-4-6": {
+      "cache_creation_input_token_cost": 0.000004125,
+      "cache_creation_input_token_cost_above_1hr": 0.0000066,
+      "cache_read_input_token_cost": 3.3e-7,
+      "input_cost_per_token": 0.0000033,
+      "output_cost_per_token": 0.0000165,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-sonnet-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "input_cost_per_token_above_200k_tokens": 0.000006,
+      "output_cost_per_token_above_200k_tokens": 0.0000225,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.0000075,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+      "output_cost_per_token": 0.000015,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-sonnet-4-5-20250929-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_creation_input_token_cost_above_1hr": 0.000006,
+      "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 0.000012,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "input_cost_per_token_above_200k_tokens": 0.000006,
+      "output_cost_per_token_above_200k_tokens": 0.0000225,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.0000075,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+      "output_cost_per_token": 0.000015,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-v1": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.000024
+    },
+    "anthropic.claude-v2:1": {
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.000024
+    },
+    "eu.anthropic.claude-3-5-haiku-20241022-v1:0": {
+      "input_cost_per_token": 8e-7,
+      "output_cost_per_token": 0.000004,
+      "cache_read_input_token_cost": 8e-8,
+      "cache_creation_input_token_cost": 0.000001
+    },
+    "eu.anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "cache_creation_input_token_cost": 0.000001375,
+      "cache_creation_input_token_cost_above_1hr": 0.0000022,
+      "cache_read_input_token_cost": 1.1e-7,
+      "input_cost_per_token": 0.0000011,
+      "output_cost_per_token": 0.0000055,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-3-5-sonnet-20240620-v1:0": {
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "cache_read_input_token_cost": 3e-7,
+      "cache_creation_input_token_cost": 0.00000375
+    },
+    "eu.anthropic.claude-3-5-sonnet-20241022-v2:0": {
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "cache_read_input_token_cost": 3e-7,
+      "cache_creation_input_token_cost": 0.00000375
+    },
+    "eu.anthropic.claude-3-7-sonnet-20250219-v1:0": {
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "cache_read_input_token_cost": 3e-7,
+      "cache_creation_input_token_cost": 0.00000375
+    },
+    "eu.anthropic.claude-3-opus-20240229-v1:0": {
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075,
+      "cache_read_input_token_cost": 0.0000015,
+      "cache_creation_input_token_cost": 0.00001875
+    },
+    "eu.anthropic.claude-opus-4-1-20250805-v1:0": {
+      "cache_creation_input_token_cost": 0.00001875,
+      "cache_read_input_token_cost": 0.0000015,
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075
+    },
+    "eu.anthropic.claude-opus-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00001875,
+      "cache_read_input_token_cost": 0.0000015,
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075
+    },
+    "eu.anthropic.claude-sonnet-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "input_cost_per_token_above_200k_tokens": 0.000006,
+      "output_cost_per_token_above_200k_tokens": 0.0000225,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.0000075,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+      "output_cost_per_token": 0.000015,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-sonnet-4-5-20250929-v1:0": {
+      "cache_creation_input_token_cost": 0.000004125,
+      "cache_creation_input_token_cost_above_1hr": 0.0000066,
+      "cache_read_input_token_cost": 3.3e-7,
+      "input_cost_per_token": 0.0000033,
+      "input_cost_per_token_above_200k_tokens": 0.0000066,
+      "output_cost_per_token_above_200k_tokens": 0.00002475,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.00000825,
+      "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 0.0000132,
+      "cache_read_input_token_cost_above_200k_tokens": 6.6e-7,
+      "output_cost_per_token": 0.0000165,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "global.anthropic.claude-sonnet-4-5-20250929-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_creation_input_token_cost_above_1hr": 0.000006,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "input_cost_per_token_above_200k_tokens": 0.000006,
+      "output_cost_per_token_above_200k_tokens": 0.0000225,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.0000075,
+      "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 0.000012,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+      "output_cost_per_token": 0.000015,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "global.anthropic.claude-sonnet-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "input_cost_per_token_above_200k_tokens": 0.000006,
+      "output_cost_per_token_above_200k_tokens": 0.0000225,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.0000075,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+      "output_cost_per_token": 0.000015,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "global.anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "cache_creation_input_token_cost": 0.00000125,
+      "cache_creation_input_token_cost_above_1hr": 0.000002,
+      "cache_read_input_token_cost": 1e-7,
+      "input_cost_per_token": 0.000001,
+      "output_cost_per_token": 0.000005,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-3-5-haiku-20241022-v1:0": {
+      "cache_creation_input_token_cost": 0.000001,
+      "cache_read_input_token_cost": 8e-8,
+      "input_cost_per_token": 8e-7,
+      "output_cost_per_token": 0.000004
+    },
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "cache_creation_input_token_cost": 0.000001375,
+      "cache_creation_input_token_cost_above_1hr": 0.0000022,
+      "cache_read_input_token_cost": 1.1e-7,
+      "input_cost_per_token": 0.0000011,
+      "output_cost_per_token": 0.0000055,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-3-5-sonnet-20240620-v1:0": {
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015,
+      "cache_read_input_token_cost": 3e-7,
+      "cache_creation_input_token_cost": 0.00000375
+    },
+    "us.anthropic.claude-3-5-sonnet-20241022-v2:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015
+    },
+    "us.anthropic.claude-3-7-sonnet-20250219-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "output_cost_per_token": 0.000015
+    },
+    "us.anthropic.claude-3-opus-20240229-v1:0": {
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075,
+      "cache_read_input_token_cost": 0.0000015,
+      "cache_creation_input_token_cost": 0.00001875
+    },
+    "us.anthropic.claude-opus-4-1-20250805-v1:0": {
+      "cache_creation_input_token_cost": 0.00001875,
+      "cache_read_input_token_cost": 0.0000015,
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-sonnet-4-5-20250929-v1:0": {
+      "cache_creation_input_token_cost": 0.000004125,
+      "cache_creation_input_token_cost_above_1hr": 0.0000066,
+      "cache_read_input_token_cost": 3.3e-7,
+      "input_cost_per_token": 0.0000033,
+      "input_cost_per_token_above_200k_tokens": 0.0000066,
+      "output_cost_per_token_above_200k_tokens": 0.00002475,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.00000825,
+      "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 0.0000132,
+      "cache_read_input_token_cost_above_200k_tokens": 6.6e-7,
+      "output_cost_per_token": 0.0000165,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-opus-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00001875,
+      "cache_read_input_token_cost": 0.0000015,
+      "input_cost_per_token": 0.000015,
+      "output_cost_per_token": 0.000075
+    },
+    "us.anthropic.claude-opus-4-5-20251101-v1:0": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "global.anthropic.claude-opus-4-5-20251101-v1:0": {
+      "cache_creation_input_token_cost": 0.00000625,
+      "cache_creation_input_token_cost_above_1hr": 0.00001,
+      "cache_read_input_token_cost": 5e-7,
+      "input_cost_per_token": 0.000005,
+      "output_cost_per_token": 0.000025,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "eu.anthropic.claude-opus-4-5-20251101-v1:0": {
+      "cache_creation_input_token_cost": 0.000006875,
+      "cache_creation_input_token_cost_above_1hr": 0.000011,
+      "cache_read_input_token_cost": 5.5e-7,
+      "input_cost_per_token": 0.0000055,
+      "output_cost_per_token": 0.0000275,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "us.anthropic.claude-sonnet-4-20250514-v1:0": {
+      "cache_creation_input_token_cost": 0.00000375,
+      "cache_read_input_token_cost": 3e-7,
+      "input_cost_per_token": 0.000003,
+      "input_cost_per_token_above_200k_tokens": 0.000006,
+      "output_cost_per_token_above_200k_tokens": 0.0000225,
+      "cache_creation_input_token_cost_above_200k_tokens": 0.0000075,
+      "cache_read_input_token_cost_above_200k_tokens": 6e-7,
+      "output_cost_per_token": 0.000015,
+      "source": "https://aws.amazon.com/bedrock/pricing/"
+    },
+    "anthropic.claude-mythos-5-1": {
+      "cache_creation_input_token_cost_above_1hr": 0.00002,
+      "cache_creation_input_token_cost": 0.0000125,
+      "cache_read_input_token_cost": 2.5e-7,
+      "output_cost_per_token": 0.00005,
+      "input_cost_per_token": 0.00001,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-mythos-5-1": {
+      "cache_read_input_token_cost": 2.5e-7,
+      "cache_creation_input_token_cost": 0.0000125,
+      "input_cost_per_token": 0.00001,
+      "output_cost_per_token": 0.00005,
+      "cache_creation_input_token_cost_above_1hr": 0.00002,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-mythos-5-1": {
+      "input_cost_per_token": 0.000011,
+      "output_cost_per_token": 0.000055,
+      "cache_read_input_token_cost": 2.75e-7,
+      "cache_creation_input_token_cost": 0.00001375,
+      "cache_creation_input_token_cost_above_1hr": 0.000022,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-mythos-5": {
+      "cache_creation_input_token_cost": 0.00001375,
+      "input_cost_per_token": 0.000011,
+      "cache_read_input_token_cost": 0.0000011,
+      "output_cost_per_token": 0.000055,
+      "cache_creation_input_token_cost_above_1hr": 0.000022,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-mythos-preview": {
+      "cache_creation_input_token_cost_above_1hr": 0.000055,
+      "cache_read_input_token_cost": 0.00000275,
+      "cache_creation_input_token_cost": 0.000034375,
+      "output_cost_per_token": 0.0001375,
+      "input_cost_per_token": 0.0000275,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-sonnet-5-5": {
+      "cache_creation_input_token_cost": 0.0000025,
+      "cache_creation_input_token_cost_above_1hr": 0.000004,
+      "cache_read_input_token_cost": 1e-7,
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "eu.anthropic.claude-sonnet-5-5": {
+      "cache_creation_input_token_cost": 0.00000275,
+      "cache_creation_input_token_cost_above_1hr": 0.0000044,
+      "cache_read_input_token_cost": 1.1e-7,
+      "input_cost_per_token": 0.0000022,
+      "output_cost_per_token": 0.000011,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-sonnet-5-5": {
+      "cache_creation_input_token_cost": 0.0000025,
+      "cache_creation_input_token_cost_above_1hr": 0.000004,
+      "cache_read_input_token_cost": 1e-7,
+      "input_cost_per_token": 0.000002,
+      "output_cost_per_token": 0.00001,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-sonnet-5-5": {
+      "cache_creation_input_token_cost": 0.00000275,
+      "cache_creation_input_token_cost_above_1hr": 0.0000044,
+      "cache_read_input_token_cost": 1.1e-7,
+      "input_cost_per_token": 0.0000022,
+      "output_cost_per_token": 0.000011,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-haiku-5-5": {
+      "input_cost_per_token_above_100k_tokens": 5e-7,
+      "output_cost_per_token_above_100k_tokens": 0.0000025,
+      "cache_creation_input_token_cost_above_100k_tokens": 6.25e-7,
+      "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.000001,
+      "cache_read_input_token_cost_above_100k_tokens": 5e-8,
+      "cache_creation_input_token_cost": 1.25e-7,
+      "cache_creation_input_token_cost_above_1hr": 2e-7,
+      "cache_read_input_token_cost": 1e-8,
+      "input_cost_per_token": 1e-7,
+      "output_cost_per_token": 5e-7,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "eu.anthropic.claude-haiku-5-5": {
+      "input_cost_per_token_above_100k_tokens": 5.5e-7,
+      "output_cost_per_token_above_100k_tokens": 0.00000275,
+      "cache_creation_input_token_cost_above_100k_tokens": 6.875e-7,
+      "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.0000011,
+      "cache_read_input_token_cost_above_100k_tokens": 5.5e-8,
+      "cache_creation_input_token_cost": 1.375e-7,
+      "cache_creation_input_token_cost_above_1hr": 2.2e-7,
+      "cache_read_input_token_cost": 1.1e-8,
+      "input_cost_per_token": 1.1e-7,
+      "output_cost_per_token": 5.5e-7,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-haiku-5-5": {
+      "input_cost_per_token_above_100k_tokens": 5e-7,
+      "output_cost_per_token_above_100k_tokens": 0.0000025,
+      "cache_creation_input_token_cost_above_100k_tokens": 6.25e-7,
+      "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.000001,
+      "cache_read_input_token_cost_above_100k_tokens": 5e-8,
+      "cache_creation_input_token_cost": 1.25e-7,
+      "cache_creation_input_token_cost_above_1hr": 2e-7,
+      "cache_read_input_token_cost": 1e-8,
+      "input_cost_per_token": 1e-7,
+      "output_cost_per_token": 5e-7,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-haiku-5-5": {
+      "input_cost_per_token_above_100k_tokens": 5.5e-7,
+      "output_cost_per_token_above_100k_tokens": 0.00000275,
+      "cache_creation_input_token_cost_above_100k_tokens": 6.875e-7,
+      "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.0000011,
+      "cache_read_input_token_cost_above_100k_tokens": 5.5e-8,
+      "cache_creation_input_token_cost": 1.375e-7,
+      "cache_creation_input_token_cost_above_1hr": 2.2e-7,
+      "cache_read_input_token_cost": 1.1e-8,
+      "input_cost_per_token": 1.1e-7,
+      "output_cost_per_token": 5.5e-7,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-fable-5-2": {
+      "cache_creation_input_token_cost": 0.00001,
+      "cache_creation_input_token_cost_above_1hr": 0.000016,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "anthropic.claude-mythos-5-2": {
+      "cache_creation_input_token_cost": 0.00001,
+      "cache_creation_input_token_cost_above_1hr": 0.000016,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "eu.anthropic.claude-fable-5-2": {
+      "cache_creation_input_token_cost": 0.000011,
+      "cache_creation_input_token_cost_above_1hr": 0.0000176,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000088,
+      "output_cost_per_token": 0.000044,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "eu.anthropic.claude-mythos-5-2": {
+      "cache_creation_input_token_cost": 0.000011,
+      "cache_creation_input_token_cost_above_1hr": 0.0000176,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000088,
+      "output_cost_per_token": 0.000044,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-fable-5-2": {
+      "cache_creation_input_token_cost": 0.00001,
+      "cache_creation_input_token_cost_above_1hr": 0.000016,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "global.anthropic.claude-mythos-5-2": {
+      "cache_creation_input_token_cost": 0.00001,
+      "cache_creation_input_token_cost_above_1hr": 0.000016,
+      "cache_read_input_token_cost": 2e-7,
+      "input_cost_per_token": 0.000008,
+      "output_cost_per_token": 0.00004,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-fable-5-2": {
+      "cache_creation_input_token_cost": 0.000011,
+      "cache_creation_input_token_cost_above_1hr": 0.0000176,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000088,
+      "output_cost_per_token": 0.000044,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "us.anthropic.claude-mythos-5-2": {
+      "cache_creation_input_token_cost": 0.000011,
+      "cache_creation_input_token_cost_above_1hr": 0.0000176,
+      "cache_read_input_token_cost": 2.2e-7,
+      "input_cost_per_token": 0.0000088,
+      "output_cost_per_token": 0.000044,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/current/index.json"
+    },
+    "ca.anthropic.claude-haiku-5-5": {
+      "cache_creation_input_token_cost": 1.375e-7,
+      "cache_creation_input_token_cost_above_100k_tokens": 6.875e-7,
+      "cache_creation_input_token_cost_above_1hr": 2.2e-7,
+      "cache_creation_input_token_cost_above_1hr_above_100k_tokens": 0.0000011,
+      "cache_read_input_token_cost": 1.1e-8,
+      "cache_read_input_token_cost_above_100k_tokens": 5.5e-8,
+      "input_cost_per_token": 1.1e-7,
+      "input_cost_per_token_above_100k_tokens": 5.5e-7,
+      "output_cost_per_token": 5.5e-7,
+      "output_cost_per_token_above_100k_tokens": 0.00000275,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/20261109224312/ca-central-1/index.json"
+    },
+    "ca.anthropic.claude-sonnet-5-5": {
+      "cache_creation_input_token_cost": 0.00000275,
+      "cache_creation_input_token_cost_above_1hr": 0.0000044,
+      "cache_read_input_token_cost": 1.1e-7,
+      "input_cost_per_token": 0.0000022,
+      "output_cost_per_token": 0.000011,
+      "source": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrockFoundationModels/20261109224312/ca-central-1/index.json"
+    }
+  }
+}

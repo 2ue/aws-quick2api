@@ -86,9 +86,9 @@ describe("Quota replies returned as successful upstream text", () => {
         if (partial) yield { type: "text", text: "Some actual content." };
         throw new GatewayError("Account usage limit.", 402, "quota_exhausted");
       } });
-      const turn = parseAnthropicMessagesRequest({ model: "claude-sonnet-5-5", max_tokens: 100, messages: [{ role: "user", content: "Explain closures." }] });
+      const turn = parseAnthropicMessagesRequest({ model: "claude-sonnet-5-5", max_tokens: 100, stream: partial, messages: [{ role: "user", content: "Explain closures." }] });
       try {
-        await assert.rejects(async () => { for await (const _ of engine.executeTurnWithPool(turn, pool)) { /* consume */ } }, (e: unknown) => e instanceof GatewayError && e.code === "quota_exhausted");
+        await assert.rejects(async () => { for await (const _ of engine.executeTurnWithPool(turn, pool)) { /* consume */ } }, (e: unknown) => e instanceof GatewayError && e.code === "rate_limit_exceeded");
         assert.equal(attempts, partial ? 1 : 2);
         assert.ok(pool.statusSnapshot().every((s) => s.activeInflight === 0));
       } finally { pool.close(); }

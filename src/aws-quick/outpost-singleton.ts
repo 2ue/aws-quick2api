@@ -1,24 +1,56 @@
+import { GatewayError } from "../core/types.js";
+import { assertSafeWsHost } from "./host-policy.js";
 import { parseOAuthCredential, type OAuthCredential } from "./oauth-client.js";
 import { OutpostHandle } from "./outpost-client.js";
 import { parseWebCurlOrCredential, type WebCookieCredential } from "./web-client.js";
 
+export { assertSafeWsHost };
+
 let sharedOutpost: OutpostHandle | null = null;
 let startingPromise: Promise<OutpostHandle> | null = null;
+let outpostLockChain: Promise<void> = Promise.resolve();
 
 export async function getSharedOutpost(): Promise<OutpostHandle> {
-  if (sharedOutpost) return sharedOutpost;
+  if (sharedOutpost) {
+    if (sharedOutpost.isAlive()) return sharedOutpost;
+    sharedOutpost = null;
+  }
   if (startingPromise) return startingPromise;
   const port = Number(process.env.QUICKWORK_OUTPOST_PORT || 18780);
   const agentPath = process.env.QUICKWORK_AGENT_PATH?.trim() || undefined;
   startingPromise = OutpostHandle.start({ port, agentPath })
     .then((handle) => {
       sharedOutpost = handle;
+      handle.onExit(() => {
+        if (sharedOutpost === handle) {
+          sharedOutpost = null;
+        }
+      });
       return handle;
     })
     .finally(() => {
       startingPromise = null;
     });
   return startingPromise;
+}
+
+/**
+ * Serializes access to the shared `OutpostHandle` singleton so concurrent token-mode requests
+ * never race on `setImportedToken(...)` and mix credentials across accounts.
+ */
+export async function withSharedOutpostLock<T>(fn: (outpost: OutpostHandle) => Promise<T>): Promise<T> {
+  const prev = outpostLockChain;
+  let release!: () => void;
+  outpostLockChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    const outpost = await getSharedOutpost();
+    return await fn(outpost);
+  } finally {
+    release();
+  }
 }
 
 export function stopSharedOutpost(): void {
@@ -52,13 +84,19 @@ export function parseQuickCredential(rawKey: string): {
   if (isLocalOutpostKey(trimmed)) {
     return { mode: "outpost" };
   }
-  const oauthCred = parseOAuthCredential(trimmed);
-  if (oauthCred) {
+  if (trimmed.startsWith("oauth:")) {
+    const oauthCred = parseOAuthCredential(trimmed);
+    if (!oauthCred) {
+      throw new GatewayError("Malformed `oauth:` credential payload.", 400, "invalid_api_key");
+    }
     return { mode: "oauth", oauth: oauthCred };
   }
   const webCred = parseWebCurlOrCredential(trimmed);
   if (webCred) {
     return { mode: "web", web: webCred };
+  }
+  if (trimmed.startsWith("web:")) {
+    throw new GatewayError("Malformed `web:` credential payload.", 400, "invalid_api_key");
   }
   if (trimmed.startsWith("{")) {
     try {
