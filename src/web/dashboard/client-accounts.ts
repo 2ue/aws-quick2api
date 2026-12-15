@@ -72,8 +72,8 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
         if ($("loginPwdConfirmInput")) $("loginPwdConfirmInput").value = "";
         applyLoginGateMode(false);
         showConsole();
-        await loadConsoleData("");
         void checkAppVersion(false);
+        await loadConsoleData("");
       } catch (err) {
         $("loginErrText").textContent = err.message;
       } finally {

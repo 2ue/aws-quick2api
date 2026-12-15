@@ -5,6 +5,7 @@
  *  - Credentials & Quotas, Model Access Control (Single & Batch Enable/Disable),
  *  - Routing & Sticky Affinity, and Live Playground.
  */
+import { readPackageVersion } from "../services/update-checker.js";
 import { DASHBOARD_STYLES } from "./dashboard/styles.js";
 import { DASHBOARD_MARKUP } from "./dashboard/markup.js";
 import { renderDashboardI18nScript } from "./dashboard/i18n.js";
@@ -16,6 +17,8 @@ import { DASHBOARD_CLIENT_SETTINGS_SCRIPT } from "./dashboard/client-settings.js
 
 export function renderDashboardHtml(dashboardPath = "/dashboard", nonce = ""): string {
   const serializedDashPath = JSON.stringify(dashboardPath).replace(/</g, "\\u003c");
+  const appVersion = readPackageVersion().replace(/[^0-9A-Za-z._-]/g, "") || "0.1.0";
+  const dashboardMarkup = DASHBOARD_MARKUP.replace("__APP_VERSION__", appVersion);
   const clientScript = [
     renderDashboardI18nScript(serializedDashPath),
     DASHBOARD_CLIENT_CORE_SCRIPT,
@@ -37,7 +40,7 @@ ${DASHBOARD_STYLES}
   </style>
 </head>
 <body>
-${DASHBOARD_MARKUP}
+${dashboardMarkup}
 
   <script nonce="${nonce}">
 ${clientScript}

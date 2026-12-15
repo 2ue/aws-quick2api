@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { OAuthCredential } from "../../aws-quick/oauth-client.js";
 import type { parseQuickCredential } from "../../aws-quick/outpost-singleton.js";
+import { normalizeScheduledAnchorThinkingEffort } from "../../aws-quick/scheduled-anchor.js";
 import type { ModelSelection } from "../../aws-quick/types.js";
 import type { ExecutionModeTag } from "../../services/usage-tracker.js";
 import { normalizeSystemPromptForHash } from "../../utils/hash.js";
@@ -402,6 +403,11 @@ export function computeReportedThinkingEffort(
   turn: ParsedProtocolTurn,
   selection: ModelSelection,
 ): string | undefined {
+  if (selection.lane === "task") {
+    return normalizeScheduledAnchorThinkingEffort(
+      selection.implicitAdaptiveOmitted ? "off" : selection.thinkingEffort,
+    );
+  }
   const hasClientToolsForMeta = turn.tools.length > 0 && turn.toolChoice !== "none";
   return (
     resolveEffectiveThinkingEffort({

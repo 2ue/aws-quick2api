@@ -41,7 +41,7 @@ export const DASHBOARD_MARKUP = `
         <div class="brand-row">
           <svg width="22" height="22" style="flex-shrink:0;" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="15" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="2.5"/><path d="M32 12L49 22V42L32 52L15 42V22Z" fill="none" stroke="#18181B" stroke-width="4" stroke-linejoin="round"/><path d="M16 37L29.5 29V35.5L48 25" fill="none" stroke="#18181B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="brand-title">aws-quick-admin</span>
-          <button type="button" class="brand-ver mono" id="sidebarBrandVer" title="查看版本信息与更新">v0.1.0</button>
+          <button type="button" class="brand-ver mono" id="sidebarBrandVer" title="查看版本信息与更新">v__APP_VERSION__</button>
         </div>
         <nav class="nav-list">
           <button class="nav-item active" data-tab="overview">
@@ -81,10 +81,6 @@ export const DASHBOARD_MARKUP = `
         <div class="pulse-row">
           <span class="pulse-lane-pill" id="pulseLanePill">Cloud</span>
         </div>
-        <button type="button" class="cmdk-trigger" id="openCmdPaletteBtn" title="快速跳转页面、搜索账号/密钥或执行常用操作 (⌘K / Ctrl+K)">
-          <span>快速跳转 / 搜索...</span>
-          <kbd class="cmdk-kbd mono">⌘K</kbd>
-        </button>
       </div>
     </aside>
 
@@ -423,13 +419,13 @@ export const DASHBOARD_MARKUP = `
               <table class="cred-table">
                 <thead>
                   <tr>
-                    <th style="width:36px;"><input type="checkbox" id="credSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
-                    <th style="width:50px;">启用</th>
-                    <th style="min-width:210px;">账号信息</th>
-                    <th style="width:188px;min-width:170px;">套餐与智能体</th>
-                    <th style="width:220px;min-width:196px;">额度余量</th>
-                    <th style="width:166px;min-width:152px;">运行状态</th>
-                    <th class="ops-cell" style="width:124px;min-width:116px;">操作</th>
+                    <th><input type="checkbox" id="credSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
+                    <th>启用</th>
+                    <th>账号信息</th>
+                    <th>套餐与智能体</th>
+                    <th>额度余量</th>
+                    <th>运行状态</th>
+                    <th class="ops-cell">操作</th>
                   </tr>
                 </thead>
                 <tbody id="credTableBody"></tbody>
@@ -494,14 +490,14 @@ export const DASHBOARD_MARKUP = `
               <table class="ck-table">
                 <thead>
                   <tr>
-                    <th style="width:36px;"><input type="checkbox" id="ckSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
-                    <th style="width:48px;">启用</th>
+                    <th><input type="checkbox" id="ckSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
+                    <th>启用</th>
                     <th>密钥名称</th>
                     <th>密钥 Token</th>
                     <th>可访问模型范围</th>
                     <th>次数限制 / 有效期</th>
                     <th class="num-col">累计 Token / 最近调用</th>
-                    <th class="ops-cell" style="width:1%;">操作</th>
+                    <th class="ops-cell">操作</th>
                   </tr>
                 </thead>
                 <tbody id="clientKeysBody"></tbody>
@@ -810,22 +806,6 @@ export const DASHBOARD_MARKUP = `
         </div>
       </div>
       <div class="drawer-body" id="drBody"></div>
-    </div>
-  </div>
-
-  <!-- Global Cmd+K Command Palette -->
-  <div class="cmd-mask" id="cmdPaletteModal" role="dialog" aria-modal="true" aria-label="命令面板" data-click-self="closeCmdPalette">
-    <div class="cmd-box">
-      <div class="cmd-input-row">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="cmdPaletteInput" class="cmd-input" type="text" placeholder="搜索页面、账号、子密钥、日志或操作..." autocomplete="off" />
-        <kbd class="cmdk-kbd mono">ESC</kbd>
-      </div>
-      <div class="cmd-list" id="cmdPaletteList"></div>
-      <div class="cmd-foot">
-        <span>↑↓ 导航 · Enter 执行 · Esc 关闭</span>
-        <span class="mono">⌘K / Ctrl+K</span>
-      </div>
     </div>
   </div>
 

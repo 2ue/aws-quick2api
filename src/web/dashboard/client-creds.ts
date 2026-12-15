@@ -384,10 +384,24 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
           manual_disabled: ["停用", "Off"],
         };
         const dotColorMap = { "dot-ok": "var(--ok)", "dot-warn": "var(--warn)", "dot-err": "var(--err)", "dot-off": "var(--fg-faint)" };
+        const ABNORMAL_KEYS = ["account_suspended", "token_revoked", "monthly_exhausted", "cooldown"];
+        const isAbnormalPreset =
+          selectedCredStatuses.size === ABNORMAL_KEYS.length &&
+          ABNORMAL_KEYS.every((k) => selectedCredStatuses.has(k));
+        if (isAbnormalPreset) {
+          const abCnt = ABNORMAL_KEYS.reduce((sum, k) => sum + (counts[k] || 0), 0);
+          chips.push(
+            '<button type="button" class="qchip active" data-click="clickCredQuickChip" data-arg="all" title="' + esc(tr("当前仅显示异常/冷却/耗尽账号，点击返回全部", "Showing abnormal/cooldown/exhausted accounts; click to reset")) + '">' +
+              '<span class="qchip-dot" style="background:var(--err);"></span>' +
+              '<span>' + esc(tr("异常", "Issues")) + '</span><span class="qchip-cnt mono">' + abCnt + '</span>' +
+            '</button>'
+          );
+        }
         CRED_STATUS_DEFS.forEach((d) => {
           const cnt = counts[d.key] || 0;
-          if (d.key !== "healthy" && cnt === 0 && !selectedCredStatuses.has(d.key)) return;
-          const isOn = selectedCredStatuses.size === 1 && selectedCredStatuses.has(d.key);
+          const isSingleSelected = selectedCredStatuses.size === 1 && selectedCredStatuses.has(d.key);
+          if (d.key !== "healthy" && cnt === 0 && !isSingleSelected) return;
+          const isOn = !isAbnormalPreset && selectedCredStatuses.has(d.key);
           const sevCls = (d.key === "account_suspended" || d.key === "token_revoked") ? " is-err" : (d.key === "cooldown" || d.key === "monthly_exhausted") ? " is-warn" : "";
           const pair = shortChipLabels[d.key] || [d.zh, d.en];
           chips.push(

@@ -28,11 +28,12 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       const box = $("logQuickChips");
       if (!box) return;
       const curType = $("logFilterSelect") ? $("logFilterSelect").value : "all";
-      let cntRun = 0, cntErr = 0, cntRec = 0, cntTools = 0, cntThink = 0;
+      let cntRun = 0, cntErr = 0, cntAborted = 0, cntRec = 0, cntTools = 0, cntThink = 0;
       for (let i = 0; i < logsCache.length; i++) {
         const r = logsCache[i];
         if (r.status === "running") cntRun++;
         if (r.status === "error" && Number(r.httpStatus) !== 499) cntErr++;
+        if (Number(r.httpStatus) === 499) cntAborted++;
         if ((Array.isArray(r.recoveryEvents) && r.recoveryEvents.length > 0) || Number(r.accountFailoverCount || 0) > 0) cntRec++;
         if (r.emittedToolCallsCount > 0 || r.execMode === "parked_tool_resume") cntTools++;
         if (r.hasThinking) cntThink++;
@@ -41,6 +42,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         { key: "all", zh: "全部", en: "All", cnt: logsCache.length, dot: "" },
         { key: "running", zh: "生成中", en: "Live", cnt: cntRun, dot: "var(--warn)", hideZero: true },
         { key: "error", zh: "报错", en: "Errors", cnt: cntErr, dot: "var(--err)", cls: "is-err", hideZero: false },
+        { key: "aborted", zh: "断连 499", en: "Aborted", cnt: cntAborted, dot: "var(--fg-faint)", hideZero: true },
         { key: "recovered", zh: "自愈", en: "Recov", cnt: cntRec, dot: "var(--warn)", cls: "is-warn", hideZero: true },
         { key: "tools", zh: "工具", en: "Tools", cnt: cntTools, dot: "#3b82f6", hideZero: true },
         { key: "thinking", zh: "思考", en: "Think", cnt: cntThink, dot: "#8b5cf6", hideZero: true },

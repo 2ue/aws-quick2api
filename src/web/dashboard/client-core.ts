@@ -1349,8 +1349,15 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       const durs = recArr.map((r) => Number(r.durationMs)).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
       const avgTtft = ttfts.length ? (ttfts.reduce((a, b) => a + b, 0) / ttfts.length / 1000).toFixed(1) + "s" : "";
       const p95Dur = durs.length >= 2 ? (durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] / 1000).toFixed(1) + "s" : "";
+      const pctNum = t.requests ? ((1 - errCnt / t.requests) * 100) : null;
+      const pctStr = pctNum !== null ? (pctNum >= 99.95 ? "100%" : pctNum.toFixed(1) + "%") : "";
       const latSuffix = avgTtft ? (tr(" · 首包 ", " · TTFT ") + avgTtft + (p95Dur ? (" · P95 " + p95Dur) : "")) : "";
-      $("ovReqSub").textContent = (t.requests ? (tr("成功率 ", "Success ") + ((1 - errCnt / t.requests) * 100).toFixed(1) + "%") : tr("成功率 —", "Success —")) + latSuffix;
+      $("ovReqSub").textContent = pctNum !== null
+        ? (latSuffix ? (pctStr + latSuffix) : (tr("成功率 ", "Success ") + pctStr))
+        : tr("成功率 —", "Success —");
+      $("ovReqSub").title = pctNum !== null
+        ? (tr("成功率 ", "Success ") + pctNum.toFixed(1) + "%" + latSuffix)
+        : "";
       $("ovTok").innerHTML = tokSpan(t.totalTokens);
       $("ovTokSub").textContent = tr("入 ", "In ") + fmtTok(t.inputTokens) + tr(" · 缓 ", " · Cache ") + fmtTok(t.cacheReadTokens) + tr(" · 出 ", " · Out ") + fmtTok(t.outputTokens);
       $("ovCache").textContent = (t.cacheHitRatePercent || 0) + "%";
