@@ -2030,7 +2030,10 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
     assert.ok(html.includes("<h2>实时请求日志</h2>"));
     assert.ok(html.includes('<th class="num-col">累计 Token / 最近调用</th>'));
     assert.ok(html.includes('id="promptSuiteStateBadge" class="pill"'));
-    assert.ok(html.includes('class="pill" id="affinityCountBadge"'));
+    assert.ok(html.includes('id="affinityCountBadge"') && html.includes('id="affinityInspectorBox"'));
+    assert.ok(html.includes('id="cmdPaletteModal"') && html.includes('id="asideRuntimePulse"'));
+    assert.ok(html.includes('id="ovDistIpBtn"') && html.includes('id="ovAnomToggleBtn"'));
+    assert.ok(html.includes('id="drCopyDiagBtn"') && html.includes('id="ckGroupFilter"'));
 
     // 4. UsageLedger persists enriched metadata-only fields across flush + reload while remaining backward compatible
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "aq-ledger-meta-"));

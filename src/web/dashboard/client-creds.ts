@@ -366,7 +366,45 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
             '<span class="ms-count mono">' + cnt + '</span>' +
           '</label>';
         }).join("");
+
+      const chipsBox = $("credQuickChips");
+      if (chipsBox) {
+        const isAll = selectedCredStatuses.size === 0 && (!$("credStatusFilter") || $("credStatusFilter").value === "all");
+        const chips = [
+          '<button type="button" class="qchip' + (isAll ? ' active' : '') + '" data-click="clickCredQuickChip" data-arg="all">' +
+            '<span>' + esc(tr("全部", "All")) + '</span><span class="qchip-cnt mono">' + poolSlotsCache.length + '</span>' +
+          '</button>'
+        ];
+        const dotColorMap = { "dot-ok": "var(--ok)", "dot-warn": "var(--warn)", "dot-err": "var(--err)", "dot-off": "var(--fg-faint)" };
+        CRED_STATUS_DEFS.forEach((d) => {
+          const cnt = counts[d.key] || 0;
+          if (d.key !== "healthy" && cnt === 0 && !selectedCredStatuses.has(d.key)) return;
+          const isOn = selectedCredStatuses.size === 1 && selectedCredStatuses.has(d.key);
+          const sevCls = (d.key === "account_suspended" || d.key === "token_revoked") ? " is-err" : (d.key === "cooldown" || d.key === "monthly_exhausted") ? " is-warn" : "";
+          chips.push(
+            '<button type="button" class="qchip' + (isOn ? ' active' : sevCls) + '" data-click="clickCredQuickChip" data-arg="' + esc(d.key) + '">' +
+              '<span class="qchip-dot" style="background:' + (dotColorMap[d.dot] || "var(--fg-faint)") + ';"></span>' +
+              '<span>' + esc(tr(d.zh, d.en)) + '</span><span class="qchip-cnt mono">' + cnt + '</span>' +
+            '</button>'
+          );
+        });
+        chipsBox.innerHTML = chips.join("");
+      }
     }
+    window.clickCredQuickChip = (key) => {
+      if ($("credStatusFilter")) $("credStatusFilter").value = "all";
+      if (key === "all") {
+        selectedCredStatuses.clear();
+      } else if (selectedCredStatuses.size === 1 && selectedCredStatuses.has(key)) {
+        selectedCredStatuses.clear();
+      } else {
+        selectedCredStatuses.clear();
+        if (VALID_CRED_STATUSES.has(key)) selectedCredStatuses.add(key);
+      }
+      persistCredStatusSelection();
+      renderCredStatusMs();
+      renderCredTable({ resetScroll: true });
+    };
     function closeCredStatusMs() {
       const dd = $("credStatusMs");
       const trig = $("credStatusMsTrigger");

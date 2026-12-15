@@ -48,10 +48,38 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       };
       item.querySelector(".toast-close").onclick = remove;
       stack.appendChild(item);
-      while (stack.children.length > 4) stack.removeChild(stack.firstChild);
+      while (stack.children.length > 3) stack.removeChild(stack.firstChild);
       setTimeout(remove, isErr ? 5000 : 3200);
     }
     window.hideNotice = () => {};
+
+    window.copyWithFeedback = async (el, text, toastMsg) => {
+      const ok = await copyPlainText(text);
+      if (!ok) {
+        notify(tr("复制失败，请手动复制。", "Copy failed, please copy manually."), true);
+        return false;
+      }
+      if (el) {
+        const prev = el.dataset.copyOrig || el.textContent;
+        el.dataset.copyOrig = prev;
+        el.classList.add("is-copied");
+        if (el.tagName === "BUTTON") {
+          el.textContent = "✓";
+        }
+        clearTimeout(Number(el.dataset.copyTimer || 0));
+        el.dataset.copyTimer = String(setTimeout(() => {
+          el.classList.remove("is-copied");
+          if (el.tagName === "BUTTON" && el.dataset.copyOrig) el.textContent = el.dataset.copyOrig;
+        }, 1500));
+      }
+      if (toastMsg) notify(toastMsg);
+      return true;
+    };
+    window.copyChipText = (el) => {
+      const txt = (el && (el.dataset.copy || el.textContent)) ? String(el.dataset.copy || el.textContent).trim() : "";
+      if (!txt) return;
+      void window.copyWithFeedback(el, txt, tr("已复制：", "Copied: ") + txt);
+    };
 
     function uiPrompt(opts) {
       return new Promise((resolve) => {
@@ -675,13 +703,14 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     }, { capture: true, passive: true });
 
     function ovDonut(rows) {
-      const total = rows.reduce((a, r) => a + r.totalTokens, 0);
+      const total = rows.reduce((a, r) => a + (Number(r.totalTokens) || 0), 0);
       if (!rows.length || total <= 0) return ovEmpty(tr("该时间段内暂无调用", "No requests in this range"));
       const S = 156, CX = 78, CY = 78, R = 57, C = 2 * Math.PI * R;
       const gap = rows.length > 1 ? 2.2 : 0;
       let off = 0;
       const arcs = rows.map((r, i) => {
-        const fullLen = (r.totalTokens / total) * C;
+        const tok = Number(r.totalTokens) || 0;
+        const fullLen = (tok / total) * C;
         const drawLen = Math.max(1.5, fullLen - gap);
         const color = OV_COLORS[i % OV_COLORS.length];
         const el = '<circle class="ov-donut-arc" data-idx="' + i + '" cx="' + CX + '" cy="' + CY + '" r="' + R + '" fill="none" stroke="' + color + '" stroke-width="20" stroke-dasharray="' + drawLen.toFixed(2) + ' ' + (C - drawLen).toFixed(2) + '" stroke-dashoffset="' + (-off).toFixed(2) + '" transform="rotate(-90 ' + CX + ' ' + CY + ')"/>';
@@ -689,13 +718,14 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         return el;
       }).join("");
       const legend = rows.map((r, i) => {
-        const pct = (r.totalTokens / total * 100).toFixed(1) + "%";
+        const tok = Number(r.totalTokens) || 0;
+        const pct = (tok / total * 100).toFixed(1) + "%";
         const color = OV_COLORS[i % OV_COLORS.length];
         return '<div class="ov-dl-row" data-idx="' + i + '">' +
           '<span class="ov-sw" style="background:' + color + '"></span>' +
-          '<span class="ov-dl-nm mono" title="' + esc(r.name) + '">' + esc(r.name) + '</span>' +
+          '<span class="ov-dl-nm mono" title="' + esc(r.name || "—") + '">' + esc(r.name || "—") + '</span>' +
           '<span class="ov-dl-req">' + fmt(r.requests) + tr(" 次", " reqs") + '</span>' +
-          '<span class="ov-dl-tok mono">' + fmtTok(r.totalTokens) + ' · ' + pct + '</span>' +
+          '<span class="ov-dl-tok mono">' + fmtTok(tok) + ' · ' + pct + '</span>' +
           '</div>';
       }).join("");
       return '<div class="ov-donut-wrap">' +
@@ -754,7 +784,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     }
 
     function ovTrendLabel(t, hours) {
-      const d = new Date(t), p = (n) => String(n).padStart(2, "0");
+      const d = new Date(t);
+      if (!Number.isFinite(d.getTime())) return typeof t === "string" && t.trim() ? t.trim() : "—";
+      const p = (n) => String(n).padStart(2, "0");
       if (hours === 1) return p(d.getHours()) + ":00";
       if (hours === 6) return p(d.getMonth() + 1) + "/" + p(d.getDate()) + " " + p(d.getHours()) + "h";
       return p(d.getMonth() + 1) + "/" + p(d.getDate());
@@ -983,10 +1015,14 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         );
       }
 
-      const ctxCellInner = (sigItems.length || ctxSubParts.length)
+      const errPreviewHtml = (row.isError && row.errorMessage)
+        ? '<div class="err-preview mono" title="' + esc(String(row.errorMessage)) + '">' + esc(String(row.errorMessage).replace(/\\s+/g, " ").trim().slice(0, 88)) + '</div>'
+        : "";
+      const ctxCellInner = (sigItems.length || ctxSubParts.length || errPreviewHtml)
         ? '<div class="cell-stack">' +
             (sigItems.length ? '<div class="sig-row">' + sigItems.join("") + '</div>' : '') +
             (ctxSubParts.length ? '<div class="cell-meta-line">' + ctxSubParts.join('<span class="meta-dot">·</span>') + '</div>' : '') +
+            errPreviewHtml +
           '</div>'
         : '<span class="tok-sub-muted">—</span>';
 
@@ -999,7 +1035,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         '<td class="mono" style="white-space:nowrap;color:var(--fg-muted);">' + esc(timeText) + '</td>' +
         '<td>' + stHtml + '</td>' +
         '<td' + (row.userAgent ? ' title="' + esc(row.userAgent) + '"' : '') + '><div class="cell-stack"><div class="mono" style="font-weight:500;">' + esc(row.requestedModel) + routedPillHtml + '</div>' +
-          '<div style="font-size:11px;color:var(--fg-faint);">' + protoParts.join(" · ") + '</div></div></td>' +
+          '<div class="log-proto-sub" title="' + esc(protoParts.join(" · ")) + '">' + protoParts.join(" · ") + '</div></div></td>' +
         '<td><div class="cell-stack">' +
           '<div class="acct-cell-name" title="' + esc(acctTitle) + '">' + esc(acctTitle) + '</div>' +
           (acctMetaParts.length ? '<div class="cell-meta-line">' + acctMetaParts.join('<span class="meta-dot">·</span>') + '</div>' : '') +
@@ -1093,13 +1129,21 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
 
     function renderOvDist(o) {
       const data = o || lastOverviewData || {};
+      const ipRecorded = data.ipRecorded !== false;
+      if ($("ovDistIpBtn")) $("ovDistIpBtn").style.display = ipRecorded ? "" : "none";
+      if (!ipRecorded && ovDistMode === "ip") {
+        ovDistMode = "model";
+        document.querySelectorAll("#ovDistSeg button").forEach((b) => b.classList.toggle("active", b.dataset.arg === ovDistMode));
+      }
       const rows = ovDistMode === "routed"
         ? (data.byRoutedModel || [])
         : ovDistMode === "account"
           ? (data.byAccount || [])
           : ovDistMode === "key"
             ? (data.byKey || [])
-            : (data.byModel || []);
+            : ovDistMode === "ip"
+              ? (data.byIp || [])
+              : (data.byModel || []);
       if ($("ovDistTitle")) {
         $("ovDistTitle").textContent = ovDistMode === "routed"
           ? tr("实际路由模型分布（按 Token）", "Routed Model Share (Tokens)")
@@ -1107,7 +1151,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
             ? tr("账号分布（按 Token）", "Account Share (Tokens)")
             : ovDistMode === "key"
               ? tr("子密钥分布（按 Token）", "Sub-Key Share (Tokens)")
-              : tr("模型分布（按 Token）", "Model Share (Tokens)");
+              : ovDistMode === "ip"
+                ? tr("客户端 IP 分布（按 Token）", "Client IP Share (Tokens)")
+                : tr("模型分布（按 Token）", "Model Share (Tokens)");
       }
       if (ovDistMode === "routed" && !rows.length) {
         $("ovDonut").innerHTML = '<div style="font-size:12px;color:var(--fg-muted);padding:32px 12px;text-align:center;">' + esc(tr("暂无实际路由模型记录（新请求完成后将自动统计各底层模型占比）", "No routed model stats yet (populated on new requests)")) + '</div>';
@@ -1217,30 +1263,120 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         );
       }).join("");
       if (badge) {
-        badge.textContent = tr("近 1h ", "1h ") + fmt(sum1h) + " · 24h " + fmt(sum24h);
+        badge.textContent = sum24h === 0
+          ? tr("近 1h / 24h 零异常", "1h / 24h All Clear")
+          : (tr("近 1h ", "1h ") + fmt(sum1h) + " · 24h " + fmt(sum24h));
         badge.style.color = sum1h > 0 ? "var(--warn)" : "var(--ok)";
+      }
+      const panel = $("ovAnomaliesPanel");
+      const togBtn = $("ovAnomToggleBtn");
+      if (panel) {
+        const shouldCollapse = sum24h === 0 && !window.__ovAnomManualOpen;
+        panel.classList.toggle("is-collapsed", shouldCollapse);
+        if (togBtn) {
+          togBtn.style.display = sum24h === 0 ? "inline-flex" : "none";
+          togBtn.textContent = shouldCollapse ? tr("展开", "Expand") : tr("收起", "Collapse");
+        }
+      }
+    }
+    if ($("ovAnomToggleBtn")) {
+      $("ovAnomToggleBtn").onclick = () => {
+        window.__ovAnomManualOpen = !window.__ovAnomManualOpen;
+        renderUpstreamAnomalies(lastOverviewData && lastOverviewData.upstreamAnomalies);
+      };
+    }
+
+    function fmtUptimeShort(sec) {
+      const s = Math.max(0, Math.floor(Number(sec || 0)));
+      if (!s) return "";
+      const d = Math.floor(s / 86400);
+      const h = Math.floor((s % 86400) / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      if (d > 0) return d + "d " + h + "h";
+      if (h > 0) return h + "h " + m + "m";
+      return Math.max(1, m) + "m";
+    }
+
+    function renderRuntimePulse(mem, consoleData) {
+      const memEl = $("pulseMemUptime");
+      const laneEl = $("pulseLanePill");
+      const upSec =
+        consoleData && typeof consoleData.uptimeSeconds === "number"
+          ? consoleData.uptimeSeconds
+          : (consoleData && consoleData.gatewaySessionUsage && typeof consoleData.gatewaySessionUsage.uptimeSeconds === "number"
+              ? consoleData.gatewaySessionUsage.uptimeSeconds
+              : 0);
+      const upText = fmtUptimeShort(upSec);
+      if (memEl) {
+        const parts = [];
+        if (mem && typeof mem.rssMb === "number") {
+          parts.push("RSS " + Math.round(mem.rssMb) + "M");
+          memEl.classList.toggle("is-warn", mem.rssMb >= 512);
+          memEl.title =
+            "RSS: " + mem.rssMb + " MB · Heap: " + (mem.heapUsedMb || 0) + "/" + (mem.heapTotalMb || 0) +
+            " MB · Ext: " + (mem.externalMb || 0) + " MB" + (upText ? (" · Up " + upText) : "");
+        } else {
+          memEl.classList.remove("is-warn");
+        }
+        if (upText) parts.push(tr("运行 ", "Up ") + upText);
+        memEl.textContent = parts.length ? parts.join(" · ") : tr("网关在线", "Gateway Online");
+      }
+      if (laneEl && consoleData && consoleData.settings) {
+        const st = consoleData.settings;
+        const on = st.taskLaneEnabled === true;
+        const isMon = on && st.taskLaneAnchorType === "monitor";
+        laneEl.classList.toggle("is-monitor", isMon);
+        laneEl.textContent = on
+          ? (isMon ? "Opus 5.5 · Monitor" : "Opus 5.5 · Scheduled")
+          : tr("标准 Cloud 通道", "Standard Cloud");
       }
     }
 
     function renderOverview(o) {
       lastOverviewData = o;
+      const swBanner = $("storageWarnBanner");
+      if (swBanner) {
+        const swMsg = o && o.storageWarning ? String(o.storageWarning) : "";
+        swBanner.classList.toggle("show", Boolean(swMsg));
+        if ($("storageWarnText")) {
+          $("storageWarnText").textContent = swMsg
+            ? tr("持久化写入警告（重启后可能丢数据）：", "Storage persistence warning (changes may be lost on restart): ") + swMsg
+            : "";
+        }
+      }
       const t = o.totals || {};
       $("ovReq").textContent = fmt(t.requests);
-      $("ovErrTag").textContent = tr("错误 ", "Errors ") + fmt(t.errors);
-      $("ovReqSub").textContent = t.requests ? (tr("成功率 ", "Success Rate ") + ((1 - t.errors / t.requests) * 100).toFixed(1) + "%") : tr("成功率 —", "Success Rate —");
+      const errCnt = Number(t.errors || 0);
+      $("ovErrTag").innerHTML = errCnt > 0
+        ? '<button type="button" class="metric-link" data-click="jumpToAnomalyLogs" data-arg="error" title="' + esc(tr("点击筛选查看所有异常报错请求", "Click to view failed requests in Logs")) + '">' + esc(tr("错误 ", "Errors ") + fmt(errCnt)) + '</button>'
+        : esc(tr("错误 0", "Errors 0"));
+      const recArr = Array.isArray(o.recent) ? o.recent : [];
+      const ttfts = recArr.map((r) => Number(r.ttftMs)).filter((n) => Number.isFinite(n) && n > 0);
+      const durs = recArr.map((r) => Number(r.durationMs)).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+      const avgTtft = ttfts.length ? (ttfts.reduce((a, b) => a + b, 0) / ttfts.length / 1000).toFixed(1) + "s" : "";
+      const p95Dur = durs.length >= 2 ? (durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] / 1000).toFixed(1) + "s" : "";
+      const latSuffix = avgTtft ? (tr(" · 首包 ", " · TTFT ") + avgTtft + (p95Dur ? (" · P95 " + p95Dur) : "")) : "";
+      $("ovReqSub").textContent = (t.requests ? (tr("成功率 ", "Success ") + ((1 - errCnt / t.requests) * 100).toFixed(1) + "%") : tr("成功率 —", "Success —")) + latSuffix;
       $("ovTok").innerHTML = tokSpan(t.totalTokens);
       $("ovTokSub").textContent = tr("入 ", "In ") + fmtTok(t.inputTokens) + tr(" · 缓 ", " · Cache ") + fmtTok(t.cacheReadTokens) + tr(" · 出 ", " · Out ") + fmtTok(t.outputTokens);
       $("ovCache").textContent = (t.cacheHitRatePercent || 0) + "%";
       if (o.runtime) renderWarmPoolCard(o.runtime, o.keyPool);
+      renderRuntimePulse(o.runtimeMemory, lastConsoleData);
       renderUpstreamAnomalies(o.upstreamAnomalies);
       renderOvDist(o);
       $("ovTrend").innerHTML = ovTrend(o.trend || [], o.bucketHours || 1);
       bindOvTrendHover(o.trend || [], o.bucketHours || 1);
-      ovRecentCache = o.recent || [];
-      fillOvFilter("ovFilterIp", tr("全部 IP", "All IPs"), [...new Set(ovRecentCache.map((r) => r.ip))]);
+      ovRecentCache = recArr;
+      const ipRecorded = o.ipRecorded !== false;
+      if ($("ovFilterIp")) {
+        const ipWrap = $("ovFilterIp").closest(".c-sel-wrap") || $("ovFilterIp");
+        ipWrap.style.display = ipRecorded ? "" : "none";
+      }
+      if (ipRecorded) fillOvFilter("ovFilterIp", tr("全部 IP", "All IPs"), [...new Set(ovRecentCache.map((r) => r.ip).filter((x) => x && x !== "-"))]);
       fillOvFilter("ovFilterClient", tr("全部客户端", "All Clients"), [...new Set(ovRecentCache.map((r) => r.client || "unknown"))]);
       fillOvFilter("ovFilterKey", tr("全部子密钥", "All Sub-Keys"), [...new Set(ovRecentCache.map((r) => r.key))]);
       window.renderOvRecent();
+      if (activeTab === "models" && typeof renderModelsTable === "function") renderModelsTable();
     }
 
     async function loadOverview() {
@@ -1481,14 +1617,17 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         '</div>' +
         (s.lastSyncError ? '<div style="font-size:10.5px;color:var(--err);margin-top:3px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(s.lastSyncError) + '">' + esc(tr("最近同步失败: ", "Sync failed: ") + s.lastSyncError) + '</div>' : '');
     };
-    const buildQuotaCellWithRefreshHtml = (s, isSyncing, isQueued) =>
-      '<div class="quota-cell-wrap"><div class="quota-cell-main' + (isQueued && !isSyncing ? ' quota-queued-dim' : '') + '">' + buildCompactQuotaHtml(s, isSyncing) + '</div>' +
+    const buildQuotaCellWithRefreshHtml = (s, isSyncing, isQueued) => {
+      const syncAge = s.quotaUpdatedAt ? fmtRelTime(s.quotaUpdatedAt) : "";
+      const syncTip = tr("刷新该账号额度（额度恢复后将自动解除熔断）", "Refresh quota for this account only") + (syncAge ? (tr(" · 上次同步 ", " · Synced ") + syncAge) : "");
+      return '<div class="quota-cell-wrap"><div class="quota-cell-main' + (isQueued && !isSyncing ? ' quota-queued-dim' : '') + '">' + buildCompactQuotaHtml(s, isSyncing) + '</div>' +
         (isQueued && !isSyncing
           ? '<span class="cred-queue-tag" title="' + esc(tr("排队等待下一批刷新", "Queued for next batch")) + '">' + esc(tr("排队", "Wait")) + '</span>'
-          : '<button type="button" class="quota-refresh-btn' + (isSyncing ? ' is-spinning' : '') + '" data-click="syncOneQuota" data-arg="' + esc(s.slotId) + '"' + (isSyncing ? ' disabled' : '') + ' title="' + esc(tr("刷新该账号额度（额度恢复后将自动解除熔断）", "Refresh quota for this account only")) + '" aria-label="' + esc(tr("刷新该账号额度", "Refresh account quota")) + '">' +
+          : '<button type="button" class="quota-refresh-btn' + (isSyncing ? ' is-spinning' : '') + '" data-click="syncOneQuota" data-arg="' + esc(s.slotId) + '"' + (isSyncing ? ' disabled' : '') + ' title="' + esc(syncTip) + '" aria-label="' + esc(tr("刷新该账号额度", "Refresh account quota")) + '">' +
               '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>' +
             '</button>') +
       '</div>';
+    };
 
     const buildCredRunCellHtml = (s, isClearing, isQueuedClear) => {
       const cat = classifySlotStatus(s);
@@ -1501,9 +1640,12 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           : "";
       const statusFullHint = s.autoDisabledReason || s.lastSyncError || "";
       const dispatchLine = tr("调度 ", "Req ") + fmt(s.totalSelected) + " · 429: " + fmt(s.rateLimitHits) + " · " + tr("会话 ", "Sess ") + (typeof s.cloudSessionCount === "number" ? s.cloudSessionCount : "—");
-      const dispatchTip = dispatchLine + " · " + tr("粘性 ", "Sticky ") + fmt(s.stickySessions) + tr(" · 命中 ", " · Hits ") + fmt(s.affinityHits);
+      const dispatchTip = dispatchLine + " · " + tr("粘性 ", "Sticky ") + fmt(s.stickySessions) + tr(" · 命中 ", " · Hits ") + fmt(s.affinityHits) + (s.region ? (" · " + s.region) : "");
+      const inflightBadge = Number(s.activeInflight || 0) > 0
+        ? '<span class="inflight-pulse mono" title="' + esc(tr("当前正在执行中的并发请求数", "Active in-flight requests on this account")) + '">⚡ ' + fmt(s.activeInflight) + '</span>'
+        : '';
       return '<td class="run-cell" style="font-size:11.5px;min-width:168px;max-width:215px;"' + (statusFullHint ? ' title="' + esc(statusFullHint) + '"' : '') + '>' +
-        '<div>' + renderStatusDot(s) + '</div>' +
+        '<div style="display:flex;align-items:center;flex-wrap:nowrap;">' + renderStatusDot(s) + inflightBadge + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--fg-faint);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + esc(dispatchTip) + '">' +
           (isClearing
             ? '<span style="display:inline-flex;align-items:center;gap:5px;"><span class="inline-spin"></span>' + esc(tr("清理会话中...", "Clearing...")) + '</span>'
@@ -1530,6 +1672,17 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           activeNames.map((n) => '<option value="group:' + esc(n) + '">' + esc(tr("分组: ", "Group: ") + n) + '</option>').join("");
         credSel.value = validVals.has(cur) ? cur : "all";
         if (typeof syncSelectUi === "function") syncSelectUi(credSel);
+      }
+      const ckGrpFilter = $("ckGroupFilter");
+      if (ckGrpFilter) {
+        const curG = ckGrpFilter.value || "all";
+        const validVals = new Set(["all", "__ungrouped__", ...activeNames.map((n) => "group:" + n)]);
+        ckGrpFilter.innerHTML =
+          '<option value="all">' + esc(tr("全部分组", "All Groups")) + '</option>' +
+          '<option value="__ungrouped__">' + esc(tr("全局凭证池", "Global Pool")) + '</option>' +
+          activeNames.map((n) => '<option value="group:' + esc(n) + '">' + esc(tr("分组: ", "Group: ") + n) + '</option>').join("");
+        ckGrpFilter.value = validVals.has(curG) ? curG : "all";
+        if (typeof syncSelectUi === "function") syncSelectUi(ckGrpFilter);
       }
       const ckSel = $("ckGroupSelect");
       if (ckSel) {
@@ -1684,21 +1837,69 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         window.__syncPromptUiState();
       }
 
+      window.__lastAffinitiesCache = affinities;
       if ($("affinityCountBadge")) {
         $("affinityCountBadge").textContent = tr(affinities.length + " 条绑定", affinities.length + " pinned");
       }
       if ($("clearAffinityBtn")) {
         $("clearAffinityBtn").disabled = affinities.length === 0;
       }
+      if ($("affinityInspectorBox") && $("affinityInspectorBox").classList.contains("open")) {
+        renderAffinityInspector(affinities);
+      }
+      renderRuntimePulse(lastOverviewData && lastOverviewData.runtimeMemory, data);
 
       $("syncTimeLabel").textContent = tr("更新于 ", "Updated ") + new Date().toLocaleTimeString();
+    }
+
+    function renderAffinityInspector(list) {
+      const tbody = $("affinityInspectorBody");
+      if (!tbody) return;
+      const rows = Array.isArray(list) ? list : (window.__lastAffinitiesCache || []);
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:16px;">' + esc(tr("当前无活跃的粘性会话绑定", "No active sticky session bindings")) + '</td></tr>';
+        return;
+      }
+      const slotMap = new Map();
+      (poolSlotsCache || []).forEach((s) => slotMap.set(s.slotId, s));
+      tbody.innerHTML = rows.map((a) => {
+        const s = slotMap.get(a.slotId);
+        const acct = s ? (s.label || (s.identity && s.identity.userEmail) || s.maskedKey) : (a.maskedKey || a.slotId);
+        const convShort = String(a.conversationKey || "").slice(-8);
+        const ttlSec = Math.max(0, Math.round(Number(a.expiresInSeconds || 0)));
+        const ttlStr = ttlSec >= 60 ? (Math.floor(ttlSec / 60) + "m " + (ttlSec % 60) + "s") : (ttlSec + "s");
+        return '<tr>' +
+          '<td><button type="button" class="conv-hash-chip mono" data-click="filterLogByConv" data-arg="' + esc(convShort) + '" title="' + esc(String(a.conversationKey || "")) + '"><span class="conv-dot conv-dot-' + convDotIdx(convShort) + '"></span>#' + esc(convShort) + '</button></td>' +
+          '<td class="mono" style="font-size:12px;">' + esc(acct) + '</td>' +
+          '<td class="num-col mono">' + fmt(a.hitCount || 0) + '</td>' +
+          '<td class="num-col mono" style="color:var(--fg-muted);">' + esc(ttlStr) + '</td>' +
+        '</tr>';
+      }).join("");
+    }
+    if ($("affinityCountBadge") && $("affinityInspectorBox")) {
+      $("affinityCountBadge").onclick = () => {
+        const isOpen = $("affinityInspectorBox").classList.toggle("open");
+        $("affinityCountBadge").classList.toggle("open", isOpen);
+        $("affinityCountBadge").setAttribute("aria-expanded", isOpen ? "true" : "false");
+        if (isOpen) renderAffinityInspector(window.__lastAffinitiesCache || []);
+      };
     }
 
     function renderOverviewAccounts(pool = poolSlotsCache) {
       if (!$("overviewAccountsBody")) return;
       const list = Array.isArray(pool) ? pool : [];
-      const onlinePool = list.filter((s) => s.enabled).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
-      const ovLimit = 3;
+      const urgencyScore = (s) => {
+        const inf = Number(s.activeInflight || 0);
+        const cd = Number(s.cooldownRemainingMs || 0) > 0 ? 1 : 0;
+        const mRem = s.quota && s.quota.premiumApiPool && s.quota.premiumApiPool.remainingPercent != null ? (100 - s.quota.premiumApiPool.remainingPercent) : 0;
+        const sRem = s.quota && s.quota.autoPool && s.quota.autoPool.remainingPercent != null ? (100 - s.quota.autoPool.remainingPercent) : 0;
+        return inf * 10000 + cd * 5000 + Math.max(mRem, sRem) * 10 + Math.min(9, Number(s.totalSelected || 0) / 100);
+      };
+      const onlinePool = list.filter((s) => s.enabled).sort((a, b) => {
+        const d = urgencyScore(b) - urgencyScore(a);
+        return d !== 0 ? d : ((b.addedAt || 0) - (a.addedAt || 0));
+      });
+      const ovLimit = 5;
       const sortedOvPool = onlinePool.slice(0, ovLimit);
       $("overviewAccountsBody").innerHTML = sortedOvPool.length ? (sortedOvPool.map((s) => {
         const isSyncing = busySyncIds.has(s.slotId);

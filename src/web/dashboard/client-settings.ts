@@ -838,12 +838,22 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         });
         const dt = ((performance.now() - t0) / 1000).toFixed(2);
         const msg = ((res.choices || [])[0] || {}).message || {};
-        const routed = res.system_fingerprint ? (" → " + String(res.system_fingerprint).replace(/^us\\.anthropic\\./, "")) : "";
+        const routedClean = res.system_fingerprint ? String(res.system_fingerprint).replace(/^us\\.anthropic\\./, "") : "";
+        const routed = routedClean ? (" → " + routedClean) : "";
+        const u = res.usage || {};
+        if ($("pgMetricsRow")) {
+          const pills = [
+            '<span class="pg-metric-pill">' + esc(dt + "s") + '</span>',
+            '<span class="pg-metric-pill">' + esc(routedClean || res.model || model) + '</span>',
+          ];
+          if (u.prompt_tokens != null || u.completion_tokens != null) {
+            pills.push('<span class="pg-metric-pill">' + esc(tr("入 ", "In ") + fmtTokCompact(u.prompt_tokens || 0) + " → " + tr("出 ", "Out ") + fmtTokCompact(u.completion_tokens || 0)) + '</span>');
+          }
+          $("pgMetricsRow").innerHTML = pills.join("");
+        }
         $("pgOutput").textContent =
-          tr("耗时: ", "Duration: ") + dt + tr("s | 模型: ", "s | Model: ") + res.model + routed + "\\n" +
           (msg.reasoning_content ? (tr("思考: ", "Thinking: ") + msg.reasoning_content.trim() + "\\n\\n") : "") +
-          tr("回复: ", "Reply: ") + (msg.content || "") + "\\n\\n" +
-          tr("Token 统计: ", "Usage: ") + JSON.stringify(res.usage || {});
+          (msg.content || "");
         notify(tr("在线测试完成（" + dt + "s" + routed + "）。", "Test completed (" + dt + "s" + routed + ")."));
         await loadConsoleData("");
       } catch (e) {
@@ -853,7 +863,170 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       }
     };
 
+    // ==================== GLOBAL CMD+K COMMAND PALETTE ====================
+    let cmdItemsActive = [];
+    let cmdActiveIdx = 0;
+
+    function buildCmdPaletteItems(rawQ) {
+      const q = String(rawQ || "").trim().toLowerCase();
+      const match = (s) => !q || String(s || "").toLowerCase().includes(q);
+      const out = [];
+      const views = [
+        { id: "overview", zh: "总览监控", en: "Overview", kw: "overview dashboard home stats" },
+        { id: "credentials", zh: "凭证与额度池", en: "Credentials & Quotas", kw: "credentials accounts quota oauth cookie" },
+        { id: "clientkeys", zh: "网关子密钥管理", en: "Client Sub-Keys", kw: "keys tokens subkeys apikey" },
+        { id: "models", zh: "模型权限管理", en: "Model Access", kw: "models opus sonnet haiku" },
+        { id: "routing", zh: "路由与亲和策略", en: "Routing & Affinity", kw: "routing settings monitor anchor incognito" },
+        { id: "logs", zh: "实时请求日志", en: "Request Logs", kw: "logs trace errors debug" },
+      ];
+      views.forEach((v) => {
+        const title = tr(v.zh, v.en);
+        if (match(title + " " + v.kw)) {
+          out.push({ grp: tr("页面导航", "Navigation"), title, sub: tr("切换视图", "Switch view"), run: () => switchTab(v.id) });
+        }
+      });
+      const actions = [
+        { title: tr("+ 添加上游凭证", "+ Add Credential"), sub: "OAuth / Cookie / JSON", kw: "add credential oauth import", run: () => { switchTab("credentials"); const b = document.querySelector("[data-open-add-modal]"); if (b) b.click(); } },
+        { title: tr("+ 创建网关子密钥", "+ Create Sub-Key"), sub: "sk-aq-...", kw: "create subkey token key", run: () => { switchTab("clientkeys"); if ($("openCreateCkModalBtn")) $("openCreateCkModalBtn").click(); } },
+        { title: tr("同步最新额度", "Sync Quotas"), sub: tr("批量刷新已启用账号", "Refresh enabled accounts"), kw: "sync quota refresh", run: () => { if ($("credSyncQuotaBtn")) $("credSyncQuotaBtn").click(); } },
+        { title: tr("切换浅色 / 深色主题", "Toggle Light / Dark Theme"), sub: tr("外观主题", "Appearance"), kw: "theme dark light", run: () => { if ($("themeToggleBtn")) $("themeToggleBtn").click(); } },
+        { title: tr("切换中文 / English", "Switch Language (ZH / EN)"), sub: "i18n", kw: "lang language chinese english", run: () => { if ($("langToggleBtn")) $("langToggleBtn").click(); } },
+        { title: tr("查看系统注入提示词集", "Open Prompt Suite"), sub: tr("路由与亲和策略", "Routing"), kw: "prompt inspector instructions", run: () => { switchTab("routing"); if ($("openPromptInspectorBtn")) $("openPromptInspectorBtn").click(); } },
+        { title: tr("检查版本更新", "Check for Updates"), sub: cachedVersionInfo ? ("v" + cachedVersionInfo.currentVersion) : "", kw: "version update release", run: () => { if (cachedVersionInfo) { renderUpdateModal(cachedVersionInfo); $("updateModal").classList.add("open"); } else void checkAppVersion(true); } },
+      ];
+      actions.forEach((a) => {
+        if (match(a.title + " " + a.sub + " " + a.kw)) out.push({ grp: tr("快捷操作", "Actions"), ...a });
+      });
+      if (q.length >= 1) {
+        let addedAcct = 0;
+        for (const s of (poolSlotsCache || [])) {
+          if (addedAcct >= 5) break;
+          const label = s.label || (s.identity && s.identity.userEmail) || s.maskedKey;
+          if (match(label + " " + (s.group || "") + " " + (s.maskedKey || ""))) {
+            addedAcct++;
+            out.push({
+              grp: tr("托管账号", "Accounts"),
+              title: label,
+              sub: (s.group ? (s.group + " · ") : "") + (s.enabled ? tr("在线", "Online") : tr("停用", "Disabled")),
+              run: () => { switchTab("credentials"); if ($("credSearchInput")) { $("credSearchInput").value = label; renderCredTable({ resetScroll: true }); } }
+            });
+          }
+        }
+        let addedCk = 0;
+        for (const k of (clientKeysCache || [])) {
+          if (addedCk >= 5) break;
+          if (match((k.name || "") + " " + (k.maskedToken || "") + " " + (k.accountGroup || ""))) {
+            addedCk++;
+            out.push({
+              grp: tr("网关子密钥", "Sub-Keys"),
+              title: k.name,
+              sub: k.maskedToken + (k.isExpired ? tr(" · 已过期", " · Expired") : ""),
+              run: () => { switchTab("clientkeys"); if ($("ckSearchInput")) { $("ckSearchInput").value = k.name; renderClientKeysTable({ resetScroll: true }); } }
+            });
+          }
+        }
+        let addedLog = 0;
+        for (const r of (logsCache || [])) {
+          if (addedLog >= 4) break;
+          const conv = (r.fingerprint && r.fingerprint.conversation) || "";
+          if (match((r.id || "") + " " + (r.requestedModel || "") + " #" + conv + " " + (r.clientIp || "") + " " + (r.errorMessage || ""))) {
+            addedLog++;
+            out.push({
+              grp: tr("实时日志", "Logs"),
+              title: r.requestedModel + " · HTTP " + (r.status === "running" ? "..." : (r.httpStatus || 200)),
+              sub: (conv ? ("#" + conv + " · ") : "") + (r.accountLabel || r.maskedKey || ""),
+              run: () => { switchTab("logs"); void window.openTrace(r.id); }
+            });
+          }
+        }
+      }
+      return out;
+    }
+
+    function renderCmdPalette() {
+      const box = $("cmdPaletteList");
+      if (!box) return;
+      const q = $("cmdPaletteInput") ? $("cmdPaletteInput").value : "";
+      cmdItemsActive = buildCmdPaletteItems(q);
+      if (cmdActiveIdx >= cmdItemsActive.length) cmdActiveIdx = 0;
+      if (!cmdItemsActive.length) {
+        box.innerHTML = '<div style="padding:22px;text-align:center;color:var(--fg-muted);font-size:12px;">' + esc(tr("无匹配结果", "No matching commands or records")) + '</div>';
+        return;
+      }
+      const parts = [];
+      let lastGrp = "";
+      cmdItemsActive.forEach((it, idx) => {
+        if (it.grp !== lastGrp) {
+          lastGrp = it.grp;
+          parts.push('<div class="cmd-grp">' + esc(it.grp) + '</div>');
+        }
+        parts.push(
+          '<button type="button" class="cmd-item' + (idx === cmdActiveIdx ? ' is-active' : '') + '" data-click="runCmdPaletteIdx" data-arg="' + idx + '">' +
+            '<span class="cmd-item-l"><span class="cmd-item-title">' + esc(it.title) + '</span></span>' +
+            '<span class="cmd-item-sub mono">' + esc(it.sub || "") + '</span>' +
+          '</button>'
+        );
+      });
+      box.innerHTML = parts.join("");
+    }
+    window.runCmdPaletteIdx = (idxStr) => {
+      const it = cmdItemsActive[Number(idxStr)];
+      window.closeCmdPalette();
+      if (it && typeof it.run === "function") it.run();
+    };
+    window.openCmdPalette = () => {
+      const m = $("cmdPaletteModal");
+      if (!m) return;
+      cmdActiveIdx = 0;
+      if ($("cmdPaletteInput")) $("cmdPaletteInput").value = "";
+      renderCmdPalette();
+      m.classList.add("open");
+      setTimeout(() => { if ($("cmdPaletteInput")) $("cmdPaletteInput").focus(); }, 25);
+    };
+    window.closeCmdPalette = () => {
+      if ($("cmdPaletteModal")) $("cmdPaletteModal").classList.remove("open");
+    };
+    if ($("openCmdPaletteBtn")) $("openCmdPaletteBtn").onclick = window.openCmdPalette;
+    if ($("cmdPaletteInput")) $("cmdPaletteInput").oninput = () => { cmdActiveIdx = 0; renderCmdPalette(); };
+
     document.addEventListener("keydown", (e) => {
+      const appVisible = $("appShell") && $("appShell").style.display !== "none";
+      if (appVisible && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if ($("cmdPaletteModal") && $("cmdPaletteModal").classList.contains("open")) window.closeCmdPalette();
+        else window.openCmdPalette();
+        return;
+      }
+      if ($("cmdPaletteModal") && $("cmdPaletteModal").classList.contains("open")) {
+        if (e.key === "Escape") { e.preventDefault(); window.closeCmdPalette(); return; }
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (cmdItemsActive.length) { cmdActiveIdx = (cmdActiveIdx + 1) % cmdItemsActive.length; renderCmdPalette(); }
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (cmdItemsActive.length) { cmdActiveIdx = (cmdActiveIdx - 1 + cmdItemsActive.length) % cmdItemsActive.length; renderCmdPalette(); }
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          window.runCmdPaletteIdx(String(cmdActiveIdx));
+          return;
+        }
+        return;
+      }
+      const inField = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT" || e.target.isContentEditable);
+      if (appVisible && !inField && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const searchMap = { credentials: "credSearchInput", clientkeys: "ckSearchInput", logs: "logSearchInput", models: "modelSearchInput" };
+        const targetInp = $(searchMap[activeTab]);
+        if (targetInp) { e.preventDefault(); targetInp.focus(); targetInp.select(); return; }
+      }
+      if (openTraceId && !inField && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        if (typeof window.stepTraceDrawer === "function") window.stepTraceDrawer(e.key === "ArrowUp" ? -1 : 1);
+        return;
+      }
       if (e.key !== "Escape") return;
       if ($("uiConfirmModal") && $("uiConfirmModal").classList.contains("open")) {
         if ($("uiConfirmCancelBtn")) $("uiConfirmCancelBtn").click();
@@ -970,19 +1143,24 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
     }
     function updateVersionPill(v) {
       const btn = $("versionPillBtn");
-      if (!btn || !v) return;
-      btn.style.display = "inline-flex";
-      if (v.hasUpdate && v.latestVersion) {
-        btn.className = "version-pill has-update";
-        btn.innerHTML = '<span class="version-pill-dot"></span><span>' + esc(tr("新版本", "New")) + '</span><span class="mono">v' + esc(v.latestVersion) + '</span>';
-      } else {
-        btn.className = "version-pill mono";
-        btn.innerHTML = '<span>v' + esc(v.currentVersion) + '</span>';
-      }
-      btn.onclick = () => {
+      const sideVer = $("sidebarBrandVer");
+      const openModal = () => {
         renderUpdateModal(cachedVersionInfo);
         $("updateModal").classList.add("open");
       };
+      if (sideVer && v) {
+        sideVer.textContent = "v" + v.currentVersion;
+        sideVer.onclick = openModal;
+      }
+      if (!btn || !v) return;
+      if (v.hasUpdate && v.latestVersion) {
+        btn.style.display = "inline-flex";
+        btn.className = "version-pill has-update";
+        btn.innerHTML = '<span class="version-pill-dot"></span><span>' + esc(tr("新版本", "New")) + '</span><span class="mono">v' + esc(v.latestVersion) + '</span>';
+        btn.onclick = openModal;
+      } else {
+        btn.style.display = "none";
+      }
     }
     function renderUpdateModal(v) {
       if (!$("updateModalBody") || !v) return;

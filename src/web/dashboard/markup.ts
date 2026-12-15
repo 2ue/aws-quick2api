@@ -41,7 +41,7 @@ export const DASHBOARD_MARKUP = `
         <div class="brand-row">
           <svg width="22" height="22" style="flex-shrink:0;" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="15" fill="#F4F4F5" stroke="#D4D4D8" stroke-width="2.5"/><path d="M32 12L49 22V42L32 52L15 42V22Z" fill="none" stroke="#18181B" stroke-width="4" stroke-linejoin="round"/><path d="M16 37L29.5 29V35.5L48 25" fill="none" stroke="#18181B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="brand-title">aws-quick-admin</span>
-          <span class="brand-ver mono" id="sidebarBrandVer">v0.1.0</span>
+          <button type="button" class="brand-ver mono" id="sidebarBrandVer" title="查看版本信息与更新">v0.1.0</button>
         </div>
         <nav class="nav-list">
           <button class="nav-item active" data-tab="overview">
@@ -74,6 +74,18 @@ export const DASHBOARD_MARKUP = `
           </button>
         </nav>
       </div>
+      <div class="aside-foot" id="asideRuntimePulse">
+        <div class="pulse-row">
+          <span class="pulse-mem mono" id="pulseMemUptime" title="网关进程内存占用与运行时长">—</span>
+        </div>
+        <div class="pulse-row">
+          <span class="pulse-lane-pill" id="pulseLanePill">Cloud</span>
+        </div>
+        <button type="button" class="cmdk-trigger" id="openCmdPaletteBtn" title="快速跳转页面、搜索账号/密钥或执行常用操作 (⌘K / Ctrl+K)">
+          <span>快速跳转 / 搜索...</span>
+          <kbd class="cmdk-kbd mono">⌘K</kbd>
+        </button>
+      </div>
     </aside>
 
     <div class="main-col">
@@ -102,6 +114,9 @@ export const DASHBOARD_MARKUP = `
       </div>
 
       <div class="workspace">
+        <div class="storage-warn-banner" id="storageWarnBanner" role="alert">
+          <span id="storageWarnText"></span>
+        </div>
 
         <!-- TAB 1: OVERVIEW -->
         <div class="view-pane active" id="pane-overview">
@@ -165,6 +180,7 @@ export const DASHBOARD_MARKUP = `
                   <button data-click="setOvDist" data-arg="routed">实际路由</button>
                   <button data-click="setOvDist" data-arg="account">按账号</button>
                   <button data-click="setOvDist" data-arg="key">按子密钥</button>
+                  <button id="ovDistIpBtn" data-click="setOvDist" data-arg="ip">按 IP</button>
                 </div>
               </div>
               <div class="ov-chart" id="ovDonut"></div>
@@ -178,10 +194,13 @@ export const DASHBOARD_MARKUP = `
           <div class="panel-box" id="ovAnomaliesPanel">
             <div class="panel-hdr">
               <div>
-                <h2>上游异常观测</h2>
+                <h2 id="ovAnomTitle">上游异常观测</h2>
                 <p>零明文聚合统计近 1h / 24h 协议拦截、自愈重试、空响应与粘性逃生，用于快速定位上游变化</p>
               </div>
-              <span class="tag anom-badge" id="ovAnomBadge">近 1h 0 · 24h 0</span>
+              <div class="anom-hdr-right">
+                <span class="tag anom-badge" id="ovAnomBadge">近 1h 0 · 24h 0</span>
+                <button type="button" class="btn-xs btn-ghost" id="ovAnomToggleBtn" style="display:none;">展开</button>
+              </div>
             </div>
             <div class="anom-grid" id="ovAnomaliesGrid"></div>
           </div>
@@ -259,10 +278,14 @@ export const DASHBOARD_MARKUP = `
                 <button type="button" class="btn-danger" id="clearLogsBtn">清空</button>
               </div>
             </div>
+            <div class="quick-chips-bar" id="logQuickChipsBar">
+              <div class="quick-chips-left" id="logQuickChips"></div>
+              <div class="quick-chips-meta mono" id="logSliceMetrics"></div>
+            </div>
             <div class="batch-bar">
               <div class="batch-bar-row">
                 <div class="batch-bar-group">
-                  <input id="logSearchInput" type="text" placeholder="搜模型 / #会话 / 客户端 / UA..." style="width:235px;" />
+                  <input id="logSearchInput" type="text" placeholder="搜模型 / IP / 错误 / #会话 / 客户端..." style="width:245px;" />
                   <select id="logAccountFilter" style="min-width:165px;">
                     <option value="all">全部执行账号</option>
                   </select>
@@ -341,6 +364,9 @@ export const DASHBOARD_MARKUP = `
                 </div>
                 <button class="btn-solid" data-open-add-modal>+ 添加凭证</button>
               </div>
+            </div>
+            <div class="quick-chips-bar" id="credQuickChipsBar">
+              <div class="quick-chips-left" id="credQuickChips"></div>
             </div>
             <div class="batch-bar" id="credBatchBar">
               <div class="batch-bar-row" id="credFilterRow">
@@ -432,10 +458,17 @@ export const DASHBOARD_MARKUP = `
                 <button class="btn-solid" id="openCreateCkModalBtn">+ 创建网关子密钥</button>
               </div>
             </div>
+            <div class="quick-chips-bar" id="ckQuickChipsBar">
+              <div class="quick-chips-left" id="ckQuickChips"></div>
+            </div>
             <div class="batch-bar" id="ckFilterBar">
               <div class="batch-bar-row" id="ckFilterRow">
                 <div class="batch-bar-group">
-                  <input id="ckSearchInput" type="text" placeholder="搜名称 / Token / 分组..." style="width:220px;" />
+                  <input id="ckSearchInput" type="text" placeholder="搜名称 / Token / 分组..." style="width:210px;" />
+                  <select id="ckGroupFilter" data-clear-default="all">
+                    <option value="all">全部分组</option>
+                    <option value="__ungrouped__">全局凭证池</option>
+                  </select>
                   <select id="ckStatusFilter" data-clear-default="all">
                     <option value="all">全部状态</option>
                     <option value="active">正常可用</option>
@@ -520,7 +553,11 @@ export const DASHBOARD_MARKUP = `
                 </div>
                 <pre class="code-block mono" id="snippetClaude">加载中...</pre>
               </div>
-              <div id="ckPaneTest" style="display:none;flex-direction:column;gap:12px;">
+              <div id="ckPaneTest" style="display:none;flex-direction:column;gap:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span class="pill">管理员直测（不计入子密钥限流与白名单）</span>
+                  <div class="pg-metrics-row mono" id="pgMetricsRow"></div>
+                </div>
                 <div style="display:flex;gap:10px;flex-wrap:wrap;">
                   <select id="pgModel" style="min-width:240px;" class="mono">
                     <option value="quick-balanced">quick-balanced</option>
@@ -582,10 +619,11 @@ export const DASHBOARD_MARKUP = `
                     <th>显示名称</th>
                     <th>模型定位</th>
                     <th>支持调节参数</th>
+                    <th class="num-col">今日用量</th>
                   </tr>
                 </thead>
                 <tbody id="modelsManageBody">
-                  <tr><td colspan="6" style="text-align:center;color:var(--fg-muted);padding:24px;">点击左侧菜单自动加载实时模型目录...</td></tr>
+                  <tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:24px;">点击左侧菜单自动加载实时模型目录...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -744,12 +782,27 @@ export const DASHBOARD_MARKUP = `
                   <p>有效期内同会话复用同一账号续聊（热缓存更快）；原账号受限时自动切往其他健康账号。</p>
                 </div>
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                  <span class="pill" id="affinityCountBadge" title="当前内存中固定复用账号的活跃对话数">0 条绑定</span>
+                  <button type="button" class="aff-badge-btn" id="affinityCountBadge" aria-expanded="false" title="点击展开查看当前内存中固定复用账号的活跃对话明细">0 条绑定</button>
                   <button type="button" class="btn-xs" id="clearAffinityBtn">清空绑定</button>
                   <span class="bulk-sep"></span>
                   <label for="cfgAffinityTtl" style="font-size:12px;color:var(--fg-muted);white-space:nowrap;">保留时长(秒):</label>
                   <input id="cfgAffinityTtl" type="number" min="60" max="86400" style="width:84px;" class="mono" />
                   <label class="switch"><input type="checkbox" id="cfgAffinityEnabled" aria-label="开启粘性会话" /><span class="slider"></span></label>
+                </div>
+              </div>
+              <div class="aff-inspector" id="affinityInspectorBox">
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>会话指纹</th>
+                        <th>绑定账号</th>
+                        <th class="num-col">命中次数</th>
+                        <th class="num-col">剩余 TTL</th>
+                      </tr>
+                    </thead>
+                    <tbody id="affinityInspectorBody"></tbody>
+                  </table>
                 </div>
               </div>
 
@@ -772,16 +825,35 @@ export const DASHBOARD_MARKUP = `
   <div class="drawer-mask" id="traceDrawer" role="dialog" aria-modal="true" aria-labelledby="drTitle" data-click-self="closeTraceDrawer">
     <div class="drawer-panel">
       <div class="drawer-hdr">
-        <div>
+        <div style="min-width:0;flex:1;">
           <div style="font-weight:600;font-size:14px;" id="drTitle">请求诊断（仅元数据）</div>
-          <div class="mono" style="font-size:11px;color:var(--fg-muted);" id="drSubtitle">—</div>
+          <div class="mono" style="font-size:11px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="drSubtitle">—</div>
         </div>
-        <div style="display:flex;gap:6px;">
-          <button class="btn-xs" id="drRefreshBtn">刷新详情</button>
-          <button class="btn-xs btn-ghost" aria-label="关闭诊断抽屉" data-click="closeTraceDrawer">✕ 关闭</button>
+        <div style="display:flex;gap:5px;flex-shrink:0;align-items:center;">
+          <button type="button" class="btn-xs" id="drPrevBtn" title="上一条请求 (↑)">‹</button>
+          <button type="button" class="btn-xs" id="drNextBtn" title="下一条请求 (↓)">›</button>
+          <button type="button" class="btn-xs" id="drCopyDiagBtn" title="复制结构化诊断信息">复制诊断</button>
+          <button type="button" class="btn-xs" id="drRefreshBtn">刷新</button>
+          <button type="button" class="btn-xs btn-ghost" aria-label="关闭诊断抽屉" data-click="closeTraceDrawer">✕</button>
         </div>
       </div>
       <div class="drawer-body" id="drBody"></div>
+    </div>
+  </div>
+
+  <!-- Global Cmd+K Command Palette -->
+  <div class="cmd-mask" id="cmdPaletteModal" role="dialog" aria-modal="true" aria-label="命令面板" data-click-self="closeCmdPalette">
+    <div class="cmd-box">
+      <div class="cmd-input-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="cmdPaletteInput" class="cmd-input" type="text" placeholder="搜索页面、账号、子密钥、日志或操作..." autocomplete="off" />
+        <kbd class="cmdk-kbd mono">ESC</kbd>
+      </div>
+      <div class="cmd-list" id="cmdPaletteList"></div>
+      <div class="cmd-foot">
+        <span>↑↓ 导航 · Enter 执行 · Esc 关闭</span>
+        <span class="mono">⌘K / Ctrl+K</span>
+      </div>
     </div>
   </div>
 

@@ -22,6 +22,75 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     });
     window.__vscrollRegistry.logs = logsVirtualizer;
     let lastLogsRenderSig = "";
+    let lastFilteredLogsCache = [];
+
+    function renderLogQuickChips(filteredList) {
+      const box = $("logQuickChips");
+      const meta = $("logSliceMetrics");
+      if (box) {
+        const curType = $("logFilterSelect") ? $("logFilterSelect").value : "all";
+        let cntRun = 0, cntErr = 0, cntRec = 0, cntTools = 0, cntThink = 0;
+        for (let i = 0; i < logsCache.length; i++) {
+          const r = logsCache[i];
+          if (r.status === "running") cntRun++;
+          if (r.status === "error" && Number(r.httpStatus) !== 499) cntErr++;
+          if ((Array.isArray(r.recoveryEvents) && r.recoveryEvents.length > 0) || Number(r.accountFailoverCount || 0) > 0) cntRec++;
+          if (r.emittedToolCallsCount > 0 || r.execMode === "parked_tool_resume") cntTools++;
+          if (r.hasThinking) cntThink++;
+        }
+        const defs = [
+          { key: "all", zh: "全部", en: "All", cnt: logsCache.length, dot: "" },
+          { key: "running", zh: "生成中", en: "Running", cnt: cntRun, dot: "var(--warn)", hideZero: true },
+          { key: "error", zh: "异常报错", en: "Errors", cnt: cntErr, dot: "var(--err)", cls: "is-err", hideZero: false },
+          { key: "recovered", zh: "自愈/切号", en: "Recovered", cnt: cntRec, dot: "var(--warn)", cls: "is-warn", hideZero: true },
+          { key: "tools", zh: "工具调用", en: "Tools", cnt: cntTools, dot: "#3b82f6", hideZero: true },
+          { key: "thinking", zh: "深度思考", en: "Thinking", cnt: cntThink, dot: "#8b5cf6", hideZero: true },
+        ];
+        box.innerHTML = defs
+          .filter((d) => !d.hideZero || d.cnt > 0 || curType === d.key)
+          .map((d) =>
+            '<button type="button" class="qchip' + (curType === d.key ? ' active' : (d.cls && d.cnt > 0 ? ' ' + d.cls : '')) + '" data-click="clickLogQuickChip" data-arg="' + esc(d.key) + '">' +
+              (d.dot ? '<span class="qchip-dot" style="background:' + d.dot + ';"></span>' : '') +
+              '<span>' + esc(tr(d.zh, d.en)) + '</span><span class="qchip-cnt mono">' + d.cnt + '</span>' +
+            '</button>'
+          ).join("");
+      }
+      if (meta) {
+        const list = Array.isArray(filteredList) ? filteredList : [];
+        if (!list.length) { meta.textContent = ""; return; }
+        let okN = 0, doneN = 0, cacheHits = 0, cacheDen = 0;
+        const ttfts = [], durs = [];
+        for (let i = 0; i < list.length; i++) {
+          const r = list[i];
+          if (r.status !== "running") {
+            doneN++;
+            if (r.status !== "error" || Number(r.httpStatus) === 499) okN++;
+          }
+          if (Number.isFinite(Number(r.ttftMs)) && Number(r.ttftMs) > 0) ttfts.push(Number(r.ttftMs));
+          if (Number.isFinite(Number(r.durationMs)) && Number(r.durationMs) > 0) durs.push(Number(r.durationMs));
+          const m = r.metrics || {};
+          const cr = Number(m.cacheReadTokens || 0);
+          const inp = Number(m.inputTokens || 0) + cr + Number(m.cacheWriteTokens || 0);
+          if (inp > 0) { cacheHits += cr; cacheDen += inp; }
+        }
+        const parts = [];
+        if (doneN > 0) parts.push(tr("成功 ", "OK ") + ((okN / doneN) * 100).toFixed(0) + "%");
+        if (ttfts.length) parts.push(tr("首包 ", "TTFT ") + (ttfts.reduce((a, b) => a + b, 0) / ttfts.length / 1000).toFixed(1) + "s");
+        if (durs.length >= 2) {
+          durs.sort((a, b) => a - b);
+          parts.push("P95 " + (durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] / 1000).toFixed(1) + "s");
+        }
+        if (cacheDen > 0) parts.push(tr("缓存 ", "Cache ") + Math.round((cacheHits / cacheDen) * 100) + "%");
+        meta.textContent = parts.join(" · ");
+      }
+    }
+    window.clickLogQuickChip = (key) => {
+      if ($("logFilterSelect")) {
+        $("logFilterSelect").value = key || "all";
+        if (typeof syncSelectUi === "function") syncSelectUi($("logFilterSelect"));
+      }
+      renderLogsTable({ resetScroll: true });
+    };
 
     function renderLogsTable(opts) {
       const accFilter = $("logAccountFilter").value;
@@ -44,11 +113,19 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         if (typeFilter === "aborted" && !(r.status === "error" && Number(r.httpStatus) === 499)) return false;
         if (kw) {
           const conv = String((r.fingerprint && r.fingerprint.conversation) || "").toLowerCase();
-          const hay = (r.requestedModel + " " + (r.accountLabel || "") + " " + (r.accountGroup || "") + " " + (r.maskedKey || "") + " " + (r.clientKeyName || "") + " " + (r.client || "") + " " + (r.userAgent || "") + (conv ? (" " + conv + " #" + conv) : "")).toLowerCase();
+          const routed = String((r.metrics && r.metrics.resolvedModel) || "");
+          const hay = (
+            (r.id || "") + " " + (r.requestedModel || "") + " " + routed + " " + (r.protocol || "") + " " +
+            (r.accountLabel || "") + " " + (r.accountGroup || "") + " " + (r.maskedKey || "") + " " +
+            (r.clientKeyName || "") + " " + (r.clientIp || "") + " " + (r.client || "") + " " +
+            (r.userAgent || "") + " " + (r.errorMessage || "") + (conv ? (" " + conv + " #" + conv) : "")
+          ).toLowerCase();
           if (!hay.includes(kw)) return false;
         }
         return true;
       });
+      lastFilteredLogsCache = filtered;
+      renderLogQuickChips(filtered);
       $("navLogCount").textContent = logsCache.length;
       const logFilterActive = accFilter !== "all" || typeFilter !== "all" || kw.length > 0;
       if ($("logResetFiltersBtn")) $("logResetFiltersBtn").style.display = logFilterActive ? "inline-flex" : "none";
@@ -87,6 +164,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           isRunning: r.status === "running",
           isError: r.status === "error",
           httpStatus: r.status === "error" ? r.httpStatus : 200,
+          errorMessage: r.errorMessage || "",
           requestedModel: r.requestedModel,
           routedModel: m.resolvedModel,
           protocol: r.protocol,
@@ -193,15 +271,78 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       await window.openTrace(openTraceId);
       notify(tr("已刷新请求详情。", "Request detail refreshed."));
     };
+    window.stepTraceDrawer = (delta) => {
+      const list = lastFilteredLogsCache.length ? lastFilteredLogsCache : logsCache;
+      if (!openTraceId || !list.length) return;
+      const idx = list.findIndex((r) => r.id === openTraceId);
+      if (idx < 0) return;
+      const nextIdx = idx + delta;
+      if (nextIdx >= 0 && nextIdx < list.length) {
+        void window.openTrace(list[nextIdx].id);
+      }
+    };
+    if ($("drPrevBtn")) $("drPrevBtn").onclick = () => window.stepTraceDrawer(-1);
+    if ($("drNextBtn")) $("drNextBtn").onclick = () => window.stepTraceDrawer(1);
+    if ($("drCopyDiagBtn")) {
+      $("drCopyDiagBtn").onclick = () => {
+        const d = openTraceDetail;
+        if (!d) return;
+        const m = d.metrics || {};
+        const lines = [
+          "Trace: " + d.id + " (" + d.startedAt + ")",
+          "Model: " + d.requestedModel + (m.resolvedModel ? (" -> " + m.resolvedModel) : "") + (d.agentMode ? (" [" + d.agentMode + "]") : ""),
+          "Status: " + (d.status === "running" ? "running" : ("HTTP " + d.httpStatus)) + " | Stop: " + (d.stopReason || "—"),
+          "Timing: TTFT " + (d.ttftMs != null ? (d.ttftMs / 1000).toFixed(2) + "s" : "—") + " / Total " + (d.durationMs != null ? (d.durationMs / 1000).toFixed(2) + "s" : "—"),
+          "Tokens: in=" + (m.inputTokens || 0) + " cache_read=" + (m.cacheReadTokens || 0) + " cache_write=" + (m.cacheWriteTokens || 0) + " out=" + (m.outputTokens || 0) + " reasoning=" + (m.reasoningTokens || 0),
+          "Account: " + (d.accountLabel || d.maskedKey || "—") + " | Mode: " + (d.execMode || "—") + " | Client: " + (d.client || "—") + " (" + (d.clientKeyName || "—") + ")",
+          ...(Array.isArray(d.recoveryEvents) && d.recoveryEvents.length ? ["Recoveries: " + d.recoveryEvents.join(", ")] : []),
+          ...(d.errorMessage ? ["Error: " + d.errorMessage] : []),
+        ];
+        void window.copyWithFeedback($("drCopyDiagBtn"), lines.join("\\n"), tr("已复制结构化诊断信息。", "Diagnostics copied."));
+      };
+    }
 
     function renderDrawerContent() {
       const d = openTraceDetail;
       if (!d) return;
+      const list = lastFilteredLogsCache.length ? lastFilteredLogsCache : logsCache;
+      const curIdx = list.findIndex((r) => r.id === d.id);
+      if ($("drPrevBtn")) $("drPrevBtn").disabled = curIdx <= 0;
+      if ($("drNextBtn")) $("drNextBtn").disabled = curIdx < 0 || curIdx >= list.length - 1;
       const m = d.metrics || {};
-      const dur = d.durationMs != null ? (d.durationMs / 1000).toFixed(2) + "s" : tr("进行中", "Running");
-      const ttft = d.ttftMs != null ? (d.ttftMs / 1000).toFixed(2) + "s" : "—";
+      const durMs = Number(d.durationMs);
+      const ttftMs = Number(d.ttftMs);
+      const dur = Number.isFinite(durMs) && d.durationMs != null ? (durMs / 1000).toFixed(2) + "s" : tr("进行中", "Running");
+      const ttft = Number.isFinite(ttftMs) && d.ttftMs != null ? (ttftMs / 1000).toFixed(2) + "s" : "—";
       $("drTitle").textContent = d.requestedModel + " · " + (d.status === "running" ? tr("生成中...", "Running...") : ("HTTP " + d.httpStatus));
-      $("drSubtitle").textContent = d.id + " · " + new Date(d.startedAt).toLocaleString() + " · " + (d.accountLabel || d.maskedKey || "—") + (d.clientIp ? " · IP " + d.clientIp : "");
+      $("drSubtitle").innerHTML =
+        '<span class="copy-chip" data-click="copyChipText" data-pass="1" data-copy="' + esc(d.id) + '" title="' + esc(tr("点击复制请求 ID", "Click to copy Trace ID")) + '">' + esc(d.id) + '</span>' +
+        ' · ' + esc(fmtLocalDateTime(d.startedAt)) + ' · ' + esc(d.accountLabel || d.maskedKey || "—") + (d.clientIp ? (' · IP ' + esc(d.clientIp)) : '');
+
+      let waterfallHtml = "";
+      if (Number.isFinite(durMs) && durMs > 0) {
+        const clampedTtft = Number.isFinite(ttftMs) && ttftMs > 0 ? Math.min(durMs, ttftMs) : 0;
+        const genMs = Math.max(0, durMs - clampedTtft);
+        const ttftPct = Math.round((clampedTtft / durMs) * 100);
+        const genPct = 100 - ttftPct;
+        const outTok = Number(m.outputTokens || 0);
+        const tps = outTok > 0 && genMs >= 80 ? Math.round((outTok / genMs) * 1000) : 0;
+        waterfallHtml =
+          '<div class="wf-card">' +
+            '<div class="wf-head">' +
+              '<span>' + esc(tr("耗时分布瀑布图", "Latency Waterfall")) + '</span>' +
+              '<span class="mono">' + esc(tr("总耗时 ", "Total ") + dur + (tps > 0 ? (" · ~" + fmt(tps) + " tok/s") : "")) + '</span>' +
+            '</div>' +
+            '<div class="wf-bar">' +
+              (ttftPct > 0 ? '<div class="wf-seg-ttft" style="width:' + ttftPct + '%;"></div>' : '') +
+              (genPct > 0 ? '<div class="wf-seg-gen" style="width:' + genPct + '%;"></div>' : '') +
+            '</div>' +
+            '<div class="wf-legend mono">' +
+              '<span><span class="wf-sw" style="background:#3b82f6;"></span>' + esc(tr("首包等待 ", "TTFT ") + ttft + " (" + ttftPct + "%)") + '</span>' +
+              '<span><span class="wf-sw" style="background:#10b981;"></span>' + esc(tr("流式生成 ", "Gen ") + (genMs / 1000).toFixed(2) + "s (" + genPct + "%)") + '</span>' +
+            '</div>' +
+          '</div>';
+      }
 
       const sentChars = d.upstreamSentChars || 0;
       const totalChars = d.transcriptTotalChars || 0;
@@ -289,10 +430,18 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         return "";
       };
 
+      const extraTokParts = [
+        tr('新发入 ', 'In ') + fmtTok(m.inputTokens),
+        tr('缓存读 ', 'Cache ') + fmtTok(m.cacheReadTokens),
+        ...(Number(m.cacheWriteTokens || 0) > 0 ? [tr('缓写 ', 'Write ') + fmtTok(m.cacheWriteTokens)] : []),
+        tr('输出 ', 'Out ') + fmtTok(m.outputTokens),
+        ...(Number(m.reasoningTokens || 0) > 0 ? [tr('思考 ', 'Reason ') + fmtTok(m.reasoningTokens)] : []),
+      ];
       $("drBody").innerHTML =
+        waterfallHtml +
         '<div class="kv-grid">' +
-          '<div class="kv-item"><span>' + esc(tr('执行模式 & 网络实发', 'Execution Mode & Payload')) + '</span><strong>' + esc(execModeLabel(d.execMode)) + '</strong><span style="margin-top:2px;">' + esc(savedNote) + '</span></div>' +
-          '<div class="kv-item"><span>' + esc(tr('首包 TTFT / 总耗时 & Tokens', 'TTFT / Total & Tokens')) + '</span><strong class="mono">' + ttft + ' / ' + dur + '</strong><span class="mono" style="margin-top:2px;">' + esc(tr('新发入 ', 'In ')) + fmtTok(m.inputTokens) + esc(tr(' · 缓存读 ', ' · Cache ')) + fmtTok(m.cacheReadTokens) + esc(tr(' · 输出 ', ' · Out ')) + fmtTok(m.outputTokens) + '</span></div>' +
+          '<div class="kv-item"><span>' + esc(tr('执行模式 & 网络实发', 'Execution Mode & Payload')) + '</span><strong>' + esc(execModeLabel(d.execMode) + (d.agentMode ? (' · ' + d.agentMode) : '')) + '</strong><span style="margin-top:2px;">' + esc(savedNote) + '</span></div>' +
+          '<div class="kv-item"><span>' + esc(tr('首包 TTFT / 总耗时 & Tokens', 'TTFT / Total & Tokens')) + '</span><strong class="mono">' + ttft + ' / ' + dur + '</strong><span class="mono" style="margin-top:2px;">' + esc(extraTokParts.join(' · ')) + '</span></div>' +
           ctxRowHtml +
           row(esc(tr('调用 Key / 账号分组', 'Client Key / Account Group')), esc(d.clientKeyName || '—') + ' / ' + esc(d.accountGroup || tr('全局凭证池（未分组）', 'Global Pool (Ungrouped)'))) +
           row(esc(tr('消息数 / 附图', 'Messages / Images')), fmt(d.messageCount || 0) + ' / ' + fmt(d.imageCount || 0)) +
@@ -407,18 +556,39 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
 
       $("modelSelectAllCb").checked = filtered.length > 0 && filtered.every((m) => selectedModelIds.has(m.id));
 
+      const modelUsageMap = new Map();
+      const byModelArr = (lastOverviewData && Array.isArray(lastOverviewData.byModel)) ? lastOverviewData.byModel : [];
+      for (let i = 0; i < byModelArr.length; i++) {
+        const u = byModelArr[i];
+        if (u && u.name) modelUsageMap.set(String(u.name).toLowerCase(), u);
+      }
+
       $("modelsManageBody").innerHTML = filtered.length ? filtered.map((m) => {
         const checked = selectedModelIds.has(m.id) ? "checked" : "";
-        const paramsStr = (m.parameters || []).length ? m.parameters.join(", ") : "—";
+        let paramsHtml = '<span style="color:var(--fg-faint);">—</span>';
+        if (Array.isArray(m.parameterSpecs) && m.parameterSpecs.length) {
+          paramsHtml = '<div class="effort-chips">' + m.parameterSpecs.map((sp) => {
+            const vals = Array.isArray(sp.values) ? sp.values : [];
+            return '<span style="font-size:10.5px;color:var(--fg-faint);margin-right:2px;">' + esc(sp.id) + ':</span>' +
+              vals.map((v) => '<span class="effort-chip mono">' + esc(v) + '</span>').join("");
+          }).join(" ") + '</div>';
+        } else if ((m.parameters || []).length) {
+          paramsHtml = '<span class="mono" style="color:var(--fg-muted);">' + esc(m.parameters.join(", ")) + '</span>';
+        }
+        const mu = modelUsageMap.get(String(m.id || "").toLowerCase());
+        const usageHtml = mu && (mu.requests > 0 || mu.totalTokens > 0)
+          ? '<span class="mono" style="color:var(--fg);">' + fmt(mu.requests) + tr(" 次", " reqs") + '</span><span class="mono" style="color:var(--fg-muted);margin-left:6px;">' + fmtTokCompact(mu.totalTokens) + '</span>'
+          : '<span style="color:var(--fg-faint);">—</span>';
         return '<tr class="' + (!m.enabled ? 'row-disabled' : '') + '">' +
           '<td><input type="checkbox" ' + checked + ' data-change="toggleModelSelect" data-arg="' + esc(m.id) + '" /></td>' +
           '<td><label class="switch"><input type="checkbox" ' + (m.enabled ? 'checked' : '') + ' data-change="toggleSingleModel" data-arg="' + esc(m.id) + '" /><span class="slider"></span></label></td>' +
-          '<td class="mono" style="font-weight:500;">' + esc(m.id) + '</td>' +
+          '<td><span class="mono copy-chip" style="font-weight:500;padding:2px 5px;margin-left:-5px;" data-click="copyChipText" data-pass="1" data-copy="' + esc(m.id) + '" title="' + esc(tr("点击复制模型 ID", "Click to copy model ID")) + '">' + esc(m.id) + '</span></td>' +
           '<td>' + esc(m.displayName) + '</td>' +
           '<td style="color:var(--fg-muted);font-size:12px;">' + esc(modelRoleLabel(m.id)) + '</td>' +
-          '<td class="mono" style="color:var(--fg-muted);">' + esc(paramsStr) + '</td>' +
+          '<td>' + paramsHtml + '</td>' +
+          '<td class="num-col">' + usageHtml + '</td>' +
         '</tr>';
-      }).join("") : '<tr><td colspan="6" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
+      }).join("") : '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
       renderModelAliasesRef();
     }
 
@@ -471,7 +641,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       tbody.innerHTML = rows.map((r) => (
         '<tr>' +
           '<td class="mono" style="font-weight:500;">' + esc(r.target) + '</td>' +
-          '<td><div class="alias-chips">' + r.aliases.map((a) => '<span class="alias-chip">' + esc(a) + '</span>').join("") + '</div></td>' +
+          '<td><div class="alias-chips">' + r.aliases.map((a) => '<span class="alias-chip copy-chip" data-click="copyChipText" data-pass="1" data-copy="' + esc(a) + '" title="' + esc(tr("点击复制别名", "Click to copy alias")) + '">' + esc(a) + '</span>').join("") + '</div></td>' +
           '<td style="color:var(--fg-muted);font-size:12px;">' + esc(r.note) + '</td>' +
         '</tr>'
       )).join("");
@@ -735,18 +905,28 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       } catch (e) { notify(e.message, true); }
     }
 
-    window.copyCkToken = async (id) => {
+    window.copyCkToken = async (elOrId) => {
+      const btnEl = (elOrId && typeof elOrId === "object" && elOrId.dataset) ? elOrId : null;
+      const id = btnEl ? btnEl.dataset.arg : String(elOrId || "");
+      if (!id) return;
       try {
-        const res = await api("/v1/admin/client-keys/" + id + "/reveal");
+        let token = ckRevealedCache[id] || "";
+        if (!token) {
+          const res = await api("/v1/admin/client-keys/" + id + "/reveal");
+          token = res.token || "";
+          if (token) ckRevealedCache[id] = token;
+        }
         const found = clientKeysCache.find((k) => k.id === id);
-        const copied = await copyPlainText(res.token);
-        if (copied) {
-          notify(tr("已复制网关密钥 「", "Copied token for '") + (found ? found.name : id) + tr("」 的完整 Token！", "'!"));
-        } else {
+        const copied = await window.copyWithFeedback(
+          btnEl,
+          token,
+          tr("已复制网关密钥 「", "Copied token for '") + (found ? found.name : id) + tr("」 的完整 Token！", "'!")
+        );
+        if (!copied) {
           await uiPrompt({
             title: tr("复制完整网关密钥", "Copy Gateway Key"),
             desc: tr("浏览器剪贴板受限，请直接复制下方完整密钥：", "Clipboard restricted. Copy the full token below:"),
-            value: res.token,
+            value: token,
             okText: tr("关闭", "Close")
           });
         }
@@ -885,13 +1065,53 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       }
     }
 
+    function renderCkQuickChips() {
+      const box = $("ckQuickChips");
+      if (!box) return;
+      const curSt = $("ckStatusFilter") ? $("ckStatusFilter").value : "all";
+      let cntAct = 0, cntExp = 0, cntDis = 0, cntExh = 0;
+      for (let i = 0; i < clientKeysCache.length; i++) {
+        const k = clientKeysCache[i];
+        if (!k) continue;
+        if (k.isExpired) cntExp++;
+        if (!k.enabled) cntDis++;
+        if (k.isQuotaExhausted) cntExh++;
+        if (k.enabled && !k.isExpired && !k.isQuotaExhausted) cntAct++;
+      }
+      const defs = [
+        { key: "all", zh: "全部", en: "All", cnt: clientKeysCache.length, dot: "" },
+        { key: "active", zh: "正常可用", en: "Active", cnt: cntAct, dot: "var(--ok)" },
+        { key: "expired", zh: "已过期", en: "Expired", cnt: cntExp, dot: "var(--err)", cls: "is-err", hideZero: true },
+        { key: "disabled", zh: "已停用", en: "Disabled", cnt: cntDis, dot: "var(--fg-faint)", hideZero: true },
+        { key: "exhausted", zh: "次数耗尽", en: "Exhausted", cnt: cntExh, dot: "var(--warn)", cls: "is-warn", hideZero: true },
+      ];
+      box.innerHTML = defs
+        .filter((d) => !d.hideZero || d.cnt > 0 || curSt === d.key)
+        .map((d) =>
+          '<button type="button" class="qchip' + (curSt === d.key ? ' active' : (d.cls && d.cnt > 0 ? ' ' + d.cls : '')) + '" data-click="clickCkQuickChip" data-arg="' + esc(d.key) + '">' +
+            (d.dot ? '<span class="qchip-dot" style="background:' + d.dot + ';"></span>' : '') +
+            '<span>' + esc(tr(d.zh, d.en)) + '</span><span class="qchip-cnt mono">' + d.cnt + '</span>' +
+          '</button>'
+        ).join("");
+    }
+    window.clickCkQuickChip = (key) => {
+      if ($("ckStatusFilter")) {
+        $("ckStatusFilter").value = key || "all";
+        if (typeof syncSelectUi === "function") syncSelectUi($("ckStatusFilter"));
+      }
+      renderClientKeysTable({ resetScroll: true });
+    };
+
     function getFilteredClientKeys() {
       const kw = ($("ckSearchInput") ? $("ckSearchInput").value : "").trim().toLowerCase();
+      const grpFilter = $("ckGroupFilter") ? $("ckGroupFilter").value : "all";
       const stFilter = $("ckStatusFilter") ? $("ckStatusFilter").value : "all";
       const sortBy = $("ckSortFilter") ? $("ckSortFilter").value : "default";
       let list = clientKeysCache;
-      if (kw || (stFilter && stFilter !== "all")) {
+      if (kw || (grpFilter && grpFilter !== "all") || (stFilter && stFilter !== "all")) {
         list = clientKeysCache.filter((k) => {
+          if (grpFilter === "__ungrouped__" && k.accountGroup) return false;
+          if (grpFilter && grpFilter.startsWith("group:") && (k.accountGroup || "") !== grpFilter.slice(6)) return false;
           if (stFilter === "active" && (!k.enabled || k.isExpired || k.isQuotaExhausted)) return false;
           if (stFilter === "expired" && !k.isExpired) return false;
           if (stFilter === "disabled" && k.enabled) return false;
@@ -943,10 +1163,12 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
 
     function renderClientKeysTable(opts) {
       updateCkPurgeBtnState();
+      renderCkQuickChips();
       const kw = ($("ckSearchInput") ? $("ckSearchInput").value : "").trim();
+      const grpFilter = $("ckGroupFilter") ? $("ckGroupFilter").value : "all";
       const stFilter = $("ckStatusFilter") ? $("ckStatusFilter").value : "all";
       const sortBy = $("ckSortFilter") ? $("ckSortFilter").value : "default";
-      const filterActive = kw.length > 0 || (stFilter && stFilter !== "all") || (sortBy && sortBy !== "default");
+      const filterActive = kw.length > 0 || (grpFilter && grpFilter !== "all") || (stFilter && stFilter !== "all") || (sortBy && sortBy !== "default");
       const filtered = getFilteredClientKeys();
 
       if (selectedCkIds.size > 0) {
@@ -1030,7 +1252,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           '<td><input type="checkbox" ' + ckChecked + ' data-change="toggleCkSelect" data-arg="' + esc(k.id) + '" aria-label="' + esc(tr("选择子密钥 ", "Select ") + (k.name || k.id)) + '" /></td>' +
           '<td><label class="switch"><input type="checkbox" ' + (k.enabled ? 'checked' : '') + ' data-change="toggleCkEnabled" data-arg="' + esc(k.id) + '" /><span class="slider"></span></label></td>' +
           '<td><div class="ck-name-wrap"><span class="ck-name-text" title="' + esc(k.name) + '">' + esc(k.name) + '</span>' + (nameTags ? '<div class="ck-name-tags">' + nameTags + '</div>' : '') + '</div></td>' +
-          '<td><span class="mono" style="cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px;" title="' + esc(tr('点击在下方回显真实接入示例', 'Click to load real connect snippets below')) + '" data-click="selectCkForConnect" data-arg="' + esc(k.id) + '">' + esc(k.maskedToken) + '</span> <button class="btn-xs" style="margin-left:4px;" data-click="copyCkToken" data-arg="' + esc(k.id) + '">' + esc(tr('复制', 'Copy')) + '</button></td>' +
+          '<td><span class="mono" style="cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px;" title="' + esc(tr('点击在下方回显真实接入示例', 'Click to load real connect snippets below')) + '" data-click="selectCkForConnect" data-arg="' + esc(k.id) + '">' + esc(k.maskedToken) + '</span> <button class="btn-xs" style="margin-left:4px;" data-click="copyCkToken" data-pass="1" data-arg="' + esc(k.id) + '">' + esc(tr('复制', 'Copy')) + '</button></td>' +
           '<td>' + scopeHtml + '</td>' +
           '<td>' + limitHtml + '</td>' +
           '<td class="num-col mono" title="' + esc(ckTokTip) + '"><div class="cell-stack align-right">' +
@@ -1096,7 +1318,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         });
         const cnt = Number(res && res.affectedCount != null ? res.affectedCount : ids.length);
         selectedCkIds.clear();
-        if (action === "enable") notify(tr("已批量启用 " + cnt + " 把子密钥。", "Enabled " + cnt + " sub-key(s)."));
+        if (cnt === 0) notify(tr("所选密钥均已处于目标状态（无变更）。", "Selected sub-keys were already in the target state (no changes)."));
+        else if (action === "enable") notify(tr("已批量启用 " + cnt + " 把子密钥。", "Enabled " + cnt + " sub-key(s)."));
         else if (action === "disable") notify(tr("已批量停用 " + cnt + " 把子密钥。", "Disabled " + cnt + " sub-key(s)."));
         else notify(tr("已批量删除 " + cnt + " 把子密钥。", "Deleted " + cnt + " sub-key(s)."));
         if (!applyClientKeysResponse(res)) await loadClientKeys();
@@ -1111,6 +1334,10 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     if ($("ckBatchDeleteBtn")) $("ckBatchDeleteBtn").onclick = () => void runCkBatchAction("delete");
 
     if ($("ckSearchInput")) $("ckSearchInput").oninput = debounceFn(() => renderClientKeysTable({ resetScroll: true }), 120);
+    if ($("ckGroupFilter")) $("ckGroupFilter").onchange = () => {
+      if (typeof syncSelectUi === "function") syncSelectUi($("ckGroupFilter"));
+      renderClientKeysTable({ resetScroll: true });
+    };
     if ($("ckStatusFilter")) $("ckStatusFilter").onchange = () => {
       if (typeof syncSelectUi === "function") syncSelectUi($("ckStatusFilter"));
       renderClientKeysTable({ resetScroll: true });
@@ -1122,6 +1349,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     if ($("ckResetFiltersBtn")) {
       $("ckResetFiltersBtn").onclick = () => {
         if ($("ckSearchInput")) $("ckSearchInput").value = "";
+        if ($("ckGroupFilter")) { $("ckGroupFilter").value = "all"; syncSelectUi($("ckGroupFilter")); }
         if ($("ckStatusFilter")) { $("ckStatusFilter").value = "all"; syncSelectUi($("ckStatusFilter")); }
         if ($("ckSortFilter")) { $("ckSortFilter").value = "default"; syncSelectUi($("ckSortFilter")); }
         renderClientKeysTable({ resetScroll: true });
@@ -1348,7 +1576,14 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
               expiresAt
             })
           });
-          notify(tr("已创建子密钥 「" + name + "」: ", "Created sub-key '" + name + "': ") + created.rawToken);
+          notify(tr("已创建子密钥 「" + name + "」，已自动填入下方快捷接入示例。", "Created sub-key '" + name + "' and loaded it into Quick Connect below."));
+          if (created && created.key && created.key.id && created.rawToken) {
+            ckRevealedCache[created.key.id] = created.rawToken;
+            selectedCkConnectId = created.key.id;
+          }
+          closeCkModal();
+          if (!applyClientKeysResponse(created)) await loadClientKeys();
+          return;
         }
         closeCkModal();
         await loadClientKeys();
