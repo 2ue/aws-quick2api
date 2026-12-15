@@ -348,23 +348,53 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
 
     .aside-foot {
-      border-top: 1px solid var(--border); padding-top: 10px; margin-top: 12px;
-      display: flex; flex-direction: column; gap: 7px; flex-shrink: 0;
+      padding-top: 10px; padding-bottom: 2px; margin-top: 12px;
+      display: flex; flex-direction: column; flex-shrink: 0;
     }
-    .pulse-row {
+    .sys-pulse-card {
+      background: var(--subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-variant-numeric: tabular-nums;
+    }
+    .sys-pulse-hdr {
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
-      font-size: 11px; color: var(--fg-muted); padding: 0 4px;
+      font-size: 11px; line-height: 1.2;
     }
-    .pulse-mem {
-      display: inline-flex; align-items: center; gap: 5px; min-width: 0;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    .sys-pulse-state {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-weight: 500; color: var(--fg);
     }
-    .pulse-mem.is-warn { color: var(--warn); font-weight: 500; }
-    .pulse-lane-pill {
-      display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px;
-      font-size: 10.5px; font-weight: 500; background: var(--subtle); border: 1px solid var(--border);
-      color: var(--fg-muted); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+    .sys-pulse-up {
+      font-size: 10.5px; color: var(--fg-muted);
     }
+    .sys-metric {
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .sys-metric-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-size: 10.5px; line-height: 1.25;
+    }
+    .sys-metric-k { color: var(--fg-muted); }
+    .sys-metric-v { color: var(--fg); font-weight: 500; }
+    .sys-metric-v.is-warn { color: var(--warn); }
+    .sys-metric-v.is-err { color: var(--err); }
+    .sys-bar {
+      height: 3px; width: 100%; border-radius: 99px;
+      background: color-mix(in srgb, var(--fg) 10%, transparent);
+      overflow: hidden;
+    }
+    .sys-bar-fill {
+      height: 100%; border-radius: 99px;
+      background: color-mix(in srgb, var(--fg) 58%, transparent);
+      transition: width 0.35s ease, background-color 0.2s ease;
+    }
+    .sys-bar-fill.is-warn { background: var(--warn); }
+    .sys-bar-fill.is-err { background: var(--err); }
     .storage-warn-banner {
       display: none; align-items: center; justify-content: space-between; gap: 12px;
       padding: 10px 14px; margin-bottom: 14px; border-radius: 8px;
@@ -870,18 +900,40 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       height: 0;
     }
     tr.vscroll-spacer:hover td { background: transparent !important; }
-    table.ck-table { width: 100%; table-layout: fixed; min-width: 1120px; }
+    /* Unified pixel-locked selection (col 1) + toggle switch (col 2) grid across Credentials, Sub-Keys, and Models */
+    table.has-sel-toggle th:nth-child(1),
+    table.has-sel-toggle td:nth-child(1) {
+      width: 44px;
+      padding: 8px 4px 8px 18px;
+      text-align: left;
+      overflow: visible;
+      text-overflow: clip;
+    }
+    table.has-sel-toggle th:nth-child(2),
+    table.has-sel-toggle td:nth-child(2) {
+      width: 68px;
+      padding: 8px 8px;
+      text-align: left;
+      overflow: visible;
+      text-overflow: clip;
+    }
+    table.ck-table { width: 100%; table-layout: fixed; min-width: 1130px; }
     table.ck-table th, table.ck-table td { padding: 9px 7px; }
-    table.ck-table td:not(.ops-cell) { overflow: hidden; text-overflow: ellipsis; }
-    table.ck-table th:first-child, table.ck-table td:first-child { padding-left: 14px; }
-    table.ck-table th:last-child, table.ck-table td:last-child { padding-right: 14px; }
-    table.ck-table th:nth-child(1) { width: 38px; }
-    table.ck-table th:nth-child(2) { width: 56px; }
-    table.ck-table th:nth-child(4) { width: 186px; }
-    table.ck-table th:nth-child(5) { width: 200px; }
-    table.ck-table th:nth-child(6) { width: 176px; }
-    table.ck-table th:nth-child(7) { width: 134px; }
-    table.ck-table th:nth-child(8) { width: 188px; }
+    table.ck-table td:not(.ops-cell):not(:nth-child(1)):not(:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; }
+    table.ck-table th:first-child, table.ck-table td:first-child { padding: 9px 4px 9px 18px; }
+    table.ck-table th:nth-child(2), table.ck-table td:nth-child(2) { padding: 9px 8px; }
+    table.ck-table th:last-child, table.ck-table td:last-child { padding-right: 18px; }
+    table.ck-table th:nth-child(4) { width: 184px; }
+    table.ck-table th:nth-child(5) { width: 194px; }
+    table.ck-table th:nth-child(6) { width: 170px; }
+    table.ck-table th:nth-child(7) { width: 132px; }
+    table.ck-table th:nth-child(8) { width: 192px; }
+    table.models-table { width: 100%; table-layout: fixed; min-width: 980px; }
+    table.models-table td:not(:nth-child(1)):not(:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; }
+    table.models-table th:nth-child(3) { width: 176px; }
+    table.models-table th:nth-child(4) { width: 246px; }
+    table.models-table th:nth-child(5) { width: 172px; }
+    table.models-table th:nth-child(7) { width: 126px; }
     .ck-name-wrap {
       display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 100%;
     }
@@ -1017,13 +1069,11 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     .tok-sub-muted { font-size: 10.5px; color: var(--fg-faint); line-height: 1.35; white-space: nowrap; }
     table.cred-table, table.ov-cred-table { width: 100%; }
-    table.cred-table:not(.ov-cred-table) { table-layout: fixed; min-width: 1020px; }
-    table.cred-table:not(.ov-cred-table) td:not(.ops-cell) { overflow: hidden; text-overflow: ellipsis; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(1) { width: 40px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(2) { width: 56px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(4) { width: 186px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(5) { width: 220px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(6) { width: 164px; }
+    table.cred-table:not(.ov-cred-table) { table-layout: fixed; min-width: 1040px; }
+    table.cred-table:not(.ov-cred-table) td:not(.ops-cell):not(:nth-child(1)):not(:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(4) { width: 184px; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(5) { width: 216px; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(6) { width: 186px; }
     table.cred-table:not(.ov-cred-table) th:nth-child(7) { width: 140px; }
     tr:last-child td { border-bottom: none; }
     tr.row-disabled td { background: color-mix(in srgb, var(--panel) 95%, var(--subtle) 5%); }
@@ -1498,7 +1548,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       background: var(--bg-subtle, rgba(127,127,127,0.06)); border: 1px solid var(--border);
     }
 
-    .switch { position: relative; display: inline-block; width: 30px; height: 17px; flex-shrink: 0; }
+    .switch { position: relative; display: inline-block; width: 30px; height: 17px; flex-shrink: 0; vertical-align: middle; }
     .switch input { opacity: 0; width: 0; height: 0; }
     .slider {
       position: absolute; cursor: pointer; inset: 0; background: var(--track);

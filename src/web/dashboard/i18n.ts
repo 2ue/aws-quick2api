@@ -59,7 +59,9 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "展开": "Expand",
       "收起": "Collapse",
       "查看版本信息与更新": "View version info & updates",
-      "网关进程内存占用与运行时长": "Gateway process memory usage & uptime",
+      "网关进程资源占用与运行时长": "Gateway process resource usage & uptime",
+      "运行中": "Online",
+      "内存": "Memory",
       "搜模型 / IP / 错误 / #会话 / 客户端...": "Search model / IP / error / #session / client...",
       "搜模型 / IP / 错误 / #会话...": "Search model / IP / error / #session...",
       "全局凭证池": "Global Pool",
@@ -794,6 +796,7 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
         renderCkConnectSnippets(activeCk, activeCk ? (ckRevealedCache[selectedCkConnectId] || "") : "");
       }
       if ($("groupsModal") && $("groupsModal").classList.contains("open")) renderGroupsModalList();
+      if (typeof window.__renderRuntimePulse === "function") window.__renderRuntimePulse();
       if ($("promptInspectorModal") && $("promptInspectorModal").classList.contains("open") && typeof window.__rerenderPromptInspector === "function") window.__rerenderPromptInspector();
       if (cachedVersionInfo) {
         updateVersionPill(cachedVersionInfo);

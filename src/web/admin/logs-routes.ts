@@ -1,9 +1,28 @@
 import type http from "node:http";
+import os from "node:os";
 import type { UpstreamKeyPool } from "../../core/key-pool.js";
 import { GatewayError } from "../../core/types.js";
 import type { LedgerRange } from "../../services/usage-ledger.js";
 import { getUpstreamAnomaliesSnapshot } from "../../services/upstream-anomalies.js";
 import { buildAdminSettingsPayload, type WebAdminContext } from "./route-helpers.js";
+
+let lastCpuUsage = process.cpuUsage();
+let lastCpuHrNs = process.hrtime.bigint();
+let lastCpuPercent = 0;
+
+function sampleProcessCpuPercent(): number {
+  const nowNs = process.hrtime.bigint();
+  const elapsedUs = Number(nowNs - lastCpuHrNs) / 1000;
+  if (elapsedUs >= 200_000) {
+    const diff = process.cpuUsage(lastCpuUsage);
+    const cpuUs = diff.user + diff.system;
+    const cores = Math.max(1, os.cpus().length);
+    lastCpuPercent = Math.min(100, Math.max(0, Math.round((cpuUs / (elapsedUs * cores)) * 1000) / 10));
+    lastCpuUsage = process.cpuUsage();
+    lastCpuHrNs = nowNs;
+  }
+  return lastCpuPercent;
+}
 
 export function findMaskedEmailSpan(text: string): { start: number; end: number; isPure: boolean } | null {
   if (!text.includes("***") || !text.includes("@")) return null;
@@ -153,12 +172,20 @@ export async function tryHandleAdminLogsRoutes(
     );
     const toMb1 = (bytes: number): number => Math.round((bytes / (1024 * 1024)) * 10) / 10;
     const mu = process.memoryUsage();
+    const rssMb = toMb1(mu.rss);
+    const totalSystemMb = toMb1(os.totalmem());
+    const memPercent =
+      totalSystemMb > 0 ? Math.min(100, Math.round((rssMb / totalSystemMb) * 1000) / 10) : 0;
     const runtimeMemory = {
-      rssMb: toMb1(mu.rss),
+      rssMb,
       heapUsedMb: toMb1(mu.heapUsed),
       heapTotalMb: toMb1(mu.heapTotal),
       externalMb: toMb1(mu.external),
       arrayBuffersMb: toMb1(mu.arrayBuffers),
+      totalSystemMb,
+      memPercent,
+      cpuPercent: sampleProcessCpuPercent(),
+      uptimeSeconds: Math.floor(process.uptime()),
     };
     sendJson(res, 200, {
       object: "gateway.overview",

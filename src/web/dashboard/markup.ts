@@ -75,11 +75,25 @@ export const DASHBOARD_MARKUP = `
         </nav>
       </div>
       <div class="aside-foot" id="asideRuntimePulse">
-        <div class="pulse-row">
-          <span class="pulse-mem mono" id="pulseMemUptime" title="网关进程内存占用与运行时长">—</span>
-        </div>
-        <div class="pulse-row">
-          <span class="pulse-lane-pill" id="pulseLanePill">Cloud</span>
+        <div class="sys-pulse-card" id="sysPulseCard" title="网关进程资源占用与运行时长">
+          <div class="sys-pulse-hdr">
+            <span class="sys-pulse-state"><span class="dot dot-ok"></span><span id="pulseStatusLabel">运行中</span></span>
+            <span class="sys-pulse-up mono" id="pulseUptimeText">—</span>
+          </div>
+          <div class="sys-metric">
+            <div class="sys-metric-row">
+              <span class="sys-metric-k">内存</span>
+              <span class="sys-metric-v mono" id="pulseMemVal">—</span>
+            </div>
+            <div class="sys-bar"><div class="sys-bar-fill" id="pulseMemBar" style="width:0%;"></div></div>
+          </div>
+          <div class="sys-metric">
+            <div class="sys-metric-row">
+              <span class="sys-metric-k">CPU</span>
+              <span class="sys-metric-v mono" id="pulseCpuVal">—</span>
+            </div>
+            <div class="sys-bar"><div class="sys-bar-fill" id="pulseCpuBar" style="width:0%;"></div></div>
+          </div>
         </div>
       </div>
     </aside>
@@ -416,7 +430,7 @@ export const DASHBOARD_MARKUP = `
               </div>
             </div>
             <div class="table-wrap vscroll-wrap vscroll-cred" id="credTableWrap">
-              <table class="cred-table">
+              <table class="cred-table has-sel-toggle">
                 <thead>
                   <tr>
                     <th><input type="checkbox" id="credSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
@@ -487,7 +501,7 @@ export const DASHBOARD_MARKUP = `
               </div>
             </div>
             <div class="table-wrap vscroll-wrap vscroll-ck" id="clientKeysTableWrap">
-              <table class="ck-table">
+              <table class="ck-table has-sel-toggle">
                 <thead>
                   <tr>
                     <th><input type="checkbox" id="ckSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
@@ -597,11 +611,11 @@ export const DASHBOARD_MARKUP = `
               </div>
             </div>
             <div class="table-wrap">
-              <table>
+              <table class="models-table has-sel-toggle">
                 <thead>
                   <tr>
-                    <th style="width:36px;"><input type="checkbox" id="modelSelectAllCb" title="全选当前筛选列表" /></th>
-                    <th style="width:70px;">对外状态</th>
+                    <th><input type="checkbox" id="modelSelectAllCb" title="全选当前筛选列表" /></th>
+                    <th>对外状态</th>
                     <th>模型 ID</th>
                     <th>显示名称</th>
                     <th>模型定位</th>

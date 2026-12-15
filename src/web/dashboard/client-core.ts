@@ -1293,38 +1293,86 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       return Math.max(1, m) + "m";
     }
 
+    function fmtMemCompact(mb) {
+      const v = Number(mb || 0);
+      if (v >= 1024) return (v / 1024).toFixed(1) + "G";
+      return Math.round(v) + "M";
+    }
+
     function renderRuntimePulse(mem, consoleData) {
-      const memEl = $("pulseMemUptime");
-      const laneEl = $("pulseLanePill");
+      const cardEl = $("sysPulseCard");
+      const statusEl = $("pulseStatusLabel");
+      const upEl = $("pulseUptimeText");
+      const memValEl = $("pulseMemVal");
+      const memBarEl = $("pulseMemBar");
+      const cpuValEl = $("pulseCpuVal");
+      const cpuBarEl = $("pulseCpuBar");
       const upSec =
-        consoleData && typeof consoleData.uptimeSeconds === "number"
-          ? consoleData.uptimeSeconds
-          : (consoleData && consoleData.gatewaySessionUsage && typeof consoleData.gatewaySessionUsage.uptimeSeconds === "number"
-              ? consoleData.gatewaySessionUsage.uptimeSeconds
-              : 0);
-      const upText = fmtUptimeShort(upSec);
-      if (memEl) {
-        const parts = [];
-        if (mem && typeof mem.rssMb === "number") {
-          parts.push("RSS " + Math.round(mem.rssMb) + "M");
-          memEl.classList.toggle("is-warn", mem.rssMb >= 512);
-          memEl.title =
-            "RSS: " + mem.rssMb + " MB · Heap: " + (mem.heapUsedMb || 0) + "/" + (mem.heapTotalMb || 0) +
-            " MB · Ext: " + (mem.externalMb || 0) + " MB" + (upText ? (" · Up " + upText) : "");
-        } else {
-          memEl.classList.remove("is-warn");
-        }
-        if (upText) parts.push(tr("运行 ", "Up ") + upText);
-        memEl.textContent = parts.length ? parts.join(" · ") : tr("网关在线", "Gateway Online");
+        mem && typeof mem.uptimeSeconds === "number"
+          ? mem.uptimeSeconds
+          : (consoleData && typeof consoleData.uptimeSeconds === "number"
+              ? consoleData.uptimeSeconds
+              : (consoleData && consoleData.gatewaySessionUsage && typeof consoleData.gatewaySessionUsage.uptimeSeconds === "number"
+                  ? consoleData.gatewaySessionUsage.uptimeSeconds
+                  : -1));
+      const upText = upSec >= 0 ? (fmtUptimeShort(upSec) || "1m") : "";
+      if (statusEl) statusEl.textContent = tr("运行中", "Online");
+      if (upEl) upEl.textContent = upText || "—";
+
+      const hasRss = Boolean(mem && typeof mem.rssMb === "number");
+      const rssMb = hasRss ? mem.rssMb : 0;
+      const totalMb = mem && typeof mem.totalSystemMb === "number" && mem.totalSystemMb > 0 ? mem.totalSystemMb : 0;
+      const memPct =
+        mem && typeof mem.memPercent === "number"
+          ? Math.min(100, Math.max(0, mem.memPercent))
+          : (totalMb > 0 ? Math.min(100, (rssMb / totalMb) * 100) : 0);
+      const memState = (memPct >= 90 || rssMb >= 1200) ? "err" : ((memPct >= 75 || rssMb >= 768) ? "warn" : "");
+
+      if (memValEl) {
+        memValEl.textContent = hasRss
+          ? (totalMb > 0 ? (fmtMemCompact(rssMb) + " / " + fmtMemCompact(totalMb)) : fmtMemCompact(rssMb))
+          : "—";
+        memValEl.classList.toggle("is-warn", memState === "warn");
+        memValEl.classList.toggle("is-err", memState === "err");
       }
-      if (laneEl && consoleData && consoleData.settings) {
-        const st = consoleData.settings;
-        const on = st.taskLaneEnabled === true;
-        laneEl.textContent = on
-          ? tr("Opus 5.5 任务通道", "Opus 5.5 Task Lane")
-          : tr("标准 Cloud 通道", "Standard Cloud");
+      if (memBarEl) {
+        const barW = hasRss ? Math.max(memPct > 0 ? 4 : 0, Math.min(100, memPct)) : 0;
+        memBarEl.style.width = barW.toFixed(1) + "%";
+        memBarEl.classList.toggle("is-warn", memState === "warn");
+        memBarEl.classList.toggle("is-err", memState === "err");
+      }
+
+      const hasCpu = Boolean(mem && typeof mem.cpuPercent === "number");
+      const cpuPct = hasCpu ? Math.min(100, Math.max(0, mem.cpuPercent)) : 0;
+      const cpuState = cpuPct >= 90 ? "err" : (cpuPct >= 70 ? "warn" : "");
+      if (cpuValEl) {
+        cpuValEl.textContent = hasCpu ? (cpuPct.toFixed(1) + "%") : "—";
+        cpuValEl.classList.toggle("is-warn", cpuState === "warn");
+        cpuValEl.classList.toggle("is-err", cpuState === "err");
+      }
+      if (cpuBarEl) {
+        const cpuBarW = hasCpu ? Math.max(cpuPct > 0 ? 3 : 0, Math.min(100, cpuPct)) : 0;
+        cpuBarEl.style.width = cpuBarW.toFixed(1) + "%";
+        cpuBarEl.classList.toggle("is-warn", cpuState === "warn");
+        cpuBarEl.classList.toggle("is-err", cpuState === "err");
+      }
+
+      if (cardEl && hasRss) {
+        const laneOn = Boolean(consoleData && consoleData.settings && consoleData.settings.taskLaneEnabled === true);
+        const laneText = laneOn ? tr("Opus 5.5 任务通道", "Opus 5.5 Task Lane") : tr("标准 Cloud 通道", "Standard Cloud");
+        cardEl.title = tr(
+          "网关进程内存 " + rssMb + " MB（堆 " + (mem.heapUsedMb || 0) + " / " + (mem.heapTotalMb || 0) + " MB）" +
+            (totalMb > 0 ? (" · 整机内存 " + fmtMemCompact(totalMb)) : "") +
+            (hasCpu ? (" · CPU " + cpuPct.toFixed(1) + "%") : "") +
+            " · " + laneText + (upText ? (" · 已运行 " + upText) : ""),
+          "Process Mem " + rssMb + " MB (Heap " + (mem.heapUsedMb || 0) + " / " + (mem.heapTotalMb || 0) + " MB)" +
+            (totalMb > 0 ? (" · System " + fmtMemCompact(totalMb)) : "") +
+            (hasCpu ? (" · CPU " + cpuPct.toFixed(1) + "%") : "") +
+            " · " + laneText + (upText ? (" · Up " + upText) : "")
+        );
       }
     }
+    window.__renderRuntimePulse = () => renderRuntimePulse(lastOverviewData && lastOverviewData.runtimeMemory, lastConsoleData);
 
     function renderOverview(o) {
       lastOverviewData = o;
