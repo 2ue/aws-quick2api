@@ -12,8 +12,9 @@ export interface CollectedTurnResult {
   thinking: string;
   text: string;
   toolCalls: NormalizedToolCall[];
-  stopReason: "stop" | "tool_calls" | "length" | "stop_sequence";
+  stopReason: "stop" | "tool_calls" | "length" | "stop_sequence" | "content_filter";
   stopSequence?: string;
+  refusalText?: string;
   metrics: TurnTokenMetrics;
 }
 
@@ -189,8 +190,9 @@ export async function collectTurnEvents(
   let thinking = "";
   let text = "";
   let toolCalls: NormalizedToolCall[] = [];
-  let stopReason: "stop" | "tool_calls" | "length" | "stop_sequence" = "stop";
+  let stopReason: "stop" | "tool_calls" | "length" | "stop_sequence" | "content_filter" = "stop";
   let stopSequence: string | undefined;
+  let refusalText: string | undefined;
   let metrics: TurnTokenMetrics = {
     inputTokens: 1,
     outputTokens: 1,
@@ -205,6 +207,7 @@ export async function collectTurnEvents(
       toolCalls = [];
       stopReason = "stop";
       stopSequence = undefined;
+      refusalText = undefined;
     } else if (ev.type === "thinking") {
       if (ev.lateRoutingCorrection && ev.actualRoutedModel) {
         const upgraded = upgradeRoutedHeaderExact(thinking, ev.actualRoutedModel);
@@ -227,6 +230,7 @@ export async function collectTurnEvents(
     } else if (ev.type === "done") {
       stopReason = ev.stopReason;
       stopSequence = ev.stopSequence;
+      refusalText = ev.refusalText;
     }
   }
 
@@ -245,7 +249,15 @@ export async function collectTurnEvents(
     }
   }
 
-  return { thinking, text, toolCalls, stopReason, ...(stopSequence !== undefined ? { stopSequence } : {}), metrics };
+  return {
+    thinking,
+    text,
+    toolCalls,
+    stopReason,
+    ...(stopSequence !== undefined ? { stopSequence } : {}),
+    ...(refusalText !== undefined ? { refusalText } : {}),
+    metrics,
+  };
 }
 
 /**

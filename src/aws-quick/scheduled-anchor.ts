@@ -36,6 +36,18 @@ export { listOAuthRunThreadIds, listOAuthStoreSessions, purgeDeletedOAuthSession
  */
 
 export const TASK_LANE_ANCHOR_DEFAULT_NAME = "q2a-opus-anchor";
+export type TaskLaneAgentType = "scheduled" | "monitor";
+
+export function parseTaskLaneAgentType(raw: unknown): TaskLaneAgentType {
+  const norm = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return norm === "monitor" ? "monitor" : "scheduled";
+}
+
+function normalizeAnchorModel(raw?: string): string {
+  const norm = (raw || "").trim().toLowerCase();
+  return norm === "fast" || norm === "balanced" || norm === "advanced" ? norm : "smart";
+}
+
 const ANCHOR_INTERVAL_MINUTES = 1380;
 export const TASK_LANE_ANCHOR_PROMPT =
   "You are a helpful, precise assistant. Follow the user's requested output format concisely and accurately, including structured `<tool_call>` JSON blocks when requested by the caller's parser. If triggered on a schedule with no user request, reply with OK.";
@@ -48,6 +60,7 @@ export interface ScheduledAgentRecord {
   visible?: boolean;
   enabled?: boolean;
   useMemory?: boolean;
+  thinkingEffort?: string;
   promptOverride?: string;
   toolPolicyDefault?: string;
   skillMode?: string;
@@ -174,6 +187,7 @@ export async function listScheduledAgentsDetailed(
         visible: readBool(rec.visible),
         enabled: readBool(rec.enabled),
         useMemory: readOptionalBool(rec.use_memory),
+        thinkingEffort: typeof rec.thinking_effort === "string" ? rec.thinking_effort : undefined,
         promptOverride: typeof rec.prompt_override === "string" ? rec.prompt_override : undefined,
         toolPolicyDefault: typeof toolPolicyRec?.default === "string" ? toolPolicyRec.default : undefined,
         skillMode: typeof rec.skill_mode === "string" ? rec.skill_mode : undefined,
@@ -199,15 +213,19 @@ async function createAnchorAgent(
   proxyUrl: string | undefined,
   name: string,
   promptOverride: string,
+  agentType: TaskLaneAgentType,
+  agentModel: string,
 ): Promise<string | undefined> {
   const frames = await callRpc(cred, proxyUrl, {
     type: "create_agent",
     payload: {
-      type: "scheduled",
+      type: agentType,
       name,
       enabled: true,
-      model: "smart",
-      thinking_effort: "off",
+      model: agentModel,
+      // On `monitor` anchors, `thinking_effort` acts as a ceiling on per-request `user_message.thinking_effort`,
+      // so set `"max"` to allow per-request `off`/`low`/`medium`/`high`/`max`. Keep `"off"` on legacy `scheduled`.
+      thinking_effort: agentType === "monitor" ? "max" : "off",
       prompt_override: promptOverride,
       use_memory: false,
       schedule: {
@@ -260,8 +278,18 @@ const MAX_ANCHOR_CACHE_ENTRIES = 1024;
 
 let anchorCacheEpoch = 0;
 
-function anchorCacheKey(cred: OAuthCredential): string {
+function accountScopeKey(cred: OAuthCredential): string {
   return `${cred.wsHost}::${cred.clientId}`;
+}
+
+function anchorCacheKey(
+  cred: OAuthCredential,
+  agentType: TaskLaneAgentType = "scheduled",
+  agentModel = "smart",
+): string {
+  return agentType === "scheduled" && agentModel === "smart"
+    ? accountScopeKey(cred)
+    : `${accountScopeKey(cred)}::${agentType}::${agentModel}`;
 }
 
 export function clearAllScheduledAnchorCaches(): void {
@@ -283,7 +311,12 @@ export function evictScheduledAnchorCache(keyPrefixOrClientId?: string): number 
   if (!target) return 0;
   let removed = 0;
   for (const k of Array.from(anchorCache.keys())) {
-    if (k === target || k.endsWith(`::${target}`) || k.startsWith(target)) {
+    if (
+      k === target ||
+      k.endsWith(`::${target}`) ||
+      k.startsWith(target) ||
+      k.includes(`::${target}::`)
+    ) {
       anchorCache.delete(k);
       removed += 1;
     }
@@ -301,9 +334,18 @@ export function evictScheduledAnchorCache(keyPrefixOrClientId?: string): number 
 export async function ensureScheduledAnchor(
   cred: OAuthCredential,
   proxyUrl?: string,
-  opts?: { name?: string; refresh?: boolean; promptOverride?: string },
+  opts?: {
+    name?: string;
+    refresh?: boolean;
+    promptOverride?: string;
+    agentType?: TaskLaneAgentType;
+    model?: string;
+  },
 ): Promise<EnsuredScheduledAnchor> {
-  const key = anchorCacheKey(cred);
+  const wantedType: TaskLaneAgentType =
+    opts?.agentType ?? parseTaskLaneAgentType(process.env.TASK_LANE_ANCHOR_TYPE);
+  const wantedModel = wantedType === "monitor" ? normalizeAnchorModel(opts?.model) : "smart";
+  const key = anchorCacheKey(cred, wantedType, wantedModel);
   if (opts?.refresh) {
     anchorCacheEpoch += 1;
     anchorCache.delete(key);
@@ -323,12 +365,18 @@ export async function ensureScheduledAnchor(
 
   let pending!: Promise<EnsuredScheduledAnchor>;
   pending = (async (): Promise<EnsuredScheduledAnchor> => {
-    const wanted = opts?.name?.trim() || process.env.TASK_LANE_ANCHOR_NAME?.trim() || TASK_LANE_ANCHOR_DEFAULT_NAME;
+    const baseName =
+      opts?.name?.trim() || process.env.TASK_LANE_ANCHOR_NAME?.trim() || TASK_LANE_ANCHOR_DEFAULT_NAME;
+    const wanted =
+      wantedType === "monitor" ? `${baseName}-monitor-${wantedModel}` : baseName;
     const agents = await listScheduledAgents(cred, proxyUrl);
-    const scheduled = agents.filter((a) => a.type === "scheduled");
+    const matchingType = agents.filter((a) => a.type === wantedType);
 
-    const byName = scheduled.find((a) => (a.name || "").trim() === wanted);
-    const legacy = scheduled.find((a) => /^opus-proxy-slot0$/.test((a.name || "").trim()));
+    const byName = matchingType.find((a) => (a.name || "").trim() === wanted);
+    const legacy =
+      wantedType === "scheduled"
+        ? matchingType.find((a) => /^opus-proxy-slot0$/.test((a.name || "").trim()))
+        : undefined;
     const chosen = byName ?? legacy;
 
     if (chosen) {
@@ -336,13 +384,18 @@ export async function ensureScheduledAnchor(
       const memoryDisabled = chosen.useMemory === false;
       const toolPolicyHardened = chosen.toolPolicyDefault === undefined || chosen.toolPolicyDefault === "deny";
       const skillModeHardened = chosen.skillMode === undefined || chosen.skillMode === "none";
+      const effortMatches =
+        wantedType !== "monitor" ||
+        chosen.thinkingEffort === undefined ||
+        chosen.thinkingEffort.trim().toLowerCase() === "max";
       const ok =
         chosen.visible === true &&
         chosen.enabled === true &&
         promptMatches &&
         memoryDisabled &&
         toolPolicyHardened &&
-        skillModeHardened;
+        skillModeHardened &&
+        effortMatches;
       if (ok) return { agentId: chosen.id, name: chosen.name || wanted, created: false, repaired: false };
       // If an admin hot-updated `TASK_LANE_ANCHOR_PROMPT` while `listScheduledAgents` was in flight,
       // abort updating the cloud anchor with our stale `targetPrompt` so we never clobber the newer prompt
@@ -356,6 +409,7 @@ export async function ensureScheduledAnchor(
         visible: true,
         enabled: true,
         use_memory: false,
+        ...(wantedType === "monitor" ? { thinking_effort: "max" } : {}),
         tool_policy: { rules: [], default: "deny" },
         skill_mode: "none",
         prompt_override: targetPrompt,
@@ -372,16 +426,23 @@ export async function ensureScheduledAnchor(
       throw new Error(
         !memoryDisabled
           ? chosen.useMemory === true
-            ? `scheduled anchor ${chosen.id} has use_memory=true and could not be disabled`
-            : `scheduled anchor ${chosen.id} has unverified use_memory (expected false) and could not be disabled`
+            ? `${wantedType} anchor ${chosen.id} has use_memory=true and could not be disabled`
+            : `${wantedType} anchor ${chosen.id} has unverified use_memory (expected false) and could not be disabled`
           : !toolPolicyHardened || !skillModeHardened
-            ? `scheduled anchor ${chosen.id} has non-deny tool_policy/skill_mode and could not be hardened`
-            : `scheduled anchor ${chosen.id} exists but could not be made visible/enabled`,
+            ? `${wantedType} anchor ${chosen.id} has non-deny tool_policy/skill_mode and could not be hardened`
+            : `${wantedType} anchor ${chosen.id} exists but could not be made visible/enabled`,
       );
     }
 
-    const createdId = await createAnchorAgent(cred, proxyUrl, wanted, targetPrompt);
-    if (!createdId) throw new Error("create_agent returned no agent id for the scheduled anchor");
+    const createdId = await createAnchorAgent(
+      cred,
+      proxyUrl,
+      wanted,
+      targetPrompt,
+      wantedType,
+      wantedModel,
+    );
+    if (!createdId) throw new Error(`create_agent returned no agent id for the ${wantedType} anchor`);
     return { agentId: createdId, name: wanted, created: true, repaired: false };
   })();
 
@@ -405,7 +466,12 @@ export async function ensureScheduledAnchor(
 
 export function forgetScheduledAnchor(cred: OAuthCredential): void {
   anchorCacheEpoch += 1;
-  anchorCache.delete(anchorCacheKey(cred));
+  const scope = accountScopeKey(cred);
+  anchorCache.delete(scope);
+  const prefix = `${scope}::`;
+  for (const k of Array.from(anchorCache.keys())) {
+    if (k.startsWith(prefix)) anchorCache.delete(k);
+  }
 }
 
 // ---- Task-lane debounced purge & async thread retirement ----

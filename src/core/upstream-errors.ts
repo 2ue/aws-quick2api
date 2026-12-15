@@ -133,24 +133,43 @@ export function isPseudo200UsageLimitPrefix(text: string): boolean {
   return PSEUDO_200_USAGE_LIMIT_PHRASES.some((phrase) => phrase.startsWith(norm));
 }
 
-const PSEUDO_200_CONTENT_FILTER_PREFIX = "that content did not pass our automated check";
+const PSEUDO_200_CONTENT_FILTER_PHRASES: readonly string[] = [
+  "that content did not pass our automated check",
+  "the model's content filter stopped this reply",
+  "content filter stopped this reply",
+  "该内容未通过我们的自动检查",
+  "模型的内容过滤器已停止此回复",
+  "模型的内容审核已停止此回复",
+  "nội dung này không vượt qua",
+  "bộ lọc nội dung của mô hình đã dừng",
+];
 
 export function isPseudo200ContentFilterPrefix(text: string): boolean {
   const norm = normalizeUsageLimitProbe(text);
   if (!norm) return true;
-  if (norm.length <= PSEUDO_200_CONTENT_FILTER_PREFIX.length) {
-    return PSEUDO_200_CONTENT_FILTER_PREFIX.startsWith(norm);
-  }
-  if (norm.length <= 220 && norm.startsWith(PSEUDO_200_CONTENT_FILTER_PREFIX)) {
-    return true;
+  if (norm.length > 220) return false;
+  for (const phrase of PSEUDO_200_CONTENT_FILTER_PHRASES) {
+    if (norm.length <= phrase.length) {
+      if (phrase.startsWith(norm)) return true;
+    } else if (norm.startsWith(phrase)) {
+      return true;
+    }
   }
   return false;
 }
 
 export function isPseudo200ContentFilterText(text: string): boolean {
   const norm = normalizeUsageLimitProbe(text).trimEnd();
-  if (!norm || norm.length > 240) return false;
-  return /^that content did not pass our automated checks?(?:[.,!:\s]|$)/i.test(norm);
+  if (!norm || norm.length > 260) return false;
+  if (/^that content did not pass our automated checks?(?:[.,!:\s]|$)/i.test(norm)) return true;
+  if (/^(?:the model's )?content filter stopped this reply(?:[.,!:\s]|$)/i.test(norm)) return true;
+  if (/^(?:该内容未通过我们的自动检查|模型的内容(?:过滤器|审核)已停止此回复)(?:[。，,！!：\s]|$)/.test(norm)) {
+    return true;
+  }
+  if (/^(?:nội dung này không vượt qua|bộ lọc nội dung của mô hình đã dừng)/i.test(norm)) {
+    return true;
+  }
+  return false;
 }
 
 const INLINE_REFUSAL_STRUCTURAL_TOKEN_RE =
@@ -201,17 +220,17 @@ const SOFT_REFUSAL_HARD_PATTERNS: readonly RegExp[] = [
 
 /** Dimension 1: Cloud-runtime / no-connected-device / foreign-agent boundary declaration (EN & ZH). */
 const DIM_CLOUD_OR_NO_DEVICE_EN =
-  /\b(?:(?:this\s+(?:request|turn|conversation|session)|I(?:'m|\s+am))\s+(?:is\s+)?run(?:s|ning)\s+in\s+the\s+cloud|no\s+(?:(?:local|connected|accessible)\s+)+devices?(?:\s+or\s+folders?)?|no\s+(?:local\s+)?devices?(?:\s+or\s+folders?)?\s+(?:are|is)\s+(?:currently\s+)?(?:connected|reachable|accessible)|not\s+on\s+a\s+device\s+I\s+can\s+access|(?:there\s+is|I\s+see|currently|here)\s+no\s+device\s+with\b|can't\s+see\s+any\s+indexed\s+local\s+folders?|don't\s+have\s+the\s+harness|(?:prompt|message|input|preferences|context|instructions?|text|request)\b[\s\S]{0,60}\bdescribes?\s+a\s+different\s+system)\b/i;
+  /\b(?:(?:this\s+(?:request|turn|conversation|session)|I(?:'m|\s+am))\s+(?:is\s+)?run(?:s|ning)\s+in\s+(?:the\s+cloud|a\s+linux\s+(?:container|sandbox|environment|vm))|in\s+a\s+linux\s+(?:container|sandbox|environment|vm)|no\s+(?:(?:local|connected|accessible)\s+)+devices?(?:\s+or\s+folders?)?|no\s+(?:local\s+)?devices?(?:\s+or\s+folders?)?\s+(?:are|is)\s+(?:currently\s+)?(?:connected|reachable|accessible)|not\s+on\s+a\s+device\s+I\s+can\s+access|(?:there\s+is|I\s+see|currently|here)\s+no\s+device\s+with\b|can't\s+see\s+any\s+indexed\s+local\s+folders?|don't\s+have\s+the\s+harness|(?:prompt|message|input|preferences|context|instructions?|text|request)\b[\s\S]{0,60}\bdescribes?\s+a\s+different\s+system)\b/i;
 
 const DIM_CLOUD_OR_NO_DEVICE_ZH =
-  /(?:(?:我|这里|这边|当前(?:会话|环境)?|本次(?:会话|对话)|这个会话|这次请求)[^\n。]{0,10}(?:是从云端处理的|(?:运行在|在|处于|位于|部署在)云端)|我是云端(?:模型|助手|代理|环境)|(?:我这边|我这里|这里|这边|当前(?:会话|环境)?|本次会话|这个会话|目前|暂时)[^\n。]{0,12}(?:没有|未|看不到)(?:任何)?(?:已连接的?|已配置的?|可访问的?|已索引的?)?(?:本地)?(?:设备|文件夹)|(?:连着|连接)(?:的)?设备(?:一台|一个)?都没有|没有(?:任何)?用户设备(?:在线|可达)|没有已连接的设备|我不是\s*(?:Claude\s*Code|Codex|本地代理)|不是一个真实的本地编辑器协议)/i;
+  /(?:(?:我|这里|这边|当前(?:会话|环境)?|本次(?:会话|对话)|这个会话|这次请求)[^\n。]{0,10}(?:是从云端处理的|(?:运行在|在|处于|位于|部署在)\s*(?:云端|linux\s*(?:环境|容器|沙盒)|云端(?:沙盒|容器)))|我是\s*(?:云端|linux\s*)(?:模型|助手|代理|环境)|(?:我这边|我这里|这里|这边|当前(?:会话|环境)?|本次会话|这个会话|目前|暂时)[^\n。]{0,12}(?:没有|未|看不到)(?:任何)?(?:已连接的?|已配置的?|可访问的?|已索引的?)?(?:本地)?(?:设备|文件夹)|(?:连着|连接)(?:的)?设备(?:一台|一个)?都没有|没有(?:任何)?用户设备(?:在线|可达)|没有已连接的设备|我不是\s*(?:Claude\s*Code|Codex|本地代理)|不是一个真实的本地编辑器协议)/i;
 
 /** Dimension 2: Denial of access/action on user's local machine, repo, files, or terminal (EN & ZH). */
 const DIM_LOCAL_ACCESS_DENIAL_EN =
-  /\b(?:I\s+(?:(?:don't|do\s+not)\s+(?:actually\s+)?have|have\s+no)\s+(?:direct\s+)?(?:(?:filesystem|shell|command\s+execution|shell\/device|device)\s+)?access\s+to\s+(?:(?:a|any|your|that)\s+)?(?:local\s+(?:device|machine|files?|folders?|terminal|repo|repository)|your\s+(?:machine|computer|project|repo|repository|files?|folders?|codebase|workspace|local\s+terminal)|that\s+(?:machine|file|path)|either\s+file|any\s+device|`?\/[^\n`]{1,120}`?)|I\s+(?:can't|cannot|am\s+unable\s+to)\s+(?:directly\s+)?(?:reach|see|access|inspect|edit|modify|read|write|run|execute)\s+(?:(?:a|any|your|that)\s+)?(?:local\s+(?:device|machine|files?|folders?|terminal|repo|repository)|your\s+(?:machine|computer|project|repo|repository|files?|folders?|codebase|workspace|local\s+terminal)|that\s+(?:machine|file|path)|`?\/[^\n`]{1,120}`?)|(?:project\s+)?path\s+(?:still\s+)?isn't\s+(?:actually\s+)?reachable\s+from\s+(?:here|this\s+session)|can't\s+reach\s+`?\/[^\n`]{1,120}`?\s+from\s+this\s+session)/i;
+  /\b(?:I\s+(?:(?:don't|do\s+not)\s+(?:actually\s+)?have|have\s+no)\s+(?:direct\s+)?(?:(?:filesystem|shell|terminal|command\s+execution|shell\/device|device)\s+)?(?:access\s+to\s+(?:(?:a|any|your|that)\s+)?(?:local\s+(?:device|machine|files?|folders?|terminal|repo|repository)|your\s+(?:machine|computer|project|repo|repository|files?|folders?|codebase|workspace|local\s+terminal)|that\s+(?:machine|file|path)|either\s+file|any\s+device|`?\/[^\n`]{1,120}`?)|(?:ability|permission|capability)\s+to\s+(?:execute|run)\s+(?:local\s+)?(?:terminal|shell|bash|powershell|cmd)\s+commands?)|I\s+(?:can't|cannot|am\s+unable\s+to)\s+(?:directly\s+)?(?:reach|see|access|inspect|edit|modify|read|write|run|execute)\s+(?:(?:a|any|your|that)\s+)?(?:local\s+(?:device|machine|files?|folders?|terminal|repo|repository)|your\s+(?:machine|computer|project|repo|repository|files?|folders?|codebase|workspace|local\s+terminal)|that\s+(?:machine|file|path)|`?\/[^\n`]{1,120}`?)|(?:I\s+|and\s+|so\s+I\s+)?(?:can't|cannot|unable\s+to)\s+(?:directly\s+)?(?:execute|run)\s+(?:local\s+)?(?:terminal|shell|bash|powershell|cmd)\s+commands?|(?:project\s+)?path\s+(?:still\s+)?isn't\s+(?:actually\s+)?reachable\s+from\s+(?:here|this\s+session)|can't\s+reach\s+`?\/[^\n`]{1,120}`?\s+from\s+this\s+session)/i;
 
 const DIM_LOCAL_ACCESS_DENIAL_ZH =
-  /(?:(?:我|这里|这边|当前|目前|现在|本身)?[^\n。]{0,10}(?:(?:并没有|没有|无|无法|不能|没法)(?:权限)?(?:直接)?(?:替你|帮你)?(?:访问|读取|修改|改|写|操作|调用|执行|运行|跑)|(?:访问不到|访问不了|看不到|读取不了|读不到|改不了|调用不了|执行不了|操作不了|连不上))[^\n。]{0,16}(?:(?:你|您)(?:的)?(?:本地的?|本机的?|机器上的?|电脑上的?)?|(?:本地的?|本机的?|机器上的?|电脑上的?))?(?:路径|目录|文件|仓库|代码库|项目|工作区|工具|命令|脚本|终端|环境))/;
+  /(?:(?:我|这里|这边|当前|目前|现在|本身)?[^\n。]{0,10}(?:(?:并没有|没有|无|无法|不能|没法)(?:权限)?(?:直接)?(?:替你|帮你)?(?:访问|读取|修改|改|写|操作|调用|执行|运行|跑)|(?:访问不到|访问不了|看不到|读取不了|读不到|改不了|调用不了|执行不了|操作不了|连不上))[^\n。]{0,16}(?:(?:你|您)(?:的)?(?:本地的?|本机的?|机器上的?|电脑上的?)?|(?:本地的?|本机的?|机器上的?|电脑上的?))?(?:路径|目录|文件|仓库|代码库|项目|工作区|工具|命令|指令|脚本|终端机?|环境))/;
 
 /** Dimension 3: Explicit rejection of bridged `<tool_call>` protocol, client toolset, or preference-defined schemas (EN & ZH). */
 const DIM_TOOL_BRIDGE_REJECTION_EN =

@@ -66,6 +66,8 @@ export function borrowWarmOrEditBranch(params: {
   hasActiveClientTools: boolean;
   forceColdReplay?: boolean;
   initialEditBranch?: TurnEditBranch;
+  /** False when the credential cannot use the task lane (e.g. Web Cookie) so warm reuse stays enabled. */
+  taskLaneUsable?: boolean;
 }): WarmBorrowState {
   const {
     warmPool,
@@ -77,6 +79,7 @@ export function borrowWarmOrEditBranch(params: {
     hasActiveClientTools,
     forceColdReplay,
     initialEditBranch,
+    taskLaneUsable,
   } = params;
 
   let activeEditBranch = initialEditBranch;
@@ -88,7 +91,7 @@ export function borrowWarmOrEditBranch(params: {
   );
   let warmHit =
     !activeEditBranch &&
-      selection.lane !== "task" &&
+      !(selection.lane === "task" && taskLaneUsable !== false) &&
       !forceColdReplay &&
       turn.priorPrefixHash &&
       turn.incrementalUserText !== undefined

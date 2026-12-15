@@ -11,6 +11,10 @@ import type { UpstreamKeyPool } from "../key-pool.js";
 import { jsonStringUtf8Bytes } from "../media-utils.js";
 import { RequestAttachmentCache } from "../request-attachment-cache.js";
 import { isCloudWebFetchTool, type CloudToolBlockedError } from "../stream/cloud-tool-guard.js";
+import {
+  CLEAN_CLIENT_CONTENT_FILTER_MESSAGE,
+  isClientSafeFilterErrorEnabled,
+} from "../stream/stream-error-classifier.js";
 import { isCloudLocalHijackTool } from "../tool-bridge.js";
 import {
   GatewayError,
@@ -36,6 +40,8 @@ import {
   isRetryableBuiltInContentFilterError,
   isStochasticContentFilterError,
   maybeNormalizeDeterministicClientError,
+  parseContentFilterFallbackModels,
+  resolveContentFilterFallbackModel,
   shouldRunStage5WarmToColdFallback,
 } from "./failover-policy.js";
 
@@ -95,6 +101,13 @@ export async function* executeTurnWithPoolCore(
     process.env.CONTENT_FILTER_RECOVERY?.trim().toLowerCase() === "true";
   const builtInFilterRecoveryEnabled =
     process.env.RETRY_BUILTIN_CONTENT_FILTER?.trim().toLowerCase() !== "false";
+  const clientSafeFilterErrorEnabled = isClientSafeFilterErrorEnabled();
+  const contentFilterFallbackMap = parseContentFilterFallbackModels(
+    process.env.CONTENT_FILTER_FALLBACK_MODELS,
+  );
+  let activeTurn = turn;
+  const triedModelsLower = new Set<string>([turn.requestedModel.trim().toLowerCase()]);
+  let modelFallbackCount = 0;
   let retriedContentFilterOobFallback = false;
   let retriedSameSlotStochasticFilter = false;
   let stochasticFilterFailoverCount = 0;
@@ -260,7 +273,7 @@ export async function* executeTurnWithPoolCore(
           isAutoCodingAssistant = false;
         }
         for await (const ev of deps.executeTurnWithLease(
-          turn,
+          activeTurn,
           lease,
           isIncognito,
           wrappedMeta,
@@ -758,7 +771,60 @@ export async function* executeTurnWithPoolCore(
           canFailoverStochasticFilter: canFailoverStochasticFilter || canFailoverBuiltInFilter,
         });
         if (deterministicClientErr) {
+          const isDetFilterErr =
+            deterministicClientErr.code === "content_filter" ||
+            deterministicClientErr.code === "content_filtered";
+          if (
+            isDetFilterErr &&
+            canRecoverBeforeText &&
+            !turn.signal?.aborted &&
+            modelFallbackCount < 1
+          ) {
+            const fallbackModel = resolveContentFilterFallbackModel(
+              activeTurn.requestedModel,
+              contentFilterFallbackMap,
+              triedModelsLower,
+            );
+            if (fallbackModel) {
+              modelFallbackCount += 1;
+              triedModelsLower.add(fallbackModel.toLowerCase());
+              activeTurn = { ...turn, requestedModel: fallbackModel };
+              forceColdOnNextFailover = true;
+              recordRecoveryEvent("content_filter_model_fallback");
+              console.warn(
+                JSON.stringify({
+                  event: "content_filter_model_fallback",
+                  slotId: lease.slotId,
+                  fromModel: turn.requestedModel,
+                  toModel: fallbackModel,
+                }),
+              );
+              if (yieldedOutput && !turn.stream) {
+                yield resetBufferedNonStreamState();
+              }
+              attempt -= 1;
+              continue;
+            }
+          }
           recordStickyEscapeIfRepeated(deterministicClientErr);
+          if (isDetFilterErr && clientSafeFilterErrorEnabled) {
+            recordRecoveryEvent("content_filter_refusal_response");
+            console.warn(
+              JSON.stringify({
+                event: "content_filter_refusal_response",
+                slotId: lease.slotId,
+                model: activeTurn.requestedModel,
+                midStream: hasEmittedClientText,
+                upstreamDetail: deterministicClientErr.upstreamDetail || finalErr.upstreamDetail || undefined,
+              }),
+            );
+            yield {
+              type: "done",
+              stopReason: "content_filter",
+              refusalText: CLEAN_CLIENT_CONTENT_FILTER_MESSAGE,
+            };
+            return;
+          }
           throw deterministicClientErr;
         }
 
@@ -958,6 +1024,41 @@ export async function* executeTurnWithPoolCore(
           markTurnSuccess();
         }
 
+        const isFinalFilterErr =
+          finalErr.code === "content_filter" || finalErr.code === "content_filtered";
+        if (
+          isFinalFilterErr &&
+          canRecoverBeforeText &&
+          !turn.signal?.aborted &&
+          modelFallbackCount < 1
+        ) {
+          const fallbackModel = resolveContentFilterFallbackModel(
+            activeTurn.requestedModel,
+            contentFilterFallbackMap,
+            triedModelsLower,
+          );
+          if (fallbackModel) {
+            modelFallbackCount += 1;
+            triedModelsLower.add(fallbackModel.toLowerCase());
+            activeTurn = { ...turn, requestedModel: fallbackModel };
+            forceColdOnNextFailover = true;
+            recordRecoveryEvent("content_filter_model_fallback");
+            console.warn(
+              JSON.stringify({
+                event: "content_filter_model_fallback",
+                slotId: lease.slotId,
+                fromModel: turn.requestedModel,
+                toModel: fallbackModel,
+              }),
+            );
+            if (yieldedOutput && !turn.stream) {
+              yield resetBufferedNonStreamState();
+            }
+            attempt -= 1;
+            continue;
+          }
+        }
+
         const normalizedErr = normalizeCallerGatewayError(finalErr, {
           isConnLimitErr,
           isRateLimitErr,
@@ -966,6 +1067,24 @@ export async function* executeTurnWithPoolCore(
         // Catch direct upstream 400s and non-tripped (1st/2nd) 502 `empty_response` errors before throwing
         // so the same conversation breaks its sticky binding after 2 consecutive failures on one slot.
         recordStickyEscapeIfRepeated(normalizedErr);
+        if (isFinalFilterErr && clientSafeFilterErrorEnabled) {
+          recordRecoveryEvent("content_filter_refusal_response");
+          console.warn(
+            JSON.stringify({
+              event: "content_filter_refusal_response",
+              slotId: lease.slotId,
+              model: activeTurn.requestedModel,
+              midStream: hasEmittedClientText,
+              upstreamDetail: finalErr.upstreamDetail || undefined,
+            }),
+          );
+          yield {
+            type: "done",
+            stopReason: "content_filter",
+            refusalText: CLEAN_CLIENT_CONTENT_FILTER_MESSAGE,
+          };
+          return;
+        }
         throw normalizedErr;
       } finally {
         lease.release();

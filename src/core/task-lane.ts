@@ -823,8 +823,14 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
       this.ensureSweepTimer();
       const anchor = await ensureScheduledAnchor(oauthCred, input.effectiveProxy, {
         ...(input.runtimeConfig
-          ? { promptOverride: input.runtimeConfig.taskLaneAnchorPrompt?.trim() || TASK_LANE_ANCHOR_PROMPT }
+          ? {
+              promptOverride: input.runtimeConfig.taskLaneAnchorPrompt?.trim() || TASK_LANE_ANCHOR_PROMPT,
+              ...(input.runtimeConfig.taskLaneAnchorType
+                ? { agentType: input.runtimeConfig.taskLaneAnchorType }
+                : {}),
+            }
           : {}),
+        model: input.selection.agentMode,
       });
       const accountKey = `${oauthCred.wsHost}::${oauthCred.clientId}`;
       this.scheduleOrphanSweep(accountKey, oauthCred, anchor.agentId, input.effectiveProxy);

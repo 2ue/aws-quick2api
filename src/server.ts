@@ -68,6 +68,11 @@ import { redactSecrets } from "./utils/hash.js";
 import { sanitizeUserAgent } from "./utils/user-agent.js";
 import { AdminAuthManager, AuthFailureThrottle, clientIpOf, isDirectLoopbackRequest } from "./web/admin-auth.js";
 import { localizeAdminError, resolveAdminLang } from "./web/admin-i18n.js";
+import {
+  clearAccountExtensionSweepState,
+  startAccountExtensionsSweeper,
+} from "./services/account-extensions-sweeper.js";
+import { clearAccountExtensionsCache } from "./web/admin/account-extension-routes.js";
 import { tryHandleWebAdminRoute } from "./web/admin-routes.js";
 
 export interface GatewayServerOptions {
@@ -191,10 +196,15 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
   );
   keyPool.setOnSlotInvalidated((slotId, opts) => {
     engine.invalidateWarmSessionsForSlot(slotId, opts);
+    clearAccountExtensionsCache(slotId);
+    clearAccountExtensionSweepState(slotId);
   });
   keyPool.setOnSlotRekeyed((oldSlotId, newSlotId, newRawKey) => {
     engine.rekeyWarmSessionsForSlot(oldSlotId, newSlotId, newRawKey);
+    clearAccountExtensionsCache(oldSlotId);
+    clearAccountExtensionSweepState(oldSlotId);
   });
+  const stopAccountExtensionsSweeper = startAccountExtensionsSweeper(keyPool);
   keyPool.setStandbyProbe((slotId) => engine.hasOpenStandbyForSlot(slotId, keyPool.getSettings().incognitoMode));
 
   /** Reject unknown base model ids with 404 before any account-pool / spend-guard logic runs. Does not touch pool scheduling state. */
@@ -915,6 +925,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
     close: () => {
       if (!closePromise) {
         closePromise = (async () => {
+          stopAccountExtensionsSweeper();
           closeAllOAuthServers();
           // Stop accepting new HTTP requests first before disposing upstream engine & draining sockets
           const serverCloseDone = new Promise<void>((resolve) => server.close(() => resolve()));

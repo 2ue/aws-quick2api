@@ -78,30 +78,86 @@ const HARD_GUARDRAIL_OR_DLP_RE =
   /\b(?:guardrail_blocked|guardrail_intervention|blocked\s+by\s+guardrail|dlp\s+policy)\b/i;
 const HAS_BUILTIN_TAG_RE = /\bbuilt_in\b/i;
 const HAS_AUTOMATED_CHECK_HINT_RE =
-  /\b(?:did\s+not\s+pass\s+our\s+automated\s+check|try\s+asking\s+again|small\s+rephrase\s+usually\s+helps)\b/i;
+  /\b(?:did\s+not\s+pass\s+our\s+automated\s+check|try\s+asking\s+again|small\s+rephrase\s+usually\s+helps|content\s+filter\s+stopped\s+this\s+reply)\b/i;
+
+function filterDiagnosticText(finalErr: GatewayError): string {
+  const detail = finalErr.upstreamDetail?.trim() || "";
+  const msg = finalErr.message || "";
+  return detail ? `${detail} ${msg}` : msg;
+}
 
 export function isStochasticContentFilterError(finalErr: GatewayError): boolean {
-  const msg = finalErr.message || "";
+  const diag = filterDiagnosticText(finalErr);
   return (
     (finalErr.code === "content_filter" || finalErr.code === "content_filtered") &&
     !finalErr.isHardGuardrail &&
-    !/\b(?:guardrail|built_in)\b/i.test(msg) &&
-    !/\bdlp\s+policy\b/i.test(msg)
+    !/\b(?:guardrail|built_in)\b/i.test(diag) &&
+    !/\bdlp\s+policy\b/i.test(diag)
   );
 }
 
 /**
  * Recognizes AWS Quick's generic probabilistic `BUILT_IN` automated check
  * (`[upstream: BUILT_IN | That content did not pass our automated check. Try asking again - a small rephrase usually helps.]`)
- * so the gateway can grant at most ONE bounded recovery shot (OOB archive or 1 fresh retry)
- * without retrying deterministic enterprise guardrails (`GUARDRAIL_BLOCKED`), bare policy blocks,
- * or attachment `DLP policy` rejections.
+ * and pseudo-200 soft content-filter refusals so the gateway can grant at most ONE bounded recovery shot
+ * (OOB archive or 1 fresh retry) without retrying deterministic enterprise guardrails (`GUARDRAIL_BLOCKED`),
+ * bare policy blocks, or attachment `DLP policy` rejections.
  */
 export function isRetryableBuiltInContentFilterError(finalErr: GatewayError): boolean {
   if (finalErr.code !== "content_filter" && finalErr.code !== "content_filtered") return false;
-  const msg = finalErr.message || "";
-  if (!msg || HARD_GUARDRAIL_OR_DLP_RE.test(msg)) return false;
-  return HAS_BUILTIN_TAG_RE.test(msg) && HAS_AUTOMATED_CHECK_HINT_RE.test(msg);
+  const diag = filterDiagnosticText(finalErr);
+  if (!diag || HARD_GUARDRAIL_OR_DLP_RE.test(diag)) return false;
+  if (finalErr.isPseudo200ContentFilter) return true;
+  return HAS_BUILTIN_TAG_RE.test(diag) && HAS_AUTOMATED_CHECK_HINT_RE.test(diag);
+}
+
+/**
+ * Parses opt-in `CONTENT_FILTER_FALLBACK_MODELS`, e.g.:
+ *   `quick-opus55:quick-balanced,quick-smart:quick-balanced|quick-fast`
+ * or `quick-opus55->quick-balanced`.
+ * Keys are lowercased model names; values are ordered candidate model IDs.
+ */
+export function parseContentFilterFallbackModels(raw?: string): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const text = (raw || "").trim();
+  if (!text) return map;
+  for (const rawEntry of text.split(/[,;\n]+/)) {
+    const entry = rawEntry.trim();
+    if (!entry) continue;
+    const sepMatch = /\s*(?:->|:|=)\s*/.exec(entry);
+    if (!sepMatch || sepMatch.index <= 0) continue;
+    const src = entry.slice(0, sepMatch.index).trim().toLowerCase();
+    const rhs = entry.slice(sepMatch.index + sepMatch[0].length).trim();
+    if (!src || !rhs) continue;
+    const targets = rhs
+      .split(/[|>]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0 && t.toLowerCase() !== src);
+    if (targets.length === 0) continue;
+    const existing = map.get(src) ?? [];
+    for (const t of targets) {
+      if (!existing.some((x) => x.toLowerCase() === t.toLowerCase())) {
+        existing.push(t);
+      }
+    }
+    map.set(src, existing);
+  }
+  return map;
+}
+
+export function resolveContentFilterFallbackModel(
+  requestedModel: string,
+  fallbackMap: ReadonlyMap<string, string[]>,
+  triedModelsLower: ReadonlySet<string>,
+): string | undefined {
+  if (fallbackMap.size === 0) return undefined;
+  const key = requestedModel.trim().toLowerCase();
+  const candidates = fallbackMap.get(key) ?? fallbackMap.get("*");
+  if (!candidates || candidates.length === 0) return undefined;
+  for (const cand of candidates) {
+    if (!triedModelsLower.has(cand.toLowerCase())) return cand;
+  }
+  return undefined;
 }
 
 /**

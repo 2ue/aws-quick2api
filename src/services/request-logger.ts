@@ -26,6 +26,8 @@ export type TurnRecoveryEventTag =
   | "oob_archive_retry"
   | "stochastic_filter_retry"
   | "builtin_filter_retry"
+  | "content_filter_model_fallback"
+  | "content_filter_refusal_response"
   | "cloud_hijack_retry"
   | "soft_refusal_retry"
   | "native_tool_salvage"
@@ -38,6 +40,8 @@ export const VALID_RECOVERY_EVENT_TAGS: ReadonlySet<TurnRecoveryEventTag> = new 
   "oob_archive_retry",
   "stochastic_filter_retry",
   "builtin_filter_retry",
+  "content_filter_model_fallback",
+  "content_filter_refusal_response",
   "cloud_hijack_retry",
   "soft_refusal_retry",
   "native_tool_salvage",

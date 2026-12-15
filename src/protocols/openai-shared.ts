@@ -1,4 +1,8 @@
 import {
+  CLEAN_CLIENT_CONTENT_FILTER_MESSAGE,
+  isClientSafeFilterErrorEnabled,
+} from "../core/stream/stream-error-classifier.js";
+import {
   GatewayError,
   type NormalizedFile,
   type NormalizedImage,
@@ -429,12 +433,14 @@ export function formatOpenAiUsageObject(m: TurnTokenMetrics): Record<string, unk
 }
 
 export function formatOpenAiError(err: GatewayError): Record<string, unknown> {
+  const isFilterErr = err.code === "content_filter" || err.code === "content_filtered";
+  const clientSafe = isFilterErr && isClientSafeFilterErrorEnabled();
   return {
     error: {
-      message: err.message,
+      message: clientSafe ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE : err.message,
       type: officialErrorType(err, "openai"),
       param: err.param ?? null,
-      code: err.code
+      code: clientSafe ? "content_policy_violation" : err.code
     }
   };
 }

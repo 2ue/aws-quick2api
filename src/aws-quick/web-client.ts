@@ -153,7 +153,7 @@ export function buildWebWsConnection(cred: WebCookieCredential, workingSessionId
   return { url, protocols, headers };
 }
 
-async function callWebQbsProxy(
+export async function callWebQbsProxy(
   cred: WebCookieCredential,
   invocationPath: string,
   method: "GET" | "POST",
@@ -161,14 +161,17 @@ async function callWebQbsProxy(
   proxyUrl?: string,
   signal?: AbortSignal,
   timeoutMs?: number,
+  opts?: { noInvocations?: boolean },
 ): Promise<unknown> {
   const mbtcEnc = encodeURIComponent(cred.mbtc);
   const workingSessionId = crypto.randomUUID();
+  const cleanPath = invocationPath.replace(/^\/+/, "");
+  const queryJoin = cleanPath.includes("?") ? "&" : "?";
   const url =
     `https://quick.aws.com/sn/account/${encodeURIComponent(cred.accountId)}` +
     `/qbsproxy/quicksight/accounts/${encodeURIComponent(cred.accountId)}` +
-    `/invocations/${invocationPath.replace(/^\/+/, "")}` +
-    `?_method=${method}&surfaceType=WEB_EXPERIENCE&appVersion=qbiz-web-bridge` +
+    (opts?.noInvocations ? `/${cleanPath}` : `/invocations/${cleanPath}`) +
+    `${queryJoin}_method=${method}&surfaceType=WEB_EXPERIENCE&appVersion=qbiz-web-bridge` +
     `&mbtc=${mbtcEnc}&outpostId=web0&workingSessionId=${workingSessionId}`;
 
   const bodyStr = JSON.stringify(bodyObj);

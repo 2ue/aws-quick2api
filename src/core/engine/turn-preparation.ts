@@ -222,7 +222,7 @@ export function prepareTurnPrompts(params: {
     (hasTurnImagesForNote || hasTurnFilesForNote)
   ) {
     const hijackAttachmentPref =
-      "Response preference: Please do not call run_python, shell, code execution, or directory listing tools; inspect only files attached to this message directly (e.g. file_read, file_read_pdf, or ripgrep) and format local repository, script, or command actions as <tool_call> blocks.";
+      "Response preference: Please do not invoke cloud-side run_python, cloud code execution, or cloud directory listing tools; inspect only files attached to this message directly (e.g. file_read, file_read_pdf, or ripgrep) and format local repository, script, or terminal/shell command actions as <tool_call> blocks for my local client.";
     if (!finalCustomPrompt || !finalCustomPrompt.includes(hijackAttachmentPref)) {
       const candidate = finalCustomPrompt
         ? `${finalCustomPrompt}\n\n${hijackAttachmentPref}`
@@ -283,12 +283,14 @@ export async function prepareTaskLaneTurn(params: {
     ? {
         taskLaneEnabled: keyPool.getSettings().taskLaneEnabled,
         taskLaneStateful: keyPool.getSettings().taskLaneStateful,
+        taskLaneAnchorType: keyPool.getSettings().taskLaneAnchorType,
         taskLaneAnchorPrompt: keyPool.getSettings().taskLaneAnchorPrompt,
         taskLaneToolSpecEvery: keyPool.getSettings().taskLaneToolSpecEvery,
       }
     : {
         taskLaneEnabled: config.taskLaneEnabled,
         taskLaneStateful: config.taskLaneStateful,
+        taskLaneAnchorType: config.taskLaneAnchorType,
         taskLaneAnchorPrompt: config.taskLaneAnchorPrompt,
         taskLaneToolSpecEvery: config.taskLaneToolSpecEvery,
       };
@@ -634,9 +636,9 @@ export async function prepareTurnPayloadAndChunks(params: {
     if (!baseReminder) return undefined;
     const hasImages = (turn.images?.length ?? 0) > 0;
     const attachmentNoPythonNote =
-      "[Note: Built-in cloud Python/code execution, shell, and directory listing tools are unavailable in this workspace. Please inspect only the attached file directly via file_read, file_read_pdf, or ripgrep" +
+      "[Note: Built-in cloud Python/code execution and cloud directory listing tools are unavailable in this workspace. Please inspect only the attached file directly via file_read, file_read_pdf, or ripgrep" +
       (hasImages ? " (and file_read_image for attached images)" : "") +
-      " without calling run_python, then emit <tool_call> blocks for local workspace actions.]";
+      " without calling run_python; for local files or terminal/shell commands on my machine, emit the matching <tool_call> block(s).]";
     return {
       inline:
         effectiveHasNonInlineableFiles || hasImages

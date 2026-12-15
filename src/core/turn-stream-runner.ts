@@ -456,7 +456,7 @@ export async function* runTurnStream(
     ended = true;
     leadGuard.clearContentFilterBuffer();
     pendingRoutedThinking = null;
-    const gatewayErr = buildContentFilterError("automated check", false);
+    const gatewayErr = buildContentFilterError("automated check", false, { isPseudo200: true });
     push({ type: "__error", error: gatewayErr });
     if (
       allowParkWs &&

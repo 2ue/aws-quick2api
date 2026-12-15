@@ -267,6 +267,12 @@ export function loadConfigFromEnv(
     redactUpstreamAccountPii: parseBoolEnv(env.REDACT_UPSTREAM_ACCOUNT_PII, true),
     taskLaneEnabled: parseBoolEnv(env.TASK_LANE_ENABLED, false),
     taskLaneStateful: parseBoolEnv(env.TASK_LANE_STATEFUL, true),
+    taskLaneAnchorType: env.TASK_LANE_ANCHOR_TYPE?.trim().toLowerCase() === "monitor" ? "monitor" : "scheduled",
+    autoDisableAccountExtensions: parseBoolEnv(env.AUTO_DISABLE_ACCOUNT_EXTENSIONS, false),
+    clientSafeFilterError: parseBoolEnv(env.CLIENT_SAFE_FILTER_ERROR, false),
+    ...(env.CONTENT_FILTER_FALLBACK_MODELS?.trim()
+      ? { contentFilterFallbackModels: env.CONTENT_FILTER_FALLBACK_MODELS.trim() }
+      : {}),
     envFilePath,
     dataDir: resolvedDataDir,
     usageLedgerFile: env.USAGE_LEDGER_FILE?.trim() || (resolvedDataDir ? path.join(resolvedDataDir, "usage-ledger.json") : undefined),
@@ -370,6 +376,8 @@ export function buildUpdatedPoolEnvContent(
     incognitoMode?: boolean;
     taskLaneEnabled?: boolean;
     taskLaneStateful?: boolean;
+    taskLaneAnchorType?: "scheduled" | "monitor";
+    autoDisableAccountExtensions?: boolean;
     autoEnsureCodingAgent?: boolean;
     customAgentPrompt?: string;
     taskLaneAnchorPrompt?: string;
@@ -401,6 +409,12 @@ export function buildUpdatedPoolEnvContent(
       : {}),
     ...(typeof state.taskLaneStateful === "boolean"
       ? { TASK_LANE_STATEFUL: String(state.taskLaneStateful) }
+      : {}),
+    ...(state.taskLaneAnchorType === "monitor" || state.taskLaneAnchorType === "scheduled"
+      ? { TASK_LANE_ANCHOR_TYPE: state.taskLaneAnchorType }
+      : {}),
+    ...(typeof state.autoDisableAccountExtensions === "boolean"
+      ? { AUTO_DISABLE_ACCOUNT_EXTENSIONS: String(state.autoDisableAccountExtensions) }
       : {}),
     ...(typeof state.autoEnsureCodingAgent === "boolean"
       ? { AUTO_ENSURE_CODING_AGENT: String(state.autoEnsureCodingAgent) }

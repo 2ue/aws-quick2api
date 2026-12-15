@@ -66,6 +66,8 @@ export function initPoolRoutingState(config: UpstreamKeyPoolConfig): PoolRouting
     incognitoMode: config.incognitoMode !== false,
     taskLaneEnabled: config.taskLaneEnabled === true,
     taskLaneStateful: config.taskLaneStateful !== false,
+    taskLaneAnchorType: config.taskLaneAnchorType === "monitor" ? "monitor" : "scheduled",
+    autoDisableAccountExtensions: config.autoDisableAccountExtensions === true,
     autoEnsureCodingAgent: config.autoEnsureCodingAgent !== false,
     ...(customAgentPrompt ? { customAgentPrompt } : {}),
     ...(customAgentPromptBaseHash ? { customAgentPromptBaseHash } : {}),
@@ -94,6 +96,8 @@ export function getPoolRoutingSettings(routing: PoolRoutingState): PoolRoutingSe
     incognitoMode: routing.incognitoMode,
     taskLaneEnabled: routing.taskLaneEnabled,
     taskLaneStateful: routing.taskLaneStateful,
+    taskLaneAnchorType: routing.taskLaneAnchorType,
+    autoDisableAccountExtensions: routing.autoDisableAccountExtensions,
     autoEnsureCodingAgent: routing.autoEnsureCodingAgent,
     ...(routing.customAgentPrompt ? { customAgentPrompt: routing.customAgentPrompt } : {}),
     ...(routing.customAgentPromptBaseHash ? { customAgentPromptBaseHash: routing.customAgentPromptBaseHash } : {}),
@@ -142,6 +146,12 @@ export function applyPoolRoutingSettingsPatch(
   }
   if (typeof patch.taskLaneStateful === "boolean") {
     routing.taskLaneStateful = patch.taskLaneStateful;
+  }
+  if (patch.taskLaneAnchorType === "monitor" || patch.taskLaneAnchorType === "scheduled") {
+    routing.taskLaneAnchorType = patch.taskLaneAnchorType;
+  }
+  if (typeof patch.autoDisableAccountExtensions === "boolean") {
+    routing.autoDisableAccountExtensions = patch.autoDisableAccountExtensions;
   }
   if (typeof patch.autoEnsureCodingAgent === "boolean") {
     routing.autoEnsureCodingAgent = patch.autoEnsureCodingAgent;
@@ -299,6 +309,8 @@ export function buildPersistedPoolState(ctx: {
     incognitoMode: routing.incognitoMode,
     taskLaneEnabled: routing.taskLaneEnabled,
     taskLaneStateful: routing.taskLaneStateful,
+    taskLaneAnchorType: routing.taskLaneAnchorType,
+    autoDisableAccountExtensions: routing.autoDisableAccountExtensions,
     autoEnsureCodingAgent: routing.autoEnsureCodingAgent,
     customAgentPrompt: routing.customAgentPrompt ?? "",
     ...(routing.customAgentPromptBaseHash ? { customAgentPromptBaseHash: routing.customAgentPromptBaseHash } : {}),
@@ -345,6 +357,12 @@ export function hydratePoolOnBoot(ctx: HydratePoolOnBootContext): void {
     }
     if (typeof persistedState.taskLaneStateful === "boolean") {
       routing.taskLaneStateful = persistedState.taskLaneStateful;
+    }
+    if (persistedState.taskLaneAnchorType === "monitor" || persistedState.taskLaneAnchorType === "scheduled") {
+      routing.taskLaneAnchorType = persistedState.taskLaneAnchorType;
+    }
+    if (typeof persistedState.autoDisableAccountExtensions === "boolean") {
+      routing.autoDisableAccountExtensions = persistedState.autoDisableAccountExtensions;
     }
     routing.autoEnsureCodingAgent = persistedState.autoEnsureCodingAgent;
     if (typeof persistedState.customAgentPrompt === "string") {

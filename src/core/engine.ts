@@ -569,6 +569,9 @@ export class QuickExecutionEngine {
     } = preparedPrompts;
     let customPrompt = preparedPrompts.customPrompt;
 
+    const cred = parseQuickCredential(resolveEffectiveApiKey());
+    const isWeb = cred.mode === "web" && Boolean(cred.web);
+    const isOAuthAccount = cred.mode === "oauth" && Boolean(cred.oauth);
     const warmSlotId = resolveEffectiveSlotId();
     const warmState = borrowWarmOrEditBranch({
       warmPool: this.warmPool,
@@ -580,16 +583,13 @@ export class QuickExecutionEngine {
       hasActiveClientTools,
       forceColdReplay: turnOpts?.forceColdReplay,
       initialEditBranch: turnOpts?.editBranch,
+      taskLaneUsable: isOAuthAccount,
     });
     let threadId = warmState.threadId;
     let effectiveRootThreadId = warmState.effectiveRootThreadId;
     let isWarmIncremental = warmState.isWarmIncremental;
     let hasThreadAttachments = warmState.hasThreadAttachments;
     let priorThreadAttachments = warmState.threadAttachments;
-
-    const cred = parseQuickCredential(resolveEffectiveApiKey());
-    const isWeb = cred.mode === "web" && Boolean(cred.web);
-    const isOAuthAccount = cred.mode === "oauth" && Boolean(cred.oauth);
     // Pass only the explicit per-credential proxy; let `fetchViaOptionalProxy` resolve ambient env
     // proxies per target URL so `NO_PROXY` and loopback bypasses are always respected.
     const effectiveProxy = resolveEffectiveProxyUrl();

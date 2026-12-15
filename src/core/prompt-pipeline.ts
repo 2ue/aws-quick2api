@@ -1,6 +1,7 @@
 import { jsonStringUtf8Bytes, MAX_INLINE_CUSTOM_PROMPT_BYTES } from "./media-utils.js";
 import {
   defaultSystemPromptStrategyRegistry,
+  extractCompactWorkspaceEnvironment,
   extractDeferredToolSearchBlock,
   runIdeBoilerplateTrim,
   type SystemPromptStrategyRegistry,
@@ -301,11 +302,19 @@ export class PromptPipeline {
       }
       if (input.forceStripSystemPrompt) {
         if (rawSys && input.sanitizeMode !== "strip") {
+          const compactEnv = extractCompactWorkspaceEnvironment(rawSys, 1_200);
+          if (compactEnv) {
+            pushPreserved(compactEnv);
+          }
           for (const comp of extractCompactedContextSummaryBlocks(rawSys)) {
             pushPreserved(comp);
           }
         }
         if (rawMidSys) {
+          const midEnv = input.sanitizeMode !== "strip" ? extractCompactWorkspaceEnvironment(rawMidSys, 800) : "";
+          if (midEnv) {
+            pushPreserved(midEnv);
+          }
           const midDeferred = extractDeferredToolSearchBlock(rawMidSys);
           if (midDeferred) {
             pushPreserved(midDeferred);

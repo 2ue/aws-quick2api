@@ -4,6 +4,8 @@ export class GatewayError extends Error {
   readonly param?: string;
   retryAfter?: number;
   isHardGuardrail?: boolean;
+  isPseudo200ContentFilter?: boolean;
+  upstreamDetail?: string;
   oauthAlreadyRefreshed?: boolean;
   retryablePlainChat?: boolean;
   cloudToolName?: string;
@@ -25,6 +27,10 @@ export class GatewayError extends Error {
   withMessage(nextMessage: string): GatewayError {
     const cloned = new GatewayError(nextMessage, this.status, this.code, this.param, this.retryAfter);
     if (this.isHardGuardrail !== undefined) cloned.isHardGuardrail = this.isHardGuardrail;
+    if (this.isPseudo200ContentFilter !== undefined) {
+      cloned.isPseudo200ContentFilter = this.isPseudo200ContentFilter;
+    }
+    if (this.upstreamDetail !== undefined) cloned.upstreamDetail = this.upstreamDetail;
     if (this.oauthAlreadyRefreshed !== undefined) cloned.oauthAlreadyRefreshed = this.oauthAlreadyRefreshed;
     if (this.retryablePlainChat !== undefined) cloned.retryablePlainChat = this.retryablePlainChat;
     if (this.cloudToolName !== undefined) cloned.cloudToolName = this.cloudToolName;
@@ -184,7 +190,12 @@ export type GatewayStreamEvent =
   | { type: "tool_call_end"; index: number; call: NormalizedToolCall }
   | { type: "tool_calls"; calls: NormalizedToolCall[] }
   | { type: "usage"; metrics: TurnTokenMetrics }
-  | { type: "done"; stopReason: "stop" | "tool_calls" | "length" | "stop_sequence"; stopSequence?: string };
+  | {
+      type: "done";
+      stopReason: "stop" | "tool_calls" | "length" | "stop_sequence" | "content_filter";
+      stopSequence?: string;
+      refusalText?: string;
+    };
 
 export type AuthFailureCategory = "account_suspended" | "token_revoked";
 
@@ -271,6 +282,14 @@ export interface GatewayConfig {
   taskLaneEnabled?: boolean;
   /** Opus 5.5 stateful warm-session toggle (`TASK_LANE_STATEFUL`, default true; hot-reloadable). */
   taskLaneStateful?: boolean;
+  /** Task-lane anchor runtime type (`TASK_LANE_ANCHOR_TYPE`: `"scheduled"` default | `"monitor"`). */
+  taskLaneAnchorType?: "scheduled" | "monitor";
+  /** Automatically disable built-in AWS Quick skills & connectors per account (`AUTO_DISABLE_ACCOUNT_EXTENSIONS`, default false). */
+  autoDisableAccountExtensions?: boolean;
+  /** Return official OpenAI/Anthropic refusal structures and strip internal `[upstream: ...]` details on content filter hits (`CLIENT_SAFE_FILTER_ERROR`, default false). */
+  clientSafeFilterError?: boolean;
+  /** Optional opt-in model fallback map when content filter blocks before output (`CONTENT_FILTER_FALLBACK_MODELS`, e.g. `quick-opus55:quick-balanced`). */
+  contentFilterFallbackModels?: string;
   envFilePath?: string;
   /** Directory for persistent runtime state (`gateway-keys.json`, `admin-session.key`, `usage-ledger.json`). */
   dataDir?: string;

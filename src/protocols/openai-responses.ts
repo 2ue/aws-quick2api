@@ -528,7 +528,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     const respId = `resp_${crypto.randomUUID().replace(/-/g, "")}`;
     const msgId = `msg_${crypto.randomUUID().replace(/-/g, "")}`;
     const created = Math.floor(Date.now() / 1000);
-    const { thinking, text, toolCalls, metrics, stopReason } = await collectTurnEvents(
+    const { thinking, text, toolCalls, metrics, stopReason, refusalText } = await collectTurnEvents(
       events,
       toolRecoverySetsForTurn(turn),
     );
@@ -541,11 +541,19 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
         summary: [{ type: "summary_text", text: thinking }]
       });
     }
-    if (text || toolCalls.length === 0) {
+    if (stopReason === "content_filter" && !text && toolCalls.length === 0 && refusalText) {
       output.push({
         id: msgId,
         type: "message",
-        status: "completed",
+        status: "incomplete",
+        role: "assistant",
+        content: [{ type: "refusal", refusal: refusalText }]
+      });
+    } else if (text || toolCalls.length === 0) {
+      output.push({
+        id: msgId,
+        type: "message",
+        status: stopReason === "content_filter" ? "incomplete" : "completed",
         role: "assistant",
         content: [{ type: "output_text", text, annotations: [] }]
       });
@@ -635,13 +643,18 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     }
 
     const totalInput = metrics.inputTokens + metrics.cacheReadTokens + metrics.cacheWriteTokens;
-    const isIncomplete = stopReason === "length";
+    const incompleteReason =
+      stopReason === "length"
+        ? "max_output_tokens"
+        : stopReason === "content_filter"
+          ? "content_filter"
+          : undefined;
     return {
       id: respId,
       object: "response",
       created_at: created,
-      status: isIncomplete ? "incomplete" : "completed",
-      ...(isIncomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
+      status: incompleteReason ? "incomplete" : "completed",
+      ...(incompleteReason ? { incomplete_details: { reason: incompleteReason } } : {}),
       model: turn.requestedModel,
       output,
       output_text: text,
@@ -681,7 +694,8 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     let fullText = "";
     let sawMessage = false;
     let sawToolCalls = false;
-    let finalStopReason: "stop" | "tool_calls" | "length" | "stop_sequence" = "stop";
+    let finalStopReason: "stop" | "tool_calls" | "length" | "stop_sequence" | "content_filter" = "stop";
+    let finalRefusalText: string | undefined;
     let metrics: TurnTokenMetrics = {
       inputTokens: Math.max(1, turn.estimatedInputTokens || 1),
       outputTokens: 1,
@@ -939,6 +953,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
           metrics = ev.metrics;
         } else if (ev.type === "done") {
           finalStopReason = ev.stopReason;
+          finalRefusalText = ev.refusalText;
         }
         step = await iter.next();
       }
@@ -982,17 +997,59 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     yield* closeOpen();
     yield* closeOpenTool();
 
-    // A reply with no text and no tool call still carries one (empty) assistant message, as the official API does.
     if (!sawMessage && !sawToolCalls) {
-      yield* openItem("message");
-      yield* closeOpen();
+      if (finalStopReason === "content_filter" && finalRefusalText) {
+        const index = output.length;
+        const id = newId("msg");
+        output.push({});
+        yield sse("response.output_item.added", {
+          output_index: index,
+          item: { id, type: "message", status: "in_progress", role: "assistant", content: [] },
+        });
+        yield sse("response.content_part.added", {
+          item_id: id,
+          output_index: index,
+          content_index: 0,
+          part: { type: "refusal", refusal: "" },
+        });
+        yield sse("response.refusal.delta", {
+          item_id: id,
+          output_index: index,
+          content_index: 0,
+          delta: finalRefusalText,
+        });
+        yield sse("response.refusal.done", {
+          item_id: id,
+          output_index: index,
+          content_index: 0,
+          refusal: finalRefusalText,
+        });
+        const part = { type: "refusal", refusal: finalRefusalText };
+        yield sse("response.content_part.done", {
+          item_id: id,
+          output_index: index,
+          content_index: 0,
+          part,
+        });
+        const item = { id, type: "message", status: "incomplete", role: "assistant", content: [part] };
+        output[index] = item;
+        yield sse("response.output_item.done", { output_index: index, item });
+      } else {
+        yield* openItem("message");
+        yield* closeOpen();
+      }
     }
 
     const totalInput = metrics.inputTokens + metrics.cacheReadTokens + metrics.cacheWriteTokens;
-    const isIncomplete = finalStopReason === "length";
-    yield sse(isIncomplete ? "response.incomplete" : "response.completed", {
-      response: baseResponse(isIncomplete ? "incomplete" : "completed", output, {
-        ...(isIncomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
+    const incompleteReason =
+      finalStopReason === "length"
+        ? "max_output_tokens"
+        : finalStopReason === "content_filter"
+          ? "content_filter"
+          : undefined;
+    yield sse(incompleteReason ? "response.incomplete" : "response.completed", {
+      response: baseResponse(incompleteReason ? "incomplete" : "completed", output, {
+        ...(incompleteReason ? { incomplete_details: { reason: incompleteReason } } : {}),
         output_text: fullText,
         usage: {
           input_tokens: totalInput,

@@ -351,15 +351,19 @@ export const openAiChatAdapter: ProtocolAdapter = {
   async collectJson(events, turn) {
     const id = `chatcmpl_${crypto.randomUUID().replace(/-/g, "")}`;
     const created = Math.floor(Date.now() / 1000);
-    const { thinking, text, toolCalls, stopReason, metrics } = await collectTurnEvents(
+    const { thinking, text, toolCalls, stopReason, refusalText, metrics } = await collectTurnEvents(
       events,
       toolRecoverySetsForTurn(turn),
     );
 
+    const isRefusalWithoutText = stopReason === "content_filter" && !text && toolCalls.length === 0;
     const message: Record<string, unknown> = {
       role: "assistant",
-      content: toolCalls.length > 0 && !text ? null : text
+      content: (toolCalls.length > 0 && !text) || isRefusalWithoutText ? null : text
     };
+    if (isRefusalWithoutText && refusalText) {
+      message.refusal = refusalText;
+    }
     if (thinking) message.reasoning_content = thinking;
     if (toolCalls.length > 0) {
       message.tool_calls = toolCalls.map((tc) => ({
@@ -410,6 +414,7 @@ export const openAiChatAdapter: ProtocolAdapter = {
     const disableParallel = turn.rawBody?.parallel_tool_calls === false;
 
     let sentRole = false;
+    let sentContentOrTool = false;
     let sentToolCall = false;
     let sentDone = false;
     const allowedStreamIndices = new Set<number>();
@@ -428,10 +433,12 @@ export const openAiChatAdapter: ProtocolAdapter = {
       if (ev.type === "thinking") {
         yield makeChunk({ reasoning_content: ev.text });
       } else if (ev.type === "text") {
+        sentContentOrTool = true;
         yield makeChunk({ content: ev.text });
       } else if (ev.type === "tool_call_start") {
         if (disableParallel && allowedStreamIndices.size >= 1) continue;
         allowedStreamIndices.add(ev.index);
+        sentContentOrTool = true;
         sentToolCall = true;
         yield makeChunk({
           tool_calls: [{
@@ -456,6 +463,7 @@ export const openAiChatAdapter: ProtocolAdapter = {
       } else if (ev.type === "tool_calls") {
         const calls = disableParallel ? ev.calls.slice(0, 1) : ev.calls;
         if (calls.length > 0) {
+          sentContentOrTool = true;
           sentToolCall = true;
         }
         yield makeChunk({
@@ -470,11 +478,21 @@ export const openAiChatAdapter: ProtocolAdapter = {
         lastMetrics = ev.metrics;
       } else if (ev.type === "done") {
         sentDone = true;
-        if (!sentRole) {
-          sentRole = true;
-          yield makeChunk({ role: "assistant", content: "" });
+        if (ev.stopReason === "content_filter" && !sentContentOrTool && ev.refusalText) {
+          if (!sentRole) {
+            sentRole = true;
+            yield makeChunk({ role: "assistant", content: null, refusal: ev.refusalText });
+          } else {
+            yield makeChunk({ refusal: ev.refusalText });
+          }
+          yield makeChunk({}, "content_filter");
+        } else {
+          if (!sentRole) {
+            sentRole = true;
+            yield makeChunk({ role: "assistant", content: "" });
+          }
+          yield makeChunk({}, ev.stopReason === "stop_sequence" ? "stop" : ev.stopReason);
         }
-        yield makeChunk({}, ev.stopReason === "stop_sequence" ? "stop" : ev.stopReason);
         if (turn.includeStreamUsage) {
           yield makeChunk({}, null, formatOpenAiUsageObject(lastMetrics ?? fallbackMetrics()));
         }

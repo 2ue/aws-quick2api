@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import {
+  CLEAN_CLIENT_CONTENT_FILTER_MESSAGE,
+  isClientSafeFilterErrorEnabled,
+} from "../core/stream/stream-error-classifier.js";
+import {
   GatewayError,
   type NormalizedFile,
   type NormalizedImage,
@@ -757,12 +761,14 @@ export function parseAnthropicMessagesRequest(
 }
 
 export function formatAnthropicError(err: GatewayError): Record<string, unknown> {
+  const isFilterErr = err.code === "content_filter" || err.code === "content_filtered";
+  const clientSafe = isFilterErr && isClientSafeFilterErrorEnabled();
   return {
     type: "error",
     error: {
       type: officialErrorType(err, "anthropic"),
       code: err.code,
-      message: err.message,
+      message: clientSafe ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE : err.message,
       ...(err.param ? { param: err.param } : {})
     }
   };
@@ -902,7 +908,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
   async collectJson(events, turn) {
     const id = `msg_${crypto.randomUUID().replace(/-/g, "")}`;
     const thinkingPolicy = resolveAnthropicThinkingPolicy(turn);
-    const { thinking: rawThinking, text, toolCalls, stopReason: rawStop, stopSequence, metrics } = await collectTurnEvents(
+    const { thinking: rawThinking, text, toolCalls, stopReason: rawStop, stopSequence, refusalText, metrics } = await collectTurnEvents(
       events,
       toolRecoverySetsForTurn(turn),
     );
@@ -914,14 +920,17 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
           ? "max_tokens"
           : rawStop === "stop_sequence"
             ? "stop_sequence"
-            : "end_turn";
+            : rawStop === "content_filter"
+              ? "refusal"
+              : "end_turn";
 
     const content: Array<Record<string, unknown>> = [];
     if (thinking) {
       content.push({ type: "thinking", thinking, signature: "aws-quick-thinking" });
     }
     if (text || toolCalls.length === 0) {
-      content.push({ type: "text", text });
+      const effectiveText = !text && rawStop === "content_filter" && refusalText ? refusalText : text;
+      content.push({ type: "text", text: effectiveText });
     }
     for (const tc of toolCalls) {
       content.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.argsObject });
@@ -1114,7 +1123,22 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
         } else if (ev.type === "done") {
           emittedDone = true;
           yield* closeOpenBlock();
-          if (!emittedAnyBlock) {
+          if (ev.stopReason === "content_filter" && !hasEmittedTextOrTool && ev.refusalText) {
+            blockIndex += 1;
+            emittedAnyBlock = true;
+            hasEmittedTextOrTool = true;
+            yield sse("content_block_start", {
+              type: "content_block_start",
+              index: blockIndex,
+              content_block: { type: "text", text: "" }
+            });
+            yield sse("content_block_delta", {
+              type: "content_block_delta",
+              index: blockIndex,
+              delta: { type: "text_delta", text: ev.refusalText }
+            });
+            yield sse("content_block_stop", { type: "content_block_stop", index: blockIndex });
+          } else if (!emittedAnyBlock) {
             blockIndex += 1;
             yield sse("content_block_start", {
               type: "content_block_start",
@@ -1129,7 +1153,9 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
               ? "max_tokens"
               : ev.stopReason === "stop_sequence"
                 ? "stop_sequence"
-                : "end_turn";
+                : ev.stopReason === "content_filter"
+                  ? "refusal"
+                  : "end_turn";
           yield sse("message_delta", {
             type: "message_delta",
             delta: {

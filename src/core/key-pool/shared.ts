@@ -194,6 +194,8 @@ export interface PoolRoutingSettings {
   incognitoMode: boolean;
   taskLaneEnabled: boolean;
   taskLaneStateful: boolean;
+  taskLaneAnchorType: "scheduled" | "monitor";
+  autoDisableAccountExtensions: boolean;
   autoEnsureCodingAgent: boolean;
   customAgentPrompt?: string;
   customAgentPromptBaseHash?: string;
@@ -215,6 +217,8 @@ export interface PoolRoutingState {
   incognitoMode: boolean;
   taskLaneEnabled: boolean;
   taskLaneStateful: boolean;
+  taskLaneAnchorType: "scheduled" | "monitor";
+  autoDisableAccountExtensions: boolean;
   autoEnsureCodingAgent: boolean;
   customAgentPrompt?: string;
   customAgentPromptBaseHash?: string;
@@ -253,6 +257,8 @@ export type UpstreamKeyPoolConfig = Pick<
       | "autoEnsureCodingAgent"
       | "taskLaneEnabled"
       | "taskLaneStateful"
+      | "taskLaneAnchorType"
+      | "autoDisableAccountExtensions"
       | "customAgentPrompt"
       | "taskLaneAnchorPrompt"
       | "taskLaneToolSpecEvery"

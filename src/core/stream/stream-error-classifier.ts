@@ -1,16 +1,34 @@
 import { redactSecrets } from "../../utils/hash.js";
 import { GatewayError } from "../types.js";
 
-export type GuardrailGatewayError = GatewayError & { isHardGuardrail?: boolean };
+export type GuardrailGatewayError = GatewayError & {
+  isHardGuardrail?: boolean;
+  isPseudo200ContentFilter?: boolean;
+  upstreamDetail?: string;
+};
 
-export function buildContentFilterError(rawDetail = "", isHardGuardrail = false): GuardrailGatewayError {
-  const detailSuffix = rawDetail ? ` [upstream: ${rawDetail}]` : "";
-  const gwErr = new GatewayError(
-    `AWS Quick upstream content filter blocked this reply (content_filtered${detailSuffix}). Rephrase or start a new chat. / 上游 AWS Quick 内容安全审核拦截了本次回复${detailSuffix}，请调整措辞或新开会话。`,
-    400,
-    "content_filter",
-  ) as GuardrailGatewayError;
+export const CLEAN_CLIENT_CONTENT_FILTER_MESSAGE =
+  "This request was refused by the content safety filter. Please rephrase your prompt or start a new chat.";
+
+export function isClientSafeFilterErrorEnabled(): boolean {
+  return process.env.CLIENT_SAFE_FILTER_ERROR?.trim().toLowerCase() === "true";
+}
+
+export function buildContentFilterError(
+  rawDetail = "",
+  isHardGuardrail = false,
+  opts?: { isPseudo200?: boolean; clientSafe?: boolean },
+): GuardrailGatewayError {
+  const cleanDetail = rawDetail.trim();
+  const detailSuffix = cleanDetail ? ` [upstream: ${cleanDetail}]` : "";
+  const clientSafe = opts?.clientSafe ?? isClientSafeFilterErrorEnabled();
+  const message = clientSafe
+    ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE
+    : `AWS Quick upstream content filter blocked this reply (content_filtered${detailSuffix}). Rephrase or start a new chat. / 上游 AWS Quick 内容安全审核拦截了本次回复${detailSuffix}，请调整措辞或新开会话。`;
+  const gwErr = new GatewayError(message, 400, "content_filter") as GuardrailGatewayError;
   gwErr.isHardGuardrail = isHardGuardrail;
+  if (opts?.isPseudo200) gwErr.isPseudo200ContentFilter = true;
+  if (cleanDetail) gwErr.upstreamDetail = cleanDetail;
   return gwErr;
 }
 

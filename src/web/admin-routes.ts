@@ -1,6 +1,7 @@
 import type http from "node:http";
 import { tryHandleAdminAccountAgentRoutes } from "./admin/account-agent-routes.js";
 import { tryHandleAdminAccountCloudRoutes } from "./admin/account-cloud-routes.js";
+import { tryHandleAdminAccountExtensionRoutes } from "./admin/account-extension-routes.js";
 import { tryHandleAdminAccountRoutes } from "./admin/account-routes.js";
 import {
   assertAdminCsrf,
@@ -67,6 +68,9 @@ export async function tryHandleWebAdminRoute(
     return true;
   }
   if (await tryHandleAdminAccountCloudRoutes(req, res, route, ctx)) {
+    return true;
+  }
+  if (await tryHandleAdminAccountExtensionRoutes(req, res, route, ctx)) {
     return true;
   }
   if (await tryHandleAdminAccountAgentRoutes(req, res, route, ctx)) {

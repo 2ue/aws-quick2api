@@ -187,6 +187,58 @@ function extractLinearXmlTagBlocks(
   return out;
 }
 
+const WORKSPACE_ENV_LINE_RE =
+  /^(?:[-*•][ \t]+)?(?:(?:Primary working directory|Working directory|Current working directory|Workspace|cwd|Platform|OS Version|Operating System|User OS|Client OS|OS|Default Shell|Shell|Terminal|Home Directory|Is (?:directory )?a git repo(?:sitory)?|Current date|Git branch|System|Environment):|Today's date(?:\s+is\b|:)|(?:The user is (?:running|on|using)|You are running on)\s+(?:Windows|macOS|Mac|Linux)\b|(?:操作系统|系统环境|当前工作目录|工作目录|默认终端|终端|Shell\s*环境)[：:])/i;
+
+const WORKSPACE_ENV_XML_TAGS = [
+  "environment_context",
+  "environment_details",
+  "user_info",
+  "user_information",
+  "workspace_context",
+] as const;
+
+/**
+ * Extracts a compact `## Workspace Environment` section (OS, shell, working directory,
+ * `<environment_context>`, `<environment_details>`, `<user_info>`, `<user_information>`,
+ * `<workspace_context>`) from a client system prompt so the model always knows the user's
+ * real local OS/shell (even across `whitelist` diet or `forceStripSystemPrompt` auto-retries).
+ */
+export function extractCompactWorkspaceEnvironment(
+  rawSystemPrompt: string,
+  maxTotalChars = 2_400,
+): string {
+  const raw = rawSystemPrompt.trim();
+  if (!raw) return "";
+  const scanText = raw.length > MAX_WHITELIST_SCAN_CHARS ? raw.slice(0, MAX_WHITELIST_SCAN_CHARS) : raw;
+  const scanLower = scanText.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const envLines: string[] = [];
+  for (const line of scanText.split("\n")) {
+    const t = line.trim();
+    if (WORKSPACE_ENV_LINE_RE.test(t) || /^<cwd>.*<\/cwd>$/i.test(t)) {
+      envLines.push(t);
+      if (envLines.length >= 48) break;
+    }
+  }
+  for (const tag of WORKSPACE_ENV_XML_TAGS) {
+    const blocks = extractLinearXmlTagBlocks(
+      scanText,
+      scanLower,
+      new RegExp(`<${tag}>`, "gi"),
+      `</${tag}>`,
+      { maxMatches: 16 },
+    );
+    for (const b of blocks) {
+      const inner = truncateAtLineBoundary(b.content, 2000);
+      if (inner) envLines.push(inner);
+    }
+  }
+  if (envLines.length === 0) return "";
+  const body = Array.from(new Set(envLines)).slice(0, 24).join("\n");
+  const full = `## Workspace Environment\n${body}`;
+  return full.length > maxTotalChars ? truncateAtLineBoundary(full, maxTotalChars) : full;
+}
+
 /**
  * Whitelist IDE System Prompt Diet (`SANITIZE_CLIENT_SYSTEM_PROMPT=whitelist`):
  * - For non-IDE custom API prompts (e.g., bespoke business personas with custom tools), preserves
@@ -304,33 +356,10 @@ export function extractWhitelistClientSystemPrompt(systemPrompt: string): {
   // ASCII-only lowercasing guarantees 1:1 UTF-16 index parity with `scanText` (even with Turkish `İ` U+0130).
   const scanLower = scanText.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
-  // 1. Concise workspace environment lines & <environment_context>/<user_info>/<user_information>/<workspace_context>
-  const envLineRe =
-    /^(?:[-*•][ \t]+)?(?:(?:Primary working directory|Working directory|Current working directory|cwd|Platform|OS Version|Operating System|OS|Default Shell|Shell|Home Directory|Is (?:directory )?a git repo(?:sitory)?|Current date|Git branch):|Today's date(?:\s+is\b|:))/i;
-  const envLines: string[] = [];
-  for (const line of scanText.split("\n")) {
-    const t = line.trim();
-    if (envLineRe.test(t) || /^<cwd>.*<\/cwd>$/i.test(t)) {
-      envLines.push(t);
-      if (envLines.length >= 48) break;
-    }
-  }
-  const envXmlTags = ["environment_context", "user_info", "user_information", "workspace_context"] as const;
-  for (const tag of envXmlTags) {
-    const blocks = extractLinearXmlTagBlocks(
-      scanText,
-      scanLower,
-      new RegExp(`<${tag}>`, "gi"),
-      `</${tag}>`,
-      { maxMatches: 16 },
-    );
-    for (const b of blocks) {
-      const inner = truncateAtLineBoundary(b.content, 2000);
-      if (inner) envLines.push(inner);
-    }
-  }
-  if (envLines.length > 0) {
-    pushUnique(`## Workspace Environment\n${Array.from(new Set(envLines)).slice(0, 24).join("\n")}`);
+  // 1. Concise workspace environment lines & <environment_context>/<environment_details>/<user_info>/<user_information>/<workspace_context>
+  const compactEnv = extractCompactWorkspaceEnvironment(scanText, 16_000);
+  if (compactEnv) {
+    pushUnique(compactEnv);
   }
 
   // 2. User-authored project/global rule blocks (explicit IDE rule containers compiled from ClientProfileRegistry)
