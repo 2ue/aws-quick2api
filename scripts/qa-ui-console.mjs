@@ -1435,6 +1435,97 @@ try {
           await auditCurrentView(`${vp.tag}-${lang}-${theme}-drawer-trace`, { checkEnglishNoCjk: checkEn });
           await evalJs(`window.closeTraceDrawer()`);
           await sleep(60);
+
+          // Regression #7 & #8 (1440 light, both zh-CN & en):
+          //   7) Cross-page checkbox/toggle pixel-locked alignment (0px drift + zero col1 ellipsis dots)
+          //   8) Virtual-scroll table-layout: fixed column lock (0px column shift across scroll positions)
+          if (vp.tag === "1440" && theme === "light") {
+            const alignPoints = [];
+            for (const [tabName, tbodyId] of [
+              ["credentials", "credTableBody"],
+              ["clientkeys", "clientKeysBody"],
+              ["models", "modelsManageBody"],
+            ]) {
+              await evalJs(`document.querySelector('[data-tab="${tabName}"]').click()`);
+              await sleep(90);
+              const pt = await evalJs(`(() => {
+                const tbody = document.getElementById("${tbodyId}");
+                const tbl = tbody && tbody.closest("table");
+                if (!tbl) return null;
+                const thCb = tbl.querySelector("thead th:nth-child(1) input[type=checkbox]");
+                const tdCb = tbody.querySelector("tr td:nth-child(1) input[type=checkbox]");
+                const tdSw = tbody.querySelector("tr td:nth-child(2) .switch");
+                const th3 = tbl.querySelector("thead th:nth-child(3)");
+                const td1 = tbody.querySelector("tr td:nth-child(1)");
+                if (!thCb || !tdCb || !tdSw || !th3 || !td1) return null;
+                const thCbR = thCb.getBoundingClientRect();
+                const cbR = tdCb.getBoundingClientRect();
+                const swR = tdSw.getBoundingClientRect();
+                const th3R = th3.getBoundingClientRect();
+                return {
+                  tab: "${tabName}",
+                  tableLayout: getComputedStyle(tbl).tableLayout,
+                  thCbLeft: Math.round(thCbR.left * 10) / 10,
+                  tdCbLeft: Math.round(cbR.left * 10) / 10,
+                  tdSwLeft: Math.round(swR.left * 10) / 10,
+                  th3Left: Math.round(th3R.left * 10) / 10,
+                  cbCenterYDelta: Math.round(Math.abs((cbR.top + cbR.height / 2) - (swR.top + swR.height / 2)) * 10) / 10,
+                  td1Overflow: td1.scrollWidth - td1.clientWidth,
+                };
+              })()`);
+              assert.ok(pt, `Expected checkbox/toggle geometry on ${tabName} (${lang})`);
+              assert.equal(pt.tableLayout, "fixed", `Expected table-layout: fixed on ${tabName} (${lang})`);
+              assert.ok(Math.abs(pt.thCbLeft - pt.tdCbLeft) <= 1, `Header/row checkbox drift on ${tabName} (${lang}): ${JSON.stringify(pt)}`);
+              assert.ok(pt.cbCenterYDelta <= 1, `Checkbox/switch vertical centerline drift on ${tabName} (${lang}): ${JSON.stringify(pt)}`);
+              assert.ok(pt.td1Overflow <= 0, `Checkbox column overflow (ellipsis dots) on ${tabName} (${lang}): ${JSON.stringify(pt)}`);
+              alignPoints.push(pt);
+            }
+            const spread = (key) => Math.max(...alignPoints.map((p) => p[key])) - Math.min(...alignPoints.map((p) => p[key]));
+            assert.ok(spread("tdCbLeft") <= 1, `Cross-page checkbox X drift (${lang}): ${JSON.stringify(alignPoints)}`);
+            assert.ok(spread("tdSwLeft") <= 1, `Cross-page toggle switch X drift (${lang}): ${JSON.stringify(alignPoints)}`);
+            assert.ok(spread("th3Left") <= 1, `Cross-page primary col X drift (${lang}): ${JSON.stringify(alignPoints)}`);
+
+            // Virtual-scroll column lock (0px shift across 0% -> 50% -> 100% scroll on logs, creds, clientkeys)
+            for (const [tabName, wrapId] of [
+              ["logs", "logsTableWrap"],
+              ["credentials", "credTableWrap"],
+              ["clientkeys", "clientKeysTableWrap"],
+            ]) {
+              await evalJs(`document.querySelector('[data-tab="${tabName}"]').click()`);
+              await sleep(80);
+              const snapCols = () => evalJs(`(() => {
+                const w = document.getElementById("${wrapId}");
+                const tbl = w && w.querySelector("table");
+                return {
+                  tableLayout: tbl ? getComputedStyle(tbl).tableLayout : "",
+                  ths: [...(w ? w.querySelectorAll("thead th") : [])].map((th) => {
+                    const r = th.getBoundingClientRect();
+                    return { left: Math.round(r.left * 10) / 10, width: Math.round(r.width * 10) / 10 };
+                  }),
+                };
+              })()`);
+              const c0 = await snapCols();
+              assert.equal(c0.tableLayout, "fixed", `Expected table-layout: fixed on ${wrapId} (${lang})`);
+              await evalJs(`(() => { const w = document.getElementById("${wrapId}"); if (w) { w.scrollTop = Math.round(w.scrollHeight * 0.5); w.dispatchEvent(new Event("scroll")); } })()`);
+              await sleep(60);
+              const c1 = await snapCols();
+              await evalJs(`(() => { const w = document.getElementById("${wrapId}"); if (w) { w.scrollTop = w.scrollHeight; w.dispatchEvent(new Event("scroll")); } })()`);
+              await sleep(60);
+              const c2 = await snapCols();
+              await evalJs(`(() => { const w = document.getElementById("${wrapId}"); if (w) { w.scrollTop = 0; w.dispatchEvent(new Event("scroll")); } })()`);
+              let maxShiftPx = 0;
+              for (let ci = 0; ci < c0.ths.length; ci++) {
+                maxShiftPx = Math.max(
+                  maxShiftPx,
+                  Math.abs(c0.ths[ci].left - c1.ths[ci].left),
+                  Math.abs(c0.ths[ci].left - c2.ths[ci].left),
+                  Math.abs(c0.ths[ci].width - c1.ths[ci].width),
+                  Math.abs(c0.ths[ci].width - c2.ths[ci].width),
+                );
+              }
+              assert.equal(maxShiftPx, 0, `Column shift detected while scrolling ${wrapId} (${lang}): ${maxShiftPx}px`);
+            }
+          }
         }
       }
     }
@@ -1449,7 +1540,7 @@ try {
       {
         verdict: issues.length === 0 && consoleErrors.length === 0 && unscopedQuotaCalls === 0 ? "PASS" : "FAIL",
         statesChecked,
-        regressionsVerified: 6,
+        regressionsVerified: 8,
         unscopedQuotaCalls,
         viewports: ["1440x900", "1024x820", "768x920"],
         languages: ["zh-CN", "en"],
