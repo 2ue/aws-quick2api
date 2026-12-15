@@ -380,7 +380,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       if ($("credStatusFilter")) $("credStatusFilter").value = "all";
       persistCredStatusSelection();
       renderCredStatusMs();
-      renderCredTable();
+      renderCredTable({ resetScroll: true });
     };
     window.msCredStatusPreset = (preset) => {
       selectedCredStatuses.clear();
@@ -392,7 +392,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       if ($("credStatusFilter")) $("credStatusFilter").value = "all";
       persistCredStatusSelection();
       renderCredStatusMs();
-      renderCredTable();
+      renderCredTable({ resetScroll: true });
     };
     if ($("credStatusMsTrigger")) {
       $("credStatusMsTrigger").addEventListener("click", (ev) => {
@@ -468,7 +468,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         selectedCredStatuses.clear();
         persistCredStatusSelection();
         renderCredStatusMs();
-        renderCredTable();
+        renderCredTable({ resetScroll: true });
       };
     }
 
@@ -616,12 +616,12 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
     restoreSelectPref($("credSortFilter"), "aq_cred_sort");
     if ($("credStatusFilter")) $("credStatusFilter").onchange = () => {
       lsSet("aq_cred_status", $("credStatusFilter").value);
-      renderCredTable();
+      renderCredTable({ resetScroll: true });
     };
     if ($("credSortFilter")) $("credSortFilter").onchange = () => {
       lsSet("aq_cred_sort", $("credSortFilter").value);
       if (typeof syncSelectUi === "function") syncSelectUi($("credSortFilter"));
-      renderCredTable();
+      renderCredTable({ resetScroll: true });
     };
     if ($("ovManageCredsBtn")) $("ovManageCredsBtn").onclick = () => switchTab("credentials");
     window.jumpToAbnormalCreds = () => {
@@ -631,7 +631,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       if ($("credStatusFilter")) $("credStatusFilter").value = "all";
       renderCredStatusMs();
       switchTab("credentials");
-      renderCredTable();
+      renderCredTable({ resetScroll: true });
     };
 
     if ($("credExportBtn")) {
@@ -682,9 +682,13 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       $("credBulkDisableExtBtn").onclick = () => { if ($("credDisableExtensionsBtn")) $("credDisableExtensionsBtn").click(); };
     }
     let extLoadInFlight = false;
+    let extForcePending = false;
     let extLastLoadedAt = 0;
     window.loadAccountExtensions = async (force) => {
-      if (extLoadInFlight) return;
+      if (extLoadInFlight) {
+        if (force) extForcePending = true;
+        return;
+      }
       if (!force && extLastLoadedAt && Date.now() - extLastLoadedAt < 60_000) return;
       if (!poolSlotsCache.length) return;
       extLoadInFlight = true;
@@ -693,20 +697,36 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         if (res && res.accounts && typeof res.accounts === "object") {
           window.__accountExtensionsMap = res.accounts;
           extLastLoadedAt = Date.now();
-          renderCredTable();
+          if (activeTab === "credentials") renderCredTable();
+          else dirtyTabs.credentials = true;
         }
       } catch {
         // best-effort status badge fetch
       } finally {
         extLoadInFlight = false;
+        if (extForcePending) {
+          extForcePending = false;
+          void window.loadAccountExtensions(true);
+        }
       }
     };
     async function runDisableAccountExtensions(explicitIds) {
-      const ids = Array.isArray(explicitIds) && explicitIds.length
+      const hasExplicit = Array.isArray(explicitIds) && explicitIds.length > 0;
+      const hasSel = !hasExplicit && selectedCredIds.size > 0;
+      const filterOn = !hasExplicit && !hasSel && isCredFilterActive();
+      const ids = hasExplicit
         ? explicitIds
-        : ([...selectedCredIds].length > 0
+        : (hasSel
           ? [...selectedCredIds]
-          : (isCredFilterActive() ? getFilteredCreds().map((s) => s.slotId) : []));
+          : (filterOn ? getFilteredCreds().map((s) => s.slotId) : []));
+      if (!poolSlotsCache.length) {
+        notify(tr("当前没有可操作的托管账号。", "No managed credentials available."), true);
+        return;
+      }
+      if (filterOn && ids.length === 0) {
+        notify(tr("当前筛选条件下没有匹配的账号。", "No matching credentials under current filter."), true);
+        return;
+      }
       const scopeDesc = ids.length > 0
         ? tr("目标范围：" + ids.length + " 个账号。", "Target: " + ids.length + " account(s).")
         : tr("目标范围：全部已托管账号。", "Target: all managed accounts.");
@@ -731,10 +751,11 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         const sk = Number(r && r.disabledSkills ? r.disabledSkills : 0);
         const cn = Number(r && r.disabledConnectors ? r.disabledConnectors : 0);
         const fail = Number(r && r.failed ? r.failed : 0);
+        const remain = Array.isArray(r && r.stillEnabled) ? r.stillEnabled.length : 0;
         notify(
           tr(
-            "扩展清理完成：已关闭 " + sk + " 个技能、" + cn + " 个连接器" + (fail ? "（" + fail + " 个失败）" : "") + "。",
-            "Extensions updated: disabled " + sk + " skill(s), " + cn + " connector(s)" + (fail ? " (" + fail + " failed)" : "") + "."
+            "扩展清理完成：已关闭 " + sk + " 个技能、" + cn + " 个连接器" + (remain ? "（" + remain + " 个账号仍有连接器受策略保留）" : "") + (fail ? "（" + fail + " 个失败）" : "") + "。",
+            "Extensions updated: disabled " + sk + " skill(s), " + cn + " connector(s)" + (remain ? " (" + remain + " account(s) still have policy-retained connectors)" : "") + (fail ? " (" + fail + " failed)" : "") + "."
           ),
           fail > 0 && sk === 0 && cn === 0
         );

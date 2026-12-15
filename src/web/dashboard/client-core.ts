@@ -1590,6 +1590,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if (activeTab === "credentials") {
         dirtyTabs.credentials = false;
         renderCredTable();
+        if (pool.length > 0 && typeof window.loadAccountExtensions === "function") {
+          void window.loadAccountExtensions(false);
+        }
       } else {
         dirtyTabs.credentials = true;
       }

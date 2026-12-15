@@ -752,11 +752,11 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     tr.vscroll-spacer:hover td { background: transparent !important; }
     table.ck-table { width: 100%; }
-    table.ck-table th, table.ck-table td { padding: 9px 8px; }
-    table.ck-table th:first-child, table.ck-table td:first-child { padding-left: 16px; }
-    table.ck-table th:last-child, table.ck-table td:last-child { padding-right: 16px; }
+    table.ck-table th, table.ck-table td { padding: 9px 7px; }
+    table.ck-table th:first-child, table.ck-table td:first-child { padding-left: 14px; }
+    table.ck-table th:last-child, table.ck-table td:last-child { padding-right: 14px; }
     .ck-name-wrap {
-      display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 210px;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 196px;
     }
     .ck-name-text {
       font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;

@@ -72,6 +72,7 @@ import {
   clearAccountExtensionSweepState,
   startAccountExtensionsSweeper,
 } from "./services/account-extensions-sweeper.js";
+import { clearAccountExtensionUserIdCache } from "./aws-quick/account-extensions.js";
 import { clearAccountExtensionsCache } from "./web/admin/account-extension-routes.js";
 import { tryHandleWebAdminRoute } from "./web/admin-routes.js";
 
@@ -198,13 +199,17 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
     engine.invalidateWarmSessionsForSlot(slotId, opts);
     clearAccountExtensionsCache(slotId);
     clearAccountExtensionSweepState(slotId);
+    clearAccountExtensionUserIdCache();
   });
   keyPool.setOnSlotRekeyed((oldSlotId, newSlotId, newRawKey) => {
     engine.rekeyWarmSessionsForSlot(oldSlotId, newSlotId, newRawKey);
     clearAccountExtensionsCache(oldSlotId);
     clearAccountExtensionSweepState(oldSlotId);
+    clearAccountExtensionUserIdCache();
   });
-  const stopAccountExtensionsSweeper = startAccountExtensionsSweeper(keyPool);
+  const stopAccountExtensionsSweeper = startAccountExtensionsSweeper(keyPool, (slotId) =>
+    clearAccountExtensionsCache(slotId),
+  );
   keyPool.setStandbyProbe((slotId) => engine.hasOpenStandbyForSlot(slotId, keyPool.getSettings().incognitoMode));
 
   /** Reject unknown base model ids with 404 before any account-pool / spend-guard logic runs. Does not touch pool scheduling state. */

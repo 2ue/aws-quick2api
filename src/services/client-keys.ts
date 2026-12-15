@@ -777,6 +777,65 @@ export class ClientGatewayKeyManager {
     return { purgedCount: expired.length, remainingCount: this.keys.length };
   }
 
+  /**
+   * Batch enable or disable multiple keys in one atomic persist cycle.
+   */
+  batchSetEnabled(ids: readonly string[], enabled: boolean): { updatedCount: number } {
+    const idSet = new Set(ids.filter((x) => typeof x === "string" && x.length > 0));
+    if (idSet.size === 0) return { updatedCount: 0 };
+    let updatedCount = 0;
+    for (const k of this.keys) {
+      if (idSet.has(k.id) && k.enabled !== enabled) {
+        k.enabled = enabled;
+        updatedCount++;
+      }
+    }
+    if (updatedCount > 0) {
+      this.persist();
+    }
+    return { updatedCount };
+  }
+
+  /**
+   * Atomically delete multiple keys in one persist cycle (recording `.env` tombstones if any came from `.env`).
+   */
+  batchDeleteKeys(ids: readonly string[]): { deletedCount: number; envDeletedCount: number } {
+    const idSet = new Set(ids.filter((x) => typeof x === "string" && x.length > 0));
+    if (idSet.size === 0) return { deletedCount: 0, envDeletedCount: 0 };
+    const removed: InternalClientKey[] = [];
+    const kept: InternalClientKey[] = [];
+    for (const k of this.keys) {
+      if (idSet.has(k.id)) removed.push(k);
+      else kept.push(k);
+    }
+    if (removed.length === 0) return { deletedCount: 0, envDeletedCount: 0 };
+
+    const addedDigests: string[] = [];
+    let envDeletedCount = 0;
+    for (const entry of removed) {
+      if (entry.source === "env") {
+        envDeletedCount++;
+        const digest = sha256Hex(entry.token);
+        if (!this.tombstones.has(digest)) {
+          this.tombstones.add(digest);
+          addedDigests.push(digest);
+        }
+      }
+    }
+    if (addedDigests.length > 0) {
+      try {
+        this.persistTombstones();
+      } catch (err) {
+        for (const d of addedDigests) this.tombstones.delete(d);
+        throw err;
+      }
+    }
+    this.keys.length = 0;
+    this.keys.push(...kept);
+    this.persist();
+    return { deletedCount: removed.length, envDeletedCount };
+  }
+
   private toView(k: InternalClientKey): ClientGatewayKeyView {
     const now = Date.now();
     const isExpired = k.expiresAt !== null && now >= Date.parse(k.expiresAt);

@@ -36,6 +36,18 @@ export { listOAuthRunThreadIds, listOAuthStoreSessions, purgeDeletedOAuthSession
  */
 
 export const TASK_LANE_ANCHOR_DEFAULT_NAME = "q2a-opus-anchor";
+
+/** Matches both legacy/scheduled gateway anchor names and per-model monitor anchor names (`<base>-monitor-<mode>`). */
+export function isGatewayAnchorName(name: string, baseName = TASK_LANE_ANCHOR_DEFAULT_NAME): boolean {
+  const n = name.trim();
+  const base = baseName.trim() || TASK_LANE_ANCHOR_DEFAULT_NAME;
+  if (!n) return false;
+  if (n === base || n === "opus-proxy-slot0") return true;
+  const monitorPrefix = `${base}-monitor-`;
+  if (!n.startsWith(monitorPrefix)) return false;
+  const suffix = n.slice(monitorPrefix.length);
+  return suffix === "smart" || suffix === "balanced" || suffix === "fast" || suffix === "advanced";
+}
 export type TaskLaneAgentType = "scheduled" | "monitor";
 
 export function parseTaskLaneAgentType(raw: unknown): TaskLaneAgentType {

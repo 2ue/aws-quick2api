@@ -139,6 +139,43 @@ export async function tryHandleAdminClientKeyRoutes(
     return true;
   }
 
+  if (route === "/v1/admin/client-keys/batch" && req.method === "POST") {
+    const body = await readJsonBody(req, config.maxBodyBytes);
+    if (!isRecord(body)) throw new GatewayError("JSON object expected.", 400, "invalid_request_error");
+    const action = typeof body.action === "string" ? body.action.trim() : "";
+    if (action !== "enable" && action !== "disable" && action !== "delete") {
+      throw new GatewayError("`action` must be 'enable', 'disable', or 'delete'.", 400, "invalid_request_error");
+    }
+    if (!Array.isArray(body.ids)) {
+      throw new GatewayError("`ids` string array required.", 400, "invalid_request_error");
+    }
+    const ids = [...new Set(body.ids.filter((x): x is string => typeof x === "string" && /^gk_[a-f0-9]+$/.test(x)))];
+    if (ids.length === 0) {
+      throw new GatewayError("At least one valid gateway key id is required.", 400, "invalid_request_error");
+    }
+    if (ids.length > 10_000) {
+      throw new GatewayError("Too many key ids in a single batch (max 10,000).", 400, "invalid_request_error");
+    }
+    let affectedCount = 0;
+    let envDeletedCount = 0;
+    if (action === "enable" || action === "disable") {
+      affectedCount = clientKeys.batchSetEnabled(ids, action === "enable").updatedCount;
+    } else {
+      const resDel = clientKeys.batchDeleteKeys(ids);
+      affectedCount = resDel.deletedCount;
+      envDeletedCount = resDel.envDeletedCount;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      action,
+      affectedCount,
+      envDeletedCount,
+      clientKeys: clientKeys.listKeys(),
+      groups: keyPool.listGroupSummaries(clientKeys.countByAccountGroup()),
+    });
+    return true;
+  }
+
   const clientKeyRevealMatch = /^\/v1\/admin\/client-keys\/(gk_[a-f0-9]+)\/reveal$/.exec(route);
   if (clientKeyRevealMatch && req.method === "GET") {
     const token = clientKeys.revealKeyToken(clientKeyRevealMatch[1]!);

@@ -19,6 +19,7 @@ import {
 import { isRecord } from "../../protocols/common.js";
 import { openAiChatAdapter } from "../../protocols/openai.js";
 import { runAccountExtensionsSweep } from "../../services/account-extensions-sweeper.js";
+import { clearAccountExtensionsCache } from "./account-extension-routes.js";
 import {
   filterTaskLaneModels,
   listLiveModels,
@@ -220,7 +221,7 @@ export async function tryHandleAdminSettingsRoutes(
       engine.invalidateTaskLaneAll();
     }
     if (!prevSettings.autoDisableAccountExtensions && nextSettings.autoDisableAccountExtensions) {
-      void runAccountExtensionsSweep(keyPool, { force: true });
+      void runAccountExtensionsSweep(keyPool, { force: true }).finally(() => clearAccountExtensionsCache());
     }
     if (prevSettings.incognitoMode !== nextSettings.incognitoMode) {
       engine.invalidateWarmSessionsAll();

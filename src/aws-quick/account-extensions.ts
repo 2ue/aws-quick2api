@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { callOAuthQbsEvent } from "./oauth-qbs.js";
 import { parseQuickCredential } from "./outpost-singleton.js";
 import { callWebQbsProxy } from "./web-client.js";
@@ -86,6 +87,15 @@ async function callAccountApi(
   noInvocations: boolean,
 ): Promise<unknown> {
   if (cred.mode === "oauth" && cred.oauth) {
+    const qIdx = path.indexOf("?");
+    if (qIdx >= 0) {
+      const cleanPath = path.slice(0, qIdx);
+      const extraQuery: Record<string, string> = {};
+      for (const [k, v] of new URLSearchParams(path.slice(qIdx + 1))) {
+        extraQuery[k] = v;
+      }
+      return callOAuthQbsEvent(cred.oauth, cleanPath, method, body, proxyUrl, undefined, extraQuery);
+    }
     return callOAuthQbsEvent(cred.oauth, path, method, body, proxyUrl);
   }
   if (cred.mode === "web" && cred.web) {
@@ -156,7 +166,12 @@ async function resolveConnectorIds(
 }
 
 export async function resolveIdentityUserId(cred: ParsedQuickCred, proxyUrl?: string): Promise<string> {
-  const key = cred.oauth?.accountId || cred.web?.accountId || cred.oauth?.clientId || "";
+  const key =
+    cred.mode === "oauth" && cred.oauth
+      ? `oauth:${cred.oauth.accountId || ""}:${cred.oauth.clientId}`
+      : cred.mode === "web" && cred.web
+        ? `web:${cred.web.accountId}:${crypto.createHash("sha256").update(cred.web.email || cred.web.cookie).digest("hex").slice(0, 16)}`
+        : "";
   if (key) {
     const cached = userIdCache.get(key);
     if (cached) {
@@ -215,12 +230,21 @@ async function readConnectorPolicies(
     const policies = asRecord(payload?.connectorPolicies);
     if (!policies) continue;
     for (const [cid, value] of Object.entries(policies)) {
-      const first = Array.isArray(value) ? asRecord(value[0]) : null;
-      if (!first) continue;
+      if (!Array.isArray(value) || value.length === 0) continue;
+      const entries = value.map((v) => asRecord(v)).filter((r): r is Record<string, unknown> => r !== null);
+      if (entries.length === 0) continue;
+      const first = entries[0]!;
+      const allAlwaysDeny = entries.every((e) => e.preferenceValue === "ALWAYS_DENY");
+      const targetUserId =
+        entries.map((e) => (typeof e.targetUserId === "string" ? e.targetUserId : "")).find((s) => s.length > 0) || "";
       out.set(cid, {
-        preferenceValue: typeof first.preferenceValue === "string" ? first.preferenceValue : "",
-        enabled: typeof first.enabled === "boolean" ? first.enabled : null,
-        targetUserId: typeof first.targetUserId === "string" ? first.targetUserId : "",
+        preferenceValue: allAlwaysDeny
+          ? "ALWAYS_DENY"
+          : (typeof first.preferenceValue === "string" && first.preferenceValue !== "ALWAYS_DENY"
+              ? first.preferenceValue
+              : entries.map((e) => (typeof e.preferenceValue === "string" ? e.preferenceValue : "")).find((p) => p && p !== "ALWAYS_DENY") || ""),
+        enabled: entries.some((e) => e.enabled === true) ? true : typeof first.enabled === "boolean" ? first.enabled : null,
+        targetUserId,
       });
     }
   }
@@ -255,25 +279,27 @@ export async function readAccountExtensions(
   const { skills, toolNames } = await readCapabilities(cred, proxyUrl);
   let connectorsTotal = 0;
   let connectorsEnabled = 0;
-  try {
-    const byConnector = await resolveConnectorIds(cred, toolNames, proxyUrl);
-    const ids = [...byConnector.keys()];
-    if (ids.length > 0) {
-      const userId = await resolveIdentityUserId(cred, proxyUrl);
-      const policies = await readConnectorPolicies(cred, ids, proxyUrl, userId || undefined);
-      // Only report connectors when PPS `permissions/batch-get` actually returned policy state
-      // (Web Cookie hits the qbsproxy account root; OAuth `invokeAgent` does not expose PPS root).
-      if (policies.size > 0) {
-        connectorsTotal = ids.length;
-        for (const id of ids) {
-          const state = policies.get(id);
-          if (state && state.preferenceValue === "ALWAYS_DENY") continue;
-          connectorsEnabled += 1;
+  // PPS `permissions/batch-get` lives on qbsproxy account root (`noInvocations: true`),
+  // which is reachable via Web Cookie transport (`cred.mode === "web"`); skip doomed PPS calls on OAuth.
+  if (cred.mode === "web" && toolNames.length > 0) {
+    try {
+      const byConnector = await resolveConnectorIds(cred, toolNames, proxyUrl);
+      const ids = [...byConnector.keys()];
+      if (ids.length > 0) {
+        const userId = await resolveIdentityUserId(cred, proxyUrl);
+        const policies = await readConnectorPolicies(cred, ids, proxyUrl, userId || undefined);
+        if (policies.size > 0) {
+          connectorsTotal = ids.length;
+          for (const id of ids) {
+            const state = policies.get(id);
+            if (state && state.preferenceValue === "ALWAYS_DENY") continue;
+            connectorsEnabled += 1;
+          }
         }
       }
+    } catch {
+      // best-effort connector read; skills count remains accurate
     }
-  } catch {
-    // best-effort connector read; skills count remains accurate
   }
   return {
     skillsEnabled: skills.filter((s) => s.enabled).length,
@@ -308,41 +334,47 @@ export async function disableAccountExtensions(
 
   let disabledConnectors = 0;
   const stillEnabled: string[] = [];
-  try {
-    const byConnector = await resolveConnectorIds(cred, toolNames, proxyUrl);
-    const ids = [...byConnector.keys()];
-    if (ids.length > 0) {
-      const userId = await resolveIdentityUserId(cred, proxyUrl);
-      const before = await readConnectorPolicies(cred, ids, proxyUrl, userId || undefined);
-      const scopeId = userId || [...before.values()].map((p) => p.targetUserId).find((v) => v.length > 0) || "";
-      if (before.size > 0 && scopeId) {
-        const toDeny = ids.filter((id) => before.get(id)?.preferenceValue !== "ALWAYS_DENY");
-        if (toDeny.length > 0) {
-          for (const id of toDeny) {
-            try {
-              await callAccountApi(
-                cred,
-                "permissions/batch-update",
-                "POST",
-                buildConnectorDenyPayload([id], scopeId, byConnector),
-                proxyUrl,
-                true,
-              );
-            } catch {
-              // rejected connector must not abort verification read-back
+  if (cred.mode === "web" && toolNames.length > 0) {
+    try {
+      const byConnector = await resolveConnectorIds(cred, toolNames, proxyUrl);
+      const ids = [...byConnector.keys()];
+      if (ids.length > 0) {
+        const userId = await resolveIdentityUserId(cred, proxyUrl);
+        const before = await readConnectorPolicies(cred, ids, proxyUrl, userId || undefined);
+        const scopeId = userId || [...before.values()].map((p) => p.targetUserId).find((v) => v.length > 0) || "";
+        if (before.size > 0 && scopeId) {
+          const toDeny = ids.filter((id) => before.get(id)?.preferenceValue !== "ALWAYS_DENY");
+          if (toDeny.length > 0) {
+            const toDenySet = new Set(toDeny);
+            for (const id of toDeny) {
+              try {
+                await callAccountApi(
+                  cred,
+                  "permissions/batch-update",
+                  "POST",
+                  buildConnectorDenyPayload([id], scopeId, byConnector),
+                  proxyUrl,
+                  true,
+                );
+              } catch {
+                // rejected connector must not abort verification read-back
+              }
+            }
+            await new Promise((r) => setTimeout(r, 800));
+            const after = await readConnectorPolicies(cred, ids, proxyUrl, scopeId || undefined);
+            for (const id of ids) {
+              if (after.get(id)?.preferenceValue === "ALWAYS_DENY") {
+                if (toDenySet.has(id)) disabledConnectors += 1;
+              } else {
+                stillEnabled.push(id);
+              }
             }
           }
-          await new Promise((r) => setTimeout(r, 800));
-        }
-        const after = await readConnectorPolicies(cred, ids, proxyUrl, scopeId || undefined);
-        for (const id of ids) {
-          if (after.get(id)?.preferenceValue === "ALWAYS_DENY") disabledConnectors += 1;
-          else stillEnabled.push(id);
         }
       }
+    } catch {
+      // best-effort connector disable
     }
-  } catch {
-    // best-effort connector disable
   }
   return { skills: disabledSkills, connectors: disabledConnectors, stillEnabled };
 }

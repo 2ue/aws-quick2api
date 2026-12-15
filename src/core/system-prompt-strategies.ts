@@ -188,7 +188,7 @@ function extractLinearXmlTagBlocks(
 }
 
 const WORKSPACE_ENV_LINE_RE =
-  /^(?:[-*•][ \t]+)?(?:(?:Primary working directory|Working directory|Current working directory|Workspace|cwd|Platform|OS Version|Operating System|User OS|Client OS|OS|Default Shell|Shell|Terminal|Home Directory|Is (?:directory )?a git repo(?:sitory)?|Current date|Git branch|System|Environment):|Today's date(?:\s+is\b|:)|(?:The user is (?:running|on|using)|You are running on)\s+(?:Windows|macOS|Mac|Linux)\b|(?:操作系统|系统环境|当前工作目录|工作目录|默认终端|终端|Shell\s*环境)[：:])/i;
+  /^(?:[-*•][ \t]+)?(?:(?:Primary working directory|Working directory|Current working directory|Workspace|cwd|Platform|OS Version|Operating System|User OS|Client OS|OS|Default Shell|Shell|Terminal|Home Directory|Is (?:directory )?a git repo(?:sitory)?|Current date|Git branch|System\s+(?:Info|OS|Platform|Arch(?:itecture)?)|Environment\s+(?:Info|OS|Platform)):|Today's date(?:\s+is\b|:)|(?:The user is (?:running|on|using)|You are running on)\s+(?:Windows|macOS|Mac|Linux)\b|(?:操作系统|系统环境|当前工作目录|工作目录|默认终端|终端|Shell\s*环境)[：:])/i;
 
 const WORKSPACE_ENV_XML_TAGS = [
   "environment_context",

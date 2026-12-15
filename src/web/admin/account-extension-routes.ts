@@ -1,6 +1,8 @@
 import type http from "node:http";
 import { readAccountExtensions, type AccountExtensionsSnapshot } from "../../aws-quick/account-extensions.js";
 import { parseQuickCredential } from "../../aws-quick/outpost-singleton.js";
+import { GatewayError } from "../../core/types.js";
+import { isRecord } from "../../protocols/common.js";
 import { disableAllAccountExtensions } from "../../services/account-extensions-sweeper.js";
 import { redactSecrets } from "../../utils/hash.js";
 import type { WebAdminContext } from "./route-helpers.js";
@@ -59,17 +61,22 @@ export async function tryHandleAdminAccountExtensionRoutes(
   }
 
   if (route === "/v1/admin/account-extensions/disable" && req.method === "POST") {
+    const body = await readJsonBody(req, ctx.config.maxBodyBytes);
+    if (!isRecord(body)) {
+      throw new GatewayError("JSON object expected.", 400, "invalid_request_error");
+    }
     let slotIds: string[] | undefined;
-    try {
-      const body = await readJsonBody(req, ctx.config.maxBodyBytes);
-      if (body && typeof body === "object" && Array.isArray((body as { slotIds?: unknown }).slotIds)) {
-        const parsed = ((body as { slotIds: unknown[] }).slotIds)
-          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-          .map((v) => v.trim());
-        if (parsed.length > 0) slotIds = parsed;
+    if (body.slotIds !== undefined) {
+      if (!Array.isArray(body.slotIds)) {
+        throw new GatewayError("`slotIds` must be an array of slot id strings.", 400, "invalid_request_error");
       }
-    } catch {
-      // Empty POST body disables across all accounts
+      const parsed = body.slotIds
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => keyPool.resolveSlotId(v.trim()));
+      if (parsed.length === 0) {
+        throw new GatewayError("`slotIds` must contain at least one valid slot id.", 400, "invalid_request_error");
+      }
+      slotIds = [...new Set(parsed)];
     }
     const results = await disableAllAccountExtensions(keyPool, slotIds ? { slotIds } : undefined);
     if (slotIds) {

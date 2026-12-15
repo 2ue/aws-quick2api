@@ -833,7 +833,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
         model: input.selection.agentMode,
       });
       const accountKey = `${oauthCred.wsHost}::${oauthCred.clientId}`;
-      this.scheduleOrphanSweep(accountKey, oauthCred, anchor.agentId, input.effectiveProxy);
+      this.scheduleOrphanSweep(`${accountKey}::${anchor.agentId}`, oauthCred, anchor.agentId, input.effectiveProxy);
       const stateless = !this.resolveStateful(input.runtimeConfig);
       const rawTc =
         input.turn.rawBody?.tool_choice && typeof input.turn.rawBody.tool_choice === "object"

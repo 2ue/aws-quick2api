@@ -149,10 +149,15 @@ export function resolveContentFilterFallbackModel(
   requestedModel: string,
   fallbackMap: ReadonlyMap<string, string[]>,
   triedModelsLower: ReadonlySet<string>,
+  originalModel?: string,
 ): string | undefined {
   if (fallbackMap.size === 0) return undefined;
   const key = requestedModel.trim().toLowerCase();
-  const candidates = fallbackMap.get(key) ?? fallbackMap.get("*");
+  const origKey = originalModel ? originalModel.trim().toLowerCase() : "";
+  const candidates =
+    fallbackMap.get(key) ??
+    (origKey && origKey !== key ? fallbackMap.get(origKey) : undefined) ??
+    fallbackMap.get("*");
   if (!candidates || candidates.length === 0) return undefined;
   for (const cand of candidates) {
     if (!triedModelsLower.has(cand.toLowerCase())) return cand;
@@ -176,8 +181,16 @@ export function maybeNormalizeDeterministicClientError(params: {
     return new GatewayError(finalErr.message, 400, "invalid_request_error");
   }
   if (!canFailoverStochasticFilter && classification.isClientOrFilterErr && finalErr.status >= 500) {
-    const isFilterMsg = FILTER_MESSAGE_RE.test(finalErr.message || "");
-    return new GatewayError(finalErr.message, 400, isFilterMsg ? "content_filter" : "invalid_request_error");
+    const diag = `${finalErr.message || ""} ${finalErr.upstreamDetail || ""}`;
+    const isFilterMsg =
+      finalErr.code === "content_filter" ||
+      finalErr.code === "content_filtered" ||
+      FILTER_MESSAGE_RE.test(diag);
+    const out = new GatewayError(finalErr.message, 400, isFilterMsg ? "content_filter" : "invalid_request_error");
+    if (finalErr.upstreamDetail) out.upstreamDetail = finalErr.upstreamDetail;
+    if (finalErr.isHardGuardrail) out.isHardGuardrail = true;
+    if (finalErr.isPseudo200ContentFilter) out.isPseudo200ContentFilter = true;
+    return out;
   }
   return null;
 }

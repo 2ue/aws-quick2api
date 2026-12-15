@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { buildConnectorDenyPayload } from "../src/aws-quick/account-extensions.js";
-import { parseTaskLaneAgentType } from "../src/aws-quick/scheduled-anchor.js";
+import { isGatewayAnchorName, parseTaskLaneAgentType } from "../src/aws-quick/scheduled-anchor.js";
 import {
   isRetryableBuiltInContentFilterError,
   isStochasticContentFilterError,
@@ -424,6 +424,14 @@ describe("v0.1.41 Issue #30 — OS/Shell Preservation & Linux Refusal Guard", ()
       isLikelySoftRefusal("A Linux container isolates processes using namespaces and cgroups; you can run commands inside it with docker exec."),
       false,
     );
+    assert.equal(
+      isLikelySoftRefusal("Your app runs in a Linux container, so it cannot run PowerShell commands directly."),
+      false,
+    );
+    // Generic `System: You are ...` persona line must NOT be preserved by workspace env extractor
+    const strippedPersona = extractCompactWorkspaceEnvironment("System: You are a helpful coding assistant\nOS Version: Windows 11");
+    assert.equal(strippedPersona.includes("helpful coding assistant"), false);
+    assert.equal(strippedPersona.includes("Windows 11"), true);
     // Polite client-tool approval guidance must stay protected
     assert.equal(
       isLikelySoftRefusal("我运行在云端，需要通过你的本地客户端工具审批后才能执行终端命令。"),
@@ -433,12 +441,42 @@ describe("v0.1.41 Issue #30 — OS/Shell Preservation & Linux Refusal Guard", ()
 });
 
 describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account Extensions", () => {
-  it("parses TASK_LANE_ANCHOR_TYPE with safe scheduled default", () => {
+  it("parses TASK_LANE_ANCHOR_TYPE with safe scheduled default and matches monitor anchor names", () => {
     assert.equal(parseTaskLaneAgentType(undefined), "scheduled");
     assert.equal(parseTaskLaneAgentType(""), "scheduled");
     assert.equal(parseTaskLaneAgentType("unknown"), "scheduled");
     assert.equal(parseTaskLaneAgentType("monitor"), "monitor");
     assert.equal(parseTaskLaneAgentType("  MONITOR "), "monitor");
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-smart"), true);
+    assert.equal(isGatewayAnchorName("q2a-opus-anchor-monitor-balanced"), true);
+    assert.equal(isGatewayAnchorName("user-custom-routine"), false);
+  });
+
+  it("resolves multi-hop CONTENT_FILTER_FALLBACK_MODELS chains and marks truncated Responses tool calls incomplete", async () => {
+    const map = parseContentFilterFallbackModels("quick-smart:quick-balanced|quick-fast");
+    const tried = new Set<string>(["quick-smart"]);
+    const hop1 = resolveContentFilterFallbackModel("quick-smart", map, tried, "quick-smart");
+    assert.equal(hop1, "quick-balanced");
+    tried.add("quick-balanced");
+    const hop2 = resolveContentFilterFallbackModel("quick-balanced", map, tried, "quick-smart");
+    assert.equal(hop2, "quick-fast");
+
+    // Mid-stream content_filter while streaming a tool call must NOT emit function_call_arguments.done
+    const turn = makeBaseTurn({ stream: true, requestedModel: "quick-balanced" });
+    async function* midToolFilterEvents(): AsyncGenerator<GatewayStreamEvent> {
+      yield { type: "tool_call_start", index: 0, id: "call_trunc", name: "shell" };
+      yield { type: "tool_call_delta", index: 0, id: "call_trunc", argumentsDelta: '{"command":"git' };
+      yield { type: "done", stopReason: "content_filter", refusalText: CLEAN_CLIENT_CONTENT_FILTER_MESSAGE };
+    }
+    const chunks: string[] = [];
+    for await (const c of openAiResponsesAdapter.streamSse!(midToolFilterEvents(), turn)) {
+      chunks.push(c);
+    }
+    const joined = chunks.join("");
+    assert.equal(joined.includes("response.function_call_arguments.done"), false);
+    assert.equal(joined.includes("response.incomplete"), true);
+    assert.equal(joined.includes('"status":"incomplete"'), true);
   });
 
   it("keeps warm/incremental reuse when selection.lane is task but credential cannot use task lane", () => {
@@ -580,6 +618,20 @@ describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account
       assert.equal(extBody.object, "gateway.account_extensions");
       assert.deepEqual(extBody.accounts, {});
 
+      // Empty or invalid slotIds / malformed JSON on /v1/admin/account-extensions/disable -> 400 (never escalate to all)
+      const emptySlotIds = await fetch(`${baseUrl}/v1/admin/account-extensions/disable`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ slotIds: [] }),
+      });
+      assert.equal(emptySlotIds.status, 400);
+      const badJsonExt = await fetch(`${baseUrl}/v1/admin/account-extensions/disable`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+        body: "{not-json",
+      });
+      assert.equal(badJsonExt.status, 400);
+
       // Invalid taskLaneAnchorType -> 400
       const badSettings = await fetch(`${baseUrl}/v1/admin/settings`, {
         method: "POST",
@@ -634,6 +686,49 @@ describe("v0.1.41 Task Lane monitor anchor, warm-reuse fix, and hardened Account
       assert.equal(purgeBody.purgedCount, 2);
       assert.equal(purgeBody.clientKeys.some((k) => k.name === "active-1"), true);
       assert.equal(purgeBody.clientKeys.some((k) => k.isExpired), false);
+
+      // Batch disable / enable / delete via POST /v1/admin/client-keys/batch
+      const unauthBatch = await fetch(`${baseUrl}/v1/admin/client-keys/batch`, { method: "POST" });
+      assert.equal(unauthBatch.status, 401);
+      const createdBatchIds: string[] = [];
+      for (const name of ["batch-a", "batch-b"]) {
+        const cr = await fetch(`${baseUrl}/v1/admin/client-keys`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        const cb = (await cr.json()) as { key: { id: string } };
+        createdBatchIds.push(cb.key.id);
+      }
+      const disRes = await fetch(`${baseUrl}/v1/admin/client-keys/batch`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "disable", ids: createdBatchIds }),
+      });
+      assert.equal(disRes.status, 200);
+      const disBody = (await disRes.json()) as { affectedCount: number; clientKeys: Array<{ id: string; enabled: boolean }> };
+      assert.equal(disBody.affectedCount, 2);
+      assert.equal(disBody.clientKeys.filter((k) => createdBatchIds.includes(k.id)).every((k) => !k.enabled), true);
+
+      const enRes = await fetch(`${baseUrl}/v1/admin/client-keys/batch`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "enable", ids: createdBatchIds }),
+      });
+      assert.equal(enRes.status, 200);
+      const enBody = (await enRes.json()) as { affectedCount: number; clientKeys: Array<{ id: string; enabled: boolean }> };
+      assert.equal(enBody.affectedCount, 2);
+      assert.equal(enBody.clientKeys.filter((k) => createdBatchIds.includes(k.id)).every((k) => k.enabled), true);
+
+      const delRes = await fetch(`${baseUrl}/v1/admin/client-keys/batch`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminPassword}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", ids: createdBatchIds }),
+      });
+      assert.equal(delRes.status, 200);
+      const delBody = (await delRes.json()) as { affectedCount: number; clientKeys: Array<{ id: string }> };
+      assert.equal(delBody.affectedCount, 2);
+      assert.equal(delBody.clientKeys.some((k) => createdBatchIds.includes(k.id)), false);
     } finally {
       await gw.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

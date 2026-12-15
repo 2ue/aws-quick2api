@@ -54,7 +54,9 @@ export async function disableAllAccountExtensions(
       const proxyUrl = keyPool.proxyUrlForKey(key.rawKey);
       try {
         const done = await disableAccountExtensions(cred, proxyUrl);
-        sweptAt.set(key.slotId, Date.now());
+        if (keyPool.allManagedKeys().some((k) => k.slotId === key.slotId)) {
+          sweptAt.set(key.slotId, Date.now());
+        }
         results.push({
           slotId: key.slotId,
           skills: done.skills,
@@ -78,7 +80,7 @@ export async function disableAllAccountExtensions(
  */
 export async function runAccountExtensionsSweep(
   keyPool: UpstreamKeyPool,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; onChanged?: (slotId: string) => void },
 ): Promise<void> {
   if (inFlight) return;
   if (keyPool.getSettings().autoDisableAccountExtensions !== true) return;
@@ -103,6 +105,7 @@ export async function runAccountExtensionsSweep(
         continue;
       }
       if ((r.skills ?? 0) > 0 || (r.connectors ?? 0) > 0) {
+        opts?.onChanged?.(r.slotId);
         console.log(
           JSON.stringify({
             event: "account_extensions_disabled",
@@ -118,9 +121,12 @@ export async function runAccountExtensionsSweep(
   }
 }
 
-export function startAccountExtensionsSweeper(keyPool: UpstreamKeyPool): () => void {
+export function startAccountExtensionsSweeper(
+  keyPool: UpstreamKeyPool,
+  onChanged?: (slotId: string) => void,
+): () => void {
   const timer = setInterval(() => {
-    void runAccountExtensionsSweep(keyPool);
+    void runAccountExtensionsSweep(keyPool, onChanged ? { onChanged } : undefined);
   }, SWEEP_INTERVAL_MS);
   timer.unref?.();
   return () => clearInterval(timer);

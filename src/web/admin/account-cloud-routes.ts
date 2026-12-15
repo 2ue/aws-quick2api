@@ -8,6 +8,7 @@ import {
 } from "../../aws-quick/oauth-client.js";
 import { parseQuickCredential, withSharedOutpostLock } from "../../aws-quick/outpost-singleton.js";
 import {
+  isGatewayAnchorName,
   listScheduledAgentsDetailed,
   selectStoreSessionTaskIdsForManualClear,
   TASK_LANE_ANCHOR_DEFAULT_NAME,
@@ -62,10 +63,7 @@ async function clearCloudForTarget(ctx: WebAdminContext, target: ManagedKeyEntry
           ? undefined
           : new Set(scheduledAgents.map((a) => a.id.trim()).filter(Boolean));
       const gatewayAnchorIds = scheduledAgents
-        .filter((a) => {
-          const aName = (a.name || "").trim();
-          return a.id && (aName === wantedAnchor || aName === "opus-proxy-slot0");
-        })
+        .filter((a) => Boolean(a.id && isGatewayAnchorName(a.name || "", wantedAnchor)))
         .map((a) => a.id);
       const gatewayAnchorPrefixes = gatewayAnchorIds.map((id) => `scheduled-${id}--`);
 

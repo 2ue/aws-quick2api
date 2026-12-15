@@ -433,7 +433,7 @@ export const DASHBOARD_MARKUP = `
               </div>
             </div>
             <div class="batch-bar" id="ckFilterBar">
-              <div class="batch-bar-row">
+              <div class="batch-bar-row" id="ckFilterRow">
                 <div class="batch-bar-group">
                   <input id="ckSearchInput" type="text" placeholder="搜名称 / Token / 分组..." style="width:220px;" />
                   <select id="ckStatusFilter" data-clear-default="all">
@@ -453,12 +453,25 @@ export const DASHBOARD_MARKUP = `
                 </div>
                 <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="ckFilterSummary">共 0 把密钥</span>
               </div>
+              <div class="batch-bar-row" id="ckBulkRow" style="display:none;">
+                <div class="batch-bar-group">
+                  <span class="bulk-count-pill" id="ckBulkCount">已选 0 项</span>
+                  <button type="button" class="btn-xs btn-ghost" id="ckClearSelBtn">取消选择</button>
+                </div>
+                <div class="bulk-actions">
+                  <button type="button" id="ckBatchEnableBtn">启用</button>
+                  <button type="button" id="ckBatchDisableBtn">停用</button>
+                  <span class="bulk-sep"></span>
+                  <button type="button" class="btn-danger" id="ckBatchDeleteBtn">删除</button>
+                </div>
+              </div>
             </div>
             <div class="table-wrap vscroll-wrap vscroll-ck" id="clientKeysTableWrap">
               <table class="ck-table">
                 <thead>
                   <tr>
-                    <th style="width:56px;">启用</th>
+                    <th style="width:36px;"><input type="checkbox" id="ckSelectAllCb" title="全选当前筛选列表" aria-label="全选当前筛选列表" /></th>
+                    <th style="width:48px;">启用</th>
                     <th>密钥名称</th>
                     <th>密钥 Token</th>
                     <th>可访问模型范围</th>

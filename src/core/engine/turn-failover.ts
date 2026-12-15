@@ -179,7 +179,7 @@ export async function* executeTurnWithPoolCore(
       lastExecMetaSnapshot = undefined;
       const waitStartedAt = Date.now();
       const lease = await keyPool.leaseKeyWithWait(
-        turn.requestedModel,
+        activeTurn.requestedModel,
         excluded.size > 0 ? excluded : undefined,
         turn.conversationKey,
         {
@@ -383,7 +383,7 @@ export async function* executeTurnWithPoolCore(
         // `content_filter` (including AWS Quick's generic probabilistic `BUILT_IN` automated check) — moves
         // the verbatim transcript into a single `conversation_history.txt` frame without rewriting a single
         // character. Deterministic DLP policy rejections and custom `GUARDRAIL_BLOCKED` are strictly excluded.
-        const isDlpPolicyRejection = /\bdlp\s+policy\b/i.test(gwErr.message);
+        const isDlpPolicyRejection = /\bdlp\s+policy\b/i.test(`${gwErr.message} ${gwErr.upstreamDetail ?? ""}`);
         const fullTranscriptJsonBytes = jsonStringUtf8Bytes(turn.fullTranscriptText || "");
         const credMode = parseQuickCredential(lease.apiKey).mode;
         const isRetryableBuiltInForStage1 =
@@ -778,14 +778,16 @@ export async function* executeTurnWithPoolCore(
             isDetFilterErr &&
             canRecoverBeforeText &&
             !turn.signal?.aborted &&
-            modelFallbackCount < 1
+            modelFallbackCount < 3
           ) {
             const fallbackModel = resolveContentFilterFallbackModel(
               activeTurn.requestedModel,
               contentFilterFallbackMap,
               triedModelsLower,
+              turn.requestedModel,
             );
             if (fallbackModel) {
+              const prevModel = activeTurn.requestedModel;
               modelFallbackCount += 1;
               triedModelsLower.add(fallbackModel.toLowerCase());
               activeTurn = { ...turn, requestedModel: fallbackModel };
@@ -795,7 +797,7 @@ export async function* executeTurnWithPoolCore(
                 JSON.stringify({
                   event: "content_filter_model_fallback",
                   slotId: lease.slotId,
-                  fromModel: turn.requestedModel,
+                  fromModel: prevModel,
                   toModel: fallbackModel,
                 }),
               );
@@ -931,7 +933,7 @@ export async function* executeTurnWithPoolCore(
         let trippedConsecutiveEmpty = false;
         switch (postDecision.slotPenalty) {
           case "quota":
-            keyPool.reportQuotaExhausted(lease.apiKey, turn.requestedModel, msg);
+            keyPool.reportQuotaExhausted(lease.apiKey, activeTurn.requestedModel, msg);
             break;
           case "conn_limit":
             keyPool.reportConnLimit(lease.apiKey);
@@ -1030,14 +1032,16 @@ export async function* executeTurnWithPoolCore(
           isFinalFilterErr &&
           canRecoverBeforeText &&
           !turn.signal?.aborted &&
-          modelFallbackCount < 1
+          modelFallbackCount < 3
         ) {
           const fallbackModel = resolveContentFilterFallbackModel(
             activeTurn.requestedModel,
             contentFilterFallbackMap,
             triedModelsLower,
+            turn.requestedModel,
           );
           if (fallbackModel) {
+            const prevModel = activeTurn.requestedModel;
             modelFallbackCount += 1;
             triedModelsLower.add(fallbackModel.toLowerCase());
             activeTurn = { ...turn, requestedModel: fallbackModel };
@@ -1047,7 +1051,7 @@ export async function* executeTurnWithPoolCore(
               JSON.stringify({
                 event: "content_filter_model_fallback",
                 slotId: lease.slotId,
-                fromModel: turn.requestedModel,
+                fromModel: prevModel,
                 toModel: fallbackModel,
               }),
             );

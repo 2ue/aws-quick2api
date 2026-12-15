@@ -46,6 +46,7 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "搜名称 / Token / 分组...": "Search name / token / group...",
       "正常可用": "Active",
       "已过期": "Expired",
+      "已停用": "Disabled",
       "次数耗尽": "Quota Exhausted",
       "默认顺序": "Default Order",
       "最近调用优先": "Most Recently Used",
@@ -747,6 +748,7 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
       applyDomI18n();
       if ($("credBatchEnableBtn")) $("credBatchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
+      if ($("ckBatchEnableBtn")) $("ckBatchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
       if ($("batchEnableBtn")) $("batchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
       if (typeof syncAllSelects === 'function') syncAllSelects();
       if (typeof window.__syncPromptUiState === 'function') window.__syncPromptUiState();
@@ -766,12 +768,12 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       if (typeof renderCredStatusMs === "function") renderCredStatusMs();
       if (typeof syncCredBatchHeaderUi === "function") syncCredBatchHeaderUi();
       if (typeof dirtyTabs !== "undefined") {
-        if (activeTab === "logs") { if (logsCache.length) renderLogsTable(); } else { dirtyTabs.logs = true; }
-        if (activeTab === "clientkeys") { if (clientKeysCache.length) renderClientKeysTable(); } else { dirtyTabs.clientkeys = true; }
+        if (activeTab === "logs") { renderLogsTable({ force: true }); } else { dirtyTabs.logs = true; }
+        if (activeTab === "clientkeys") { renderClientKeysTable(); } else { dirtyTabs.clientkeys = true; }
         if (activeTab === "credentials") { renderCredTable(); } else { dirtyTabs.credentials = true; }
       } else {
-        if (logsCache.length) renderLogsTable();
-        if (clientKeysCache.length) renderClientKeysTable();
+        renderLogsTable({ force: true });
+        renderClientKeysTable();
       }
       if (openTraceDetail) renderDrawerContent();
       if (modelsCatalogCache.length) renderModelsTable();

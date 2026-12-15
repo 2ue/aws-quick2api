@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import {
+  CLEAN_CLIENT_CONTENT_FILTER_MESSAGE,
+  isClientSafeFilterErrorEnabled,
+} from "../core/stream/stream-error-classifier.js";
+import {
   GatewayError,
   type NormalizedFile,
   type NormalizedImage,
@@ -817,7 +821,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
       }
     };
 
-    const closeOpen = function* (): Generator<string> {
+    const closeOpen = function* (msgStatus: "completed" | "incomplete" = "completed"): Generator<string> {
       if (!open) return;
       const cur = open;
       open = null;
@@ -832,7 +836,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
         const part = { type: "output_text", text: cur.text, annotations: [] };
         yield sse("response.output_text.done", { item_id: cur.id, output_index: cur.index, content_index: 0, text: cur.text });
         yield sse("response.content_part.done", { item_id: cur.id, output_index: cur.index, content_index: 0, part });
-        const item = { id: cur.id, type: "message", status: "completed", role: "assistant", content: [part] };
+        const item = { id: cur.id, type: "message", status: msgStatus, role: "assistant", content: [part] };
         output[cur.index] = item;
         yield sse("response.output_item.done", { output_index: cur.index, item });
       }
@@ -978,24 +982,44 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
           arguments: cur.args,
         };
       }
+      const safeFilter =
+        isClientSafeFilterErrorEnabled() &&
+        (gwErr.code === "content_filter" || gwErr.code === "content_filtered");
+      const wireCode = safeFilter ? "content_policy_violation" : gwErr.code;
+      const wireMessage = safeFilter ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE : gwErr.message;
       yield sse("response.failed", {
         response: baseResponse("failed", output, {
-          error: { code: gwErr.code, message: gwErr.message },
+          error: { code: wireCode, message: wireMessage },
           incomplete_details: null,
           output_text: fullText,
         }),
       });
       yield sse("error", {
-        code: gwErr.code,
-        message: gwErr.message,
+        code: wireCode,
+        message: wireMessage,
         param: gwErr.param ?? null,
       });
       return;
     } finally {
       await iter.return?.().catch(() => undefined);
     }
-    yield* closeOpen();
-    yield* closeOpenTool();
+    const truncatedStop = finalStopReason === "content_filter" || finalStopReason === "length";
+    yield* closeOpen(truncatedStop ? "incomplete" : "completed");
+    if (truncatedStop && openTool) {
+      const cur = openTool;
+      openTool = null;
+      output[cur.outputIndex] = {
+        id: cur.id,
+        type: "function_call",
+        call_id: cur.callId,
+        name: cur.wireName,
+        ...cur.nsField,
+        status: "incomplete",
+        arguments: cur.args,
+      };
+    } else {
+      yield* closeOpenTool();
+    }
 
     if (!sawMessage && !sawToolCalls) {
       if (finalStopReason === "content_filter" && finalRefusalText) {
@@ -1061,12 +1085,16 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
       })
     });
   },
-  formatSseErrorFrame: (err) =>
-    `event: error\ndata: ${JSON.stringify({
+  formatSseErrorFrame: (err) => {
+    const safeFilter =
+      isClientSafeFilterErrorEnabled() &&
+      (err.code === "content_filter" || err.code === "content_filtered");
+    return `event: error\ndata: ${JSON.stringify({
       type: "error",
-      code: err.code,
-      message: err.message,
+      code: safeFilter ? "content_policy_violation" : err.code,
+      message: safeFilter ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE : err.message,
       param: err.param ?? null,
       sequence_number: 0,
-    })}\n\n`
+    })}\n\n`;
+  }
 };
