@@ -332,6 +332,7 @@ export const DASHBOARD_MARKUP = `
                     <div class="act-dd-sep"></div>
                     <div class="act-dd-grp-lbl">云端维护</div>
                     <button type="button" class="act-dd-item" id="credSyncAgentsBtn" role="menuitem" title="批量为勾选或已启用账号新增/同步 AWS Quick 云端智能体并设为默认">同步云端智能体</button>
+                    <button type="button" class="act-dd-item" id="credDisableExtensionsBtn" role="menuitem" title="一键关闭账号云端内置 Skills 与 Connectors，降低提示词膨胀并减少云端工具劫持">禁用内置技能与连接器</button>
                     <button type="button" class="act-dd-item" id="credBatchRecheckBtn" role="menuitem" title="清除冷却并尝试复活、重测已停用或异常凭证的连通性">重测异常凭证</button>
                     <button type="button" class="act-dd-item" id="credClearSessionsBtn" role="menuitem">清理云端会话</button>
                     <div class="act-dd-sep"></div>
@@ -391,6 +392,7 @@ export const DASHBOARD_MARKUP = `
                   <button type="button" id="credBatchProxyBtn">设置代理</button>
                   <span class="bulk-sep"></span>
                   <button type="button" id="credBulkSyncAgentsBtn">同步智能体</button>
+                  <button type="button" id="credBulkDisableExtBtn" title="关闭所选账号的云端内置技能与连接器">关扩展</button>
                   <button type="button" id="credBulkRecheckBtn">重测</button>
                   <button type="button" id="credBulkExportBtn">导出</button>
                   <span class="bulk-sep"></span>
@@ -615,6 +617,25 @@ export const DASHBOARD_MARKUP = `
                 <p>续聊更快更省额度，闲置 30 分钟自动彻底清理云端记录（将同步清空该账号云端回收站）；关闭则每轮用完立即清理。</p>
               </div>
               <label class="switch"><input type="checkbox" id="cfgTaskLaneStateful" checked disabled aria-label="Opus 5.5 热持续会话" /><span class="slider"></span></label>
+            </div>
+
+            <div class="setting-row setting-subrow is-collapsed" id="taskLaneAnchorTypeRow" aria-hidden="true">
+              <div class="setting-info">
+                <h3>任务通道锚点运行时 <code class="env-chip" title="对应 .env 配置项">TASK_LANE_ANCHOR_TYPE</code></h3>
+                <p>默认沿用标准计划锚点；切换为 Monitor 运行时可减小上游基础上下文并按请求放开思考强度上限。</p>
+              </div>
+              <select id="cfgTaskLaneAnchorType" style="width:276px;min-width:276px;flex-shrink:0;" disabled aria-label="任务通道锚点运行时">
+                <option value="scheduled">标准计划锚点（默认 · 稳定）</option>
+                <option value="monitor">Monitor 运行时（实验性 · 轻量）</option>
+              </select>
+            </div>
+
+            <div class="setting-row" id="autoDisableExtensionsRow">
+              <div class="setting-info">
+                <h3>自动关闭账号内置技能与连接器 <code class="env-chip" title="对应 .env 配置项">AUTO_DISABLE_ACCOUNT_EXTENSIONS</code></h3>
+                <p>默认关闭。开启后定时关闭账号云端内置 Skills 与 Connectors，降低提示词膨胀并减少云端工具劫持。</p>
+              </div>
+              <label class="switch"><input type="checkbox" id="cfgAutoDisableAccountExtensions" aria-label="自动关闭账号内置技能与连接器" /><span class="slider"></span></label>
             </div>
 
             <div class="setting-row">

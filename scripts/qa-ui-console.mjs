@@ -117,6 +117,8 @@ const stateSettings = {
   incognitoMode: true,
   taskLaneEnabled: true,
   taskLaneStateful: true,
+  taskLaneAnchorType: "scheduled",
+  autoDisableAccountExtensions: false,
   autoEnsureCodingAgent: true,
   customAgentPrompt: "",
   customAgentPromptBaseHash: "",
@@ -567,6 +569,26 @@ const server = http.createServer((req, res) => {
     if (holdBatchOpen) pendingResponses.push(finish);
     else finish();
     return;
+  }
+  if (p === "/v1/admin/account-extensions" && req.method === "GET") {
+    const accounts = {};
+    for (let idx = 0; idx < pool.length; idx++) {
+      const slot = pool[idx];
+      accounts[slot.slotId] = idx % 2 === 0
+        ? { skillsEnabled: 0, skillsTotal: 4, connectorsEnabled: 0, connectorsTotal: 20 }
+        : { skillsEnabled: 2, skillsTotal: 4, connectorsEnabled: 12, connectorsTotal: 20 };
+    }
+    return sendJson({ object: "gateway.account_extensions", accounts });
+  }
+  if (p === "/v1/admin/account-extensions/disable" && req.method === "POST") {
+    return sendJson({
+      object: "gateway.account_extensions_disabled",
+      accounts: [],
+      disabledSkills: 2,
+      disabledConnectors: 12,
+      failed: 0,
+      stillEnabled: [],
+    });
   }
   if (p === "/v1/admin/keys/sync-agents" && req.method === "POST") {
     let body = "";

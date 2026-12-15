@@ -922,6 +922,28 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     :root[data-theme="dark"] .agent-chip-proxy {
       color: #34d399; background: rgba(16,185,129,0.16);
     }
+    .ext-chip {
+      display: inline-flex; align-items: center; gap: 2px;
+      padding: 1px 5px; border-radius: 4px; border: none;
+      font-size: 10px; font-weight: 500; line-height: 1.4;
+      white-space: nowrap; flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+    .cred-ext-row {
+      display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-height: 18px;
+    }
+    .ext-chip-clean {
+      color: #047857; background: rgba(5,150,105,0.09);
+    }
+    :root[data-theme="dark"] .ext-chip-clean {
+      color: #34d399; background: rgba(16,185,129,0.16);
+    }
+    .ext-chip-active {
+      color: #b45309; background: rgba(217,119,6,0.10);
+    }
+    :root[data-theme="dark"] .ext-chip-active {
+      color: #fbbf24; background: rgba(245,158,11,0.16);
+    }
     .plan-chip {
       display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 99px; border: none;
       font-size: 10.5px; font-weight: 500; letter-spacing: 0.01em; line-height: 1.45; white-space: nowrap;

@@ -520,6 +520,13 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
             ? tr("同步筛选智能体 (" + filtered.length + ")", "Sync Filtered Agents (" + filtered.length + ")")
             : tr("同步云端智能体", "Sync Cloud Agents"));
       }
+      if ($("credDisableExtensionsBtn") && !$("credDisableExtensionsBtn").disabled) {
+        $("credDisableExtensionsBtn").textContent = hasSel
+          ? tr("禁用所选技能与连接器 (" + selectedCredIds.size + ")", "Disable Extensions (" + selectedCredIds.size + ")")
+          : (filterActive
+            ? tr("禁用筛选技能与连接器 (" + filtered.length + ")", "Disable Filtered Extensions (" + filtered.length + ")")
+            : tr("禁用内置技能与连接器", "Disable Built-in Extensions"));
+      }
       if ($("credPurgeSuspendedBtn")) {
         const suspendedCnt = poolSlotsCache.filter((s) => classifySlotStatus(s) === "account_suspended").length;
         $("credPurgeSuspendedBtn").textContent = tr("清理冻结凭证 (" + suspendedCnt + ")", "Purge Suspended (" + suspendedCnt + ")");
@@ -655,6 +662,82 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
     if ($("credBulkSyncAgentsBtn")) {
       $("credBulkSyncAgentsBtn").onclick = () => { if ($("credSyncAgentsBtn")) $("credSyncAgentsBtn").click(); };
     }
+    if ($("credBulkDisableExtBtn")) {
+      $("credBulkDisableExtBtn").onclick = () => { if ($("credDisableExtensionsBtn")) $("credDisableExtensionsBtn").click(); };
+    }
+    let extLoadInFlight = false;
+    let extLastLoadedAt = 0;
+    window.loadAccountExtensions = async (force) => {
+      if (extLoadInFlight) return;
+      if (!force && extLastLoadedAt && Date.now() - extLastLoadedAt < 60_000) return;
+      if (!poolSlotsCache.length) return;
+      extLoadInFlight = true;
+      try {
+        const res = await api("/v1/admin/account-extensions");
+        if (res && res.accounts && typeof res.accounts === "object") {
+          window.__accountExtensionsMap = res.accounts;
+          extLastLoadedAt = Date.now();
+          renderCredTable();
+        }
+      } catch {
+        // best-effort status badge fetch
+      } finally {
+        extLoadInFlight = false;
+      }
+    };
+    async function runDisableAccountExtensions(explicitIds) {
+      const ids = Array.isArray(explicitIds) && explicitIds.length
+        ? explicitIds
+        : ([...selectedCredIds].length > 0
+          ? [...selectedCredIds]
+          : (isCredFilterActive() ? getFilteredCreds().map((s) => s.slotId) : []));
+      const scopeDesc = ids.length > 0
+        ? tr("目标范围：" + ids.length + " 个账号。", "Target: " + ids.length + " account(s).")
+        : tr("目标范围：全部已托管账号。", "Target: all managed accounts.");
+      const ok = await uiConfirm({
+        title: tr("禁用账号内置技能与连接器", "Disable Built-in Skills & Connectors"),
+        desc: tr(
+          "将关闭 AWS Quick 账号云端默认开启的内置 Skills 与 Connectors，降低上游系统提示词膨胀并减少云端工具劫持。不影响本地客户端工具。" + " " + scopeDesc,
+          "Disables built-in AWS Quick Skills & Connectors on the cloud account to trim prompt bloat and reduce cloud-tool hijacks. Local client tools are unaffected. " + scopeDesc
+        ),
+        okText: tr("确认禁用", "Disable Now")
+      });
+      if (!ok) return;
+      const btn = $("credDisableExtensionsBtn");
+      const bulkBtn = $("credBulkDisableExtBtn");
+      if (btn) btn.disabled = true;
+      if (bulkBtn) bulkBtn.disabled = true;
+      try {
+        const r = await api("/v1/admin/account-extensions/disable", {
+          method: "POST",
+          body: JSON.stringify(ids.length > 0 ? { slotIds: ids } : {})
+        });
+        const sk = Number(r && r.disabledSkills ? r.disabledSkills : 0);
+        const cn = Number(r && r.disabledConnectors ? r.disabledConnectors : 0);
+        const fail = Number(r && r.failed ? r.failed : 0);
+        notify(
+          tr(
+            "扩展清理完成：已关闭 " + sk + " 个技能、" + cn + " 个连接器" + (fail ? "（" + fail + " 个失败）" : "") + "。",
+            "Extensions updated: disabled " + sk + " skill(s), " + cn + " connector(s)" + (fail ? " (" + fail + " failed)" : "") + "."
+          ),
+          fail > 0 && sk === 0 && cn === 0
+        );
+        await window.loadAccountExtensions(true);
+      } catch (e) {
+        notify(e.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+        if (bulkBtn) bulkBtn.disabled = false;
+        renderCredTable();
+      }
+    }
+    window.disableSlotExtensions = (slotId) => {
+      if (!slotId) return;
+      void runDisableAccountExtensions([slotId]);
+    };
+    if ($("credDisableExtensionsBtn")) {
+      $("credDisableExtensionsBtn").onclick = () => void runDisableAccountExtensions();
+    }
     if ($("credBulkRecheckBtn")) {
       $("credBulkRecheckBtn").onclick = () => { if ($("credBatchRecheckBtn")) $("credBatchRecheckBtn").click(); };
     }
@@ -768,6 +851,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editLabel" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.label || "") + '">' + esc(tr("编辑备注", "Edit Label")) + '</button>' +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editProxy" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.maskedProxy || "") + '">' + esc(tr("配置出口代理", "Configure Proxy")) + '</button>' +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editChatAgent" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.chatAgentId || "") + '">' + esc(tr("绑定自定义智能体", "Bind Custom Agent")) + '</button>' +
+        '<button type="button" class="act-dd-item" role="menuitem" data-click="disableSlotExtensions" data-arg="' + esc(slot.slotId) + '">' + esc(tr("关闭内置技能与连接器", "Disable Extensions")) + '</button>' +
         '<div class="act-dd-sep"></div>' +
         '<button type="button" class="act-dd-item danger" role="menuitem" data-click="deleteKey" data-arg="' + esc(slot.slotId) + '">' + esc(tr("移除凭证", "Remove Credential")) + '</button>';
       credRowMenuEl.style.display = "block";

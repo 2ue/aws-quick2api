@@ -33,6 +33,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         incognitoMode: $("cfgIncognitoMode") ? $("cfgIncognitoMode").checked : true,
         taskLaneEnabled: $("cfgTaskLaneEnabled") ? $("cfgTaskLaneEnabled").checked : false,
         taskLaneStateful: $("cfgTaskLaneStateful") ? $("cfgTaskLaneStateful").checked : true,
+        taskLaneAnchorType: $("cfgTaskLaneAnchorType") ? $("cfgTaskLaneAnchorType").value : "scheduled",
+        autoDisableAccountExtensions: $("cfgAutoDisableAccountExtensions") ? $("cfgAutoDisableAccountExtensions").checked : false,
         autoEnsureCodingAgent: $("cfgAutoEnsureCodingAgent") ? $("cfgAutoEnsureCodingAgent").checked : true,
         customAgentPrompt: isBuiltInDefault ? "" : promptVal,
         taskLaneAnchorPrompt: isAnchorDefault ? "" : anchorVal,
@@ -114,6 +116,14 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
           $("taskLaneStatefulRow").classList.toggle("is-collapsed", !wantOn);
           $("taskLaneStatefulRow").setAttribute("aria-hidden", wantOn ? "false" : "true");
         }
+        if ($("cfgTaskLaneAnchorType")) {
+          $("cfgTaskLaneAnchorType").disabled = !wantOn;
+          syncSelectUi($("cfgTaskLaneAnchorType"));
+        }
+        if ($("taskLaneAnchorTypeRow")) {
+          $("taskLaneAnchorTypeRow").classList.toggle("is-collapsed", !wantOn);
+          $("taskLaneAnchorTypeRow").setAttribute("aria-hidden", wantOn ? "false" : "true");
+        }
         await saveRoutingSettingsNow(wantOn
           ? tr("已热启用 Opus 5.5 通道（quick-opus55）并自动保存。", "Opus 5.5 task lane enabled & saved (hot-applied).")
           : tr("已热关闭 Opus 5.5 通道，已切回原版反代模式。", "Opus 5.5 task lane disabled (reverted to cloud lane)."));
@@ -126,6 +136,22 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         void saveRoutingSettingsNow(wantOn
           ? tr("Opus 5.5 已切换为热持续会话（闲置自动硬清）。", "Opus 5.5 set to stateful warm sessions (auto-purge on idle).")
           : tr("Opus 5.5 已切换为单轮无痕模式（每轮用完即硬清）。", "Opus 5.5 set to stateless mode (auto-purge every turn)."));
+      };
+    }
+    if ($("cfgTaskLaneAnchorType")) {
+      $("cfgTaskLaneAnchorType").onchange = () => {
+        const val = $("cfgTaskLaneAnchorType").value;
+        void saveRoutingSettingsNow(val === "monitor"
+          ? tr("任务通道锚点已切换为 Monitor 运行时（实验性）。", "Task lane anchor switched to Monitor runtime (experimental).")
+          : tr("任务通道锚点已切换为标准计划锚点（默认）。", "Task lane anchor switched to Scheduled runtime (default)."));
+      };
+    }
+    if ($("cfgAutoDisableAccountExtensions")) {
+      $("cfgAutoDisableAccountExtensions").onchange = () => {
+        const wantOn = $("cfgAutoDisableAccountExtensions").checked;
+        void saveRoutingSettingsNow(wantOn
+          ? tr("已开启自动关闭账号内置技能与连接器（将立即触发首轮巡检）。", "Auto-disable built-in Skills & Connectors enabled (initial sweep started).")
+          : tr("已关闭自动关闭账号内置技能与连接器。", "Auto-disable built-in Skills & Connectors disabled."));
       };
     }
     if ($("cfgAutoEnsureCodingAgent")) {
@@ -210,7 +236,8 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         Boolean(cur.toolBridgeExtraNote && cur.toolBridgeExtraNote.trim()) ||
         (cur.showRoutedModelInThinking || "true") !== "true" ||
         (cur.sanitizeClientSystemPrompt || "whitelist") !== "whitelist" ||
-        (hasTaskLane && (cur.taskLaneEnabled === true || cur.taskLaneStateful === false));
+        cur.autoDisableAccountExtensions === true ||
+        (hasTaskLane && (cur.taskLaneEnabled === true || cur.taskLaneStateful === false || (cur.taskLaneAnchorType || "scheduled") !== "scheduled"));
       btn.style.display = isModified ? "inline-flex" : "none";
     };
     if ($("resetRoutingDefaultsBtn")) {
@@ -238,6 +265,16 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
           $("taskLaneStatefulRow").classList.add("is-collapsed");
           $("taskLaneStatefulRow").setAttribute("aria-hidden", "true");
         }
+        if ($("cfgTaskLaneAnchorType")) {
+          $("cfgTaskLaneAnchorType").value = "scheduled";
+          $("cfgTaskLaneAnchorType").disabled = true;
+          syncSelectUi($("cfgTaskLaneAnchorType"));
+        }
+        if ($("taskLaneAnchorTypeRow")) {
+          $("taskLaneAnchorTypeRow").classList.add("is-collapsed");
+          $("taskLaneAnchorTypeRow").setAttribute("aria-hidden", "true");
+        }
+        if ($("cfgAutoDisableAccountExtensions")) $("cfgAutoDisableAccountExtensions").checked = false;
         if ($("cfgAutoEnsureCodingAgent")) $("cfgAutoEnsureCodingAgent").checked = true;
         window.__activeCustomAgentPrompt = "";
         window.__customAgentPromptBaseHash = "";

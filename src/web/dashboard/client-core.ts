@@ -288,6 +288,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       document.querySelectorAll(".view-pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + tab));
       $("topbarTitle").textContent = tabTitles[tab] ? tabTitles[tab]() : tr("控制台", "Console");
       if (tab === "logs") fetchLogs();
+      if (tab === "credentials" && typeof window.loadAccountExtensions === "function") {
+        void window.loadAccountExtensions(false);
+      }
       if (tab === "models") loadModelsCatalog();
       if (tab === "clientkeys") {
         loadClientKeys();
@@ -1211,9 +1214,31 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       const proxyChipHtml = s.maskedProxy
         ? '<span class="agent-chip agent-chip-proxy" data-tip-title="' + esc(tr("独立出口代理", "Dedicated Proxy")) + '" data-tip-val="' + esc(s.maskedProxy) + '">' + esc(tr("独立代理", "Proxy")) + '</span>'
         : "";
+      const extMap = window.__accountExtensionsMap || null;
+      const ext = extMap && extMap[s.slotId] && !extMap[s.slotId].error ? extMap[s.slotId] : null;
+      const extChipHtml = ext
+        ? (() => {
+            const skE = Number(ext.skillsEnabled || 0);
+            const skT = Number(ext.skillsTotal || 0);
+            const cnE = Number(ext.connectorsEnabled || 0);
+            const cnT = Number(ext.connectorsTotal || 0);
+            const skCls = skE > 0 ? "ext-chip ext-chip-active" : "ext-chip ext-chip-clean";
+            const cnCls = cnE > 0 ? "ext-chip ext-chip-active" : "ext-chip ext-chip-clean";
+            const skLabel = tr("技能 " + skE + "/" + skT, "Sk " + skE + "/" + skT);
+            const cnLabel = tr("连接 " + cnE + "/" + cnT, "Cn " + cnE + "/" + cnT);
+            const tip = (skE > 0 || cnE > 0)
+              ? tr("云端内置技能 " + skE + "/" + skT + "、连接器 " + cnE + "/" + cnT + " 已开启；可在「更多 → 禁用内置技能与连接器」或行尾管理菜单一键关闭", "Built-in cloud Skills " + skE + "/" + skT + ", Connectors " + cnE + "/" + cnT + " active; disable via More or row Manage menu")
+              : tr("云端内置技能（" + skT + "）与连接器（" + cnT + "）已全部关闭", "All built-in cloud Skills (" + skT + ") & Connectors (" + cnT + ") are disabled");
+            return '<div class="cred-ext-row">' +
+              '<span class="' + skCls + '" title="' + esc(tip) + '">' + esc(skLabel) + '</span>' +
+              '<span class="' + cnCls + '" title="' + esc(tip) + '">' + esc(cnLabel) + '</span>' +
+            '</div>';
+          })()
+        : "";
       return '<div class="cred-plan-stack">' +
           '<div class="cred-plan-row">' + planChipHtml + advPillHtml + '</div>' +
           '<div class="cred-plan-row">' + agentChipHtml + proxyChipHtml + '</div>' +
+          extChipHtml +
         '</div>';
     };
     const buildCompactQuotaHtml = (s, isSyncing) => {
@@ -1401,6 +1426,18 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if ($("taskLaneStatefulRow")) {
         $("taskLaneStatefulRow").classList.toggle("is-collapsed", !taskLaneOn);
         $("taskLaneStatefulRow").setAttribute("aria-hidden", taskLaneOn ? "false" : "true");
+      }
+      if ($("cfgTaskLaneAnchorType")) {
+        $("cfgTaskLaneAnchorType").value = settings.taskLaneAnchorType === "monitor" ? "monitor" : "scheduled";
+        $("cfgTaskLaneAnchorType").disabled = !taskLaneOn;
+        syncSelectUi($("cfgTaskLaneAnchorType"));
+      }
+      if ($("taskLaneAnchorTypeRow")) {
+        $("taskLaneAnchorTypeRow").classList.toggle("is-collapsed", !taskLaneOn);
+        $("taskLaneAnchorTypeRow").setAttribute("aria-hidden", taskLaneOn ? "false" : "true");
+      }
+      if ($("cfgAutoDisableAccountExtensions")) {
+        $("cfgAutoDisableAccountExtensions").checked = settings.autoDisableAccountExtensions === true;
       }
       if ($("cfgAutoEnsureCodingAgent")) $("cfgAutoEnsureCodingAgent").checked = settings.autoEnsureCodingAgent !== false;
       window.__defaultCustomAgentPrompt = settings.defaultCustomAgentPrompt || "";
