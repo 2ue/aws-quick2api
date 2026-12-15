@@ -1225,13 +1225,13 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
             const skCls = skE > 0 ? "ext-chip ext-chip-active" : "ext-chip ext-chip-clean";
             const cnCls = cnE > 0 ? "ext-chip ext-chip-active" : "ext-chip ext-chip-clean";
             const skLabel = tr("技能 " + skE + "/" + skT, "Sk " + skE + "/" + skT);
-            const cnLabel = tr("连接 " + cnE + "/" + cnT, "Cn " + cnE + "/" + cnT);
+            const cnLabel = cnT > 0 ? tr("连接 " + cnE + "/" + cnT, "Cn " + cnE + "/" + cnT) : "";
             const tip = (skE > 0 || cnE > 0)
-              ? tr("云端内置技能 " + skE + "/" + skT + "、连接器 " + cnE + "/" + cnT + " 已开启；可在「更多 → 禁用内置技能与连接器」或行尾管理菜单一键关闭", "Built-in cloud Skills " + skE + "/" + skT + ", Connectors " + cnE + "/" + cnT + " active; disable via More or row Manage menu")
-              : tr("云端内置技能（" + skT + "）与连接器（" + cnT + "）已全部关闭", "All built-in cloud Skills (" + skT + ") & Connectors (" + cnT + ") are disabled");
+              ? tr("云端内置技能 " + skE + "/" + skT + (cnT > 0 ? ("、连接器 " + cnE + "/" + cnT) : "") + " 已开启；可在「更多 → 禁用内置技能与连接器」或行尾管理菜单一键关闭", "Built-in cloud Skills " + skE + "/" + skT + (cnT > 0 ? (", Connectors " + cnE + "/" + cnT) : "") + " active; disable via More or row Manage menu")
+              : tr("云端内置技能（" + skT + "）" + (cnT > 0 ? ("与连接器（" + cnT + "）") : "") + "已全部关闭", "All built-in cloud Skills (" + skT + ")" + (cnT > 0 ? (" & Connectors (" + cnT + ")") : "") + " are disabled");
             return '<div class="cred-ext-row">' +
               '<span class="' + skCls + '" title="' + esc(tip) + '">' + esc(skLabel) + '</span>' +
-              '<span class="' + cnCls + '" title="' + esc(tip) + '">' + esc(cnLabel) + '</span>' +
+              (cnLabel ? '<span class="' + cnCls + '" title="' + esc(tip) + '">' + esc(cnLabel) + '</span>' : '') +
             '</div>';
           })()
         : "";

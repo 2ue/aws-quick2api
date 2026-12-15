@@ -261,11 +261,15 @@ export async function readAccountExtensions(
     if (ids.length > 0) {
       const userId = await resolveIdentityUserId(cred, proxyUrl);
       const policies = await readConnectorPolicies(cred, ids, proxyUrl, userId || undefined);
-      connectorsTotal = ids.length;
-      for (const id of ids) {
-        const state = policies.get(id);
-        if (state && state.preferenceValue === "ALWAYS_DENY") continue;
-        connectorsEnabled += 1;
+      // Only report connectors when PPS `permissions/batch-get` actually returned policy state
+      // (Web Cookie hits the qbsproxy account root; OAuth `invokeAgent` does not expose PPS root).
+      if (policies.size > 0) {
+        connectorsTotal = ids.length;
+        for (const id of ids) {
+          const state = policies.get(id);
+          if (state && state.preferenceValue === "ALWAYS_DENY") continue;
+          connectorsEnabled += 1;
+        }
       }
     }
   } catch {
@@ -311,28 +315,30 @@ export async function disableAccountExtensions(
       const userId = await resolveIdentityUserId(cred, proxyUrl);
       const before = await readConnectorPolicies(cred, ids, proxyUrl, userId || undefined);
       const scopeId = userId || [...before.values()].map((p) => p.targetUserId).find((v) => v.length > 0) || "";
-      const toDeny = ids.filter((id) => before.get(id)?.preferenceValue !== "ALWAYS_DENY");
-      if (toDeny.length > 0 && scopeId) {
-        for (const id of toDeny) {
-          try {
-            await callAccountApi(
-              cred,
-              "permissions/batch-update",
-              "POST",
-              buildConnectorDenyPayload([id], scopeId, byConnector),
-              proxyUrl,
-              true,
-            );
-          } catch {
-            // rejected connector must not abort verification read-back
+      if (before.size > 0 && scopeId) {
+        const toDeny = ids.filter((id) => before.get(id)?.preferenceValue !== "ALWAYS_DENY");
+        if (toDeny.length > 0) {
+          for (const id of toDeny) {
+            try {
+              await callAccountApi(
+                cred,
+                "permissions/batch-update",
+                "POST",
+                buildConnectorDenyPayload([id], scopeId, byConnector),
+                proxyUrl,
+                true,
+              );
+            } catch {
+              // rejected connector must not abort verification read-back
+            }
           }
+          await new Promise((r) => setTimeout(r, 800));
         }
-        await new Promise((r) => setTimeout(r, 800));
-      }
-      const after = await readConnectorPolicies(cred, ids, proxyUrl, scopeId || undefined);
-      for (const id of ids) {
-        if (after.get(id)?.preferenceValue === "ALWAYS_DENY") disabledConnectors += 1;
-        else stillEnabled.push(id);
+        const after = await readConnectorPolicies(cred, ids, proxyUrl, scopeId || undefined);
+        for (const id of ids) {
+          if (after.get(id)?.preferenceValue === "ALWAYS_DENY") disabledConnectors += 1;
+          else stillEnabled.push(id);
+        }
       }
     }
   } catch {
