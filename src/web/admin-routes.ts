@@ -16,7 +16,9 @@ import { tryHandleAdminModelMappingRoutes } from "./admin/model-mapping-routes.j
 import { tryHandleAdminOAuthImportRoutes } from "./admin/oauth-import-routes.js";
 import type { WebAdminContext } from "./admin/route-helpers.js";
 import { tryHandleAdminSettingsRoutes } from "./admin/settings-routes.js";
+import { tryHandleAdminUpstreamModelRoutes } from "./admin/upstream-models-routes.js";
 import { tryHandleAdminUpgradeRoutes } from "./admin/upgrade-routes.js";
+import { tryHandleAdminUsageCostRoutes } from "./admin/usage-cost-routes.js";
 
 export type { WebAdminContext } from "./admin/route-helpers.js";
 
@@ -61,7 +63,13 @@ export async function tryHandleWebAdminRoute(
   if (await tryHandleAdminModelMappingRoutes(req, res, route, ctx)) {
     return true;
   }
+  if (await tryHandleAdminUsageCostRoutes(req, res, route, ctx)) {
+    return true;
+  }
   if (await tryHandleAdminSettingsRoutes(req, res, route, abortSignal, ctx)) {
+    return true;
+  }
+  if (await tryHandleAdminUpstreamModelRoutes(req, res, route, ctx)) {
     return true;
   }
   if (await tryHandleAdminClientKeyRoutes(req, res, route, ctx)) {

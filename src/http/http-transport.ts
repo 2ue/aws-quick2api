@@ -26,6 +26,19 @@ export function extractClientCredential(req: http.IncomingMessage): string {
   return "";
 }
 
+/**
+ * Route-level no-cache prefix: `/nocache/v1/messages` behaves exactly like `/v1/messages` but the
+ * turn never reuses warm threads, session affinity, or task-lane state.
+ */
+export const NO_CACHE_ROUTE_PREFIX = "/nocache";
+
+export function splitNoCacheRoutePrefix(route: string): { route: string; noCache: boolean } {
+  if (route === NO_CACHE_ROUTE_PREFIX) return { route: "/", noCache: true };
+  if (!route.startsWith(`${NO_CACHE_ROUTE_PREFIX}/`)) return { route, noCache: false };
+  const rest = route.slice(NO_CACHE_ROUTE_PREFIX.length);
+  return { route: rest || "/", noCache: true };
+}
+
 export function normalizeRoutePath(rawUrl: string | undefined): string {
   let pathname: string;
   try {

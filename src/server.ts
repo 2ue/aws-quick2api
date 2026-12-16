@@ -28,6 +28,7 @@ import {
   isAdminSurfaceRoute,
   isAnthropicCaller,
   normalizeRoutePath,
+  splitNoCacheRoutePrefix,
   pipeSseStream,
   readJsonBody,
   SECURITY_HEADERS,
@@ -45,6 +46,7 @@ import {
   estimateAnthropicTokens,
   formatAnthropicError
 } from "./protocols/anthropic.js";
+import { NO_CACHE_HEADER } from "./protocols/common.js";
 import type { ProtocolAdapter } from "./protocols/common.js";
 import {
   formatOpenAiError,
@@ -467,7 +469,12 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
   const activeByClientKeyIp = new Map<string, number>();
 
   const server = http.createServer({ maxHeaderSize: 16_384 }, async (req, res) => {
-    const route = normalizeRoutePath(req.url);
+    const normalizedRoute = normalizeRoutePath(req.url);
+    const noCacheRoute = splitNoCacheRoutePrefix(normalizedRoute);
+    const route = noCacheRoute.route;
+    // Route-level opt-out (`/nocache/v1/...`) reuses the header channel so every protocol
+    // parser picks it up without new plumbing.
+    if (noCacheRoute.noCache) req.headers[NO_CACHE_HEADER] = "1";
     const adminSurface = isAdminSurfaceRoute(route, config.dashboardPath);
 
     if (req.method === "OPTIONS") {

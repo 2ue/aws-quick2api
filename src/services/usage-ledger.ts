@@ -95,6 +95,28 @@ export interface LedgerRecord {
 
 export type LedgerRange = "today" | "7d" | "30d";
 
+/** Account-dimension cost rollup exposed by `GET /v1/admin/usage/cost`. */
+export interface LedgerCostAccountRow {
+  account: string;
+  costUsd: number;
+  requests: number;
+  pricedRequests: number;
+}
+
+export interface LedgerCostModelRow {
+  model: string;
+  costUsd: number;
+  requests: number;
+  pricedRequests: number;
+}
+
+export interface LedgerCostBreakdown {
+  range: LedgerRange;
+  byAccount: LedgerCostAccountRow[];
+  byModel: LedgerCostModelRow[];
+  totals: { costUsd: number; requests: number };
+}
+
 const HOUR = 3_600_000;
 const RETENTION_HOURS = 24 * 30;
 const MAX_BUCKETS = 15_000;
@@ -113,6 +135,8 @@ const add = (t: LedgerCounters, r: LedgerCounters): void => {
   t.pricedRequests += r.pricedRequests;
 };
 const totalTokens = (c: LedgerCounters): number => c.inputTokens + c.cacheReadTokens + c.outputTokens;
+const UNKNOWN_ACCOUNT = "unknown";
+const roundCostUsd = (usd: number): number => Math.round(usd * 1e6) / 1e6;
 
 export class UsageLedger {
   private buckets = new Map<string, Bucket>();
@@ -180,21 +204,7 @@ export class UsageLedger {
   }
 
   overview(range: LedgerRange, now = Date.now()) {
-    const nowHour = Math.floor(now / HOUR);
-    let since: number;
-    let bucketHours: number;
-    if (range === "today") {
-      const d = new Date(now);
-      d.setHours(0, 0, 0, 0);
-      since = Math.floor(d.getTime() / HOUR);
-      bucketHours = 1;
-    } else if (range === "7d") {
-      since = nowHour - 24 * 7 + 1;
-      bucketHours = 6;
-    } else {
-      since = nowHour - 24 * 30 + 1;
-      bucketHours = 24;
-    }
+    const { since, nowHour, bucketHours } = this.windowFor(range, now);
 
     const totals = zero();
     const byModel = new Map<string, LedgerCounters>();
@@ -241,14 +251,76 @@ export class UsageLedger {
         totalTokens: totalTokens(totals),
         cacheHitRatePercent: promptTokens > 0 ? Number(((totals.cacheReadTokens / promptTokens) * 100).toFixed(1)) : 0
       },
-      byModel: rank(byModel, 8),
+      byModel: rank(byModel, 8).map((row) => ({ ...row, costUsd: roundCostUsd(row.estimatedCostUsd) })),
       byRoutedModel: rank(byRoutedModel, 10),
       byKey: rank(byKey, 8),
       byIp: rank(byIp, 10),
-      byAccount: rank(byAccount, 8),
+      byAccount: rank(byAccount, 8).map((row) => ({ ...row, costUsd: roundCostUsd(row.estimatedCostUsd) })),
       trend: points,
       recent: this.recent.slice(0, RECENT_LIMIT)
     };
+  }
+
+  /**
+   * Account/model cost rollup for the console's spend view. Buckets already persist
+   * `estimatedCostUsd`, so a reload rebuilds this view without any extra state.
+   * Ledger rows without a resolved upstream account fold into `unknown`.
+   */
+  costBreakdown(range: LedgerRange, now = Date.now()): LedgerCostBreakdown {
+    const { since, nowHour } = this.windowFor(range, now);
+    interface CostRow { costUsd: number; requests: number; pricedRequests: number; }
+    const byAccount = new Map<string, CostRow>();
+    const byModel = new Map<string, CostRow>();
+    let totalCostUsd = 0;
+    let totalRequests = 0;
+    const bump = (m: Map<string, CostRow>, key: string, b: Bucket): void => {
+      let c = m.get(key);
+      if (!c) m.set(key, (c = { costUsd: 0, requests: 0, pricedRequests: 0 }));
+      c.costUsd += b.estimatedCostUsd;
+      c.requests += b.requests;
+      c.pricedRequests += b.pricedRequests;
+    };
+
+    for (const b of this.buckets.values()) {
+      if (b.hour < since || b.hour > nowHour) continue;
+      totalCostUsd += b.estimatedCostUsd;
+      totalRequests += b.requests;
+      const account = typeof b.account === "string" ? b.account.trim() : "";
+      bump(byAccount, account && account !== UNKNOWN ? account : UNKNOWN_ACCOUNT, b);
+      bump(byModel, b.model, b);
+    }
+
+    return {
+      range,
+      byAccount: [...byAccount.entries()]
+        .map(([account, c]) => ({
+          account,
+          costUsd: roundCostUsd(c.costUsd),
+          requests: c.requests,
+          pricedRequests: c.pricedRequests
+        }))
+        .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests),
+      byModel: [...byModel.entries()]
+        .map(([model, c]) => ({
+          model,
+          costUsd: roundCostUsd(c.costUsd),
+          requests: c.requests,
+          pricedRequests: c.pricedRequests
+        }))
+        .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests),
+      totals: { costUsd: roundCostUsd(totalCostUsd), requests: totalRequests }
+    };
+  }
+
+  private windowFor(range: LedgerRange, now: number): { since: number; nowHour: number; bucketHours: number } {
+    const nowHour = Math.floor(now / HOUR);
+    if (range === "today") {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      return { since: Math.floor(d.getTime() / HOUR), nowHour, bucketHours: 1 };
+    }
+    if (range === "7d") return { since: nowHour - 24 * 7 + 1, nowHour, bucketHours: 6 };
+    return { since: nowHour - 24 * 30 + 1, nowHour, bucketHours: 24 };
   }
 
   flush(): void {
