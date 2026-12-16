@@ -22,6 +22,7 @@ import {
   type GatewayStreamEvent,
   type ParsedProtocolTurn,
 } from "../types.js";
+import { classifyAccountLimit, retryAtFromUpstream } from "../limit-policy.js";
 import { classifyUpstreamError, mapSdkError } from "../upstream-errors.js";
 import type { WarmSessionPool } from "../warm-session-pool.js";
 import {
@@ -72,6 +73,8 @@ export interface TurnFailoverDeps {
     turnOpts: TurnLeaseOptions | undefined,
     isAutoCodingAssistant?: boolean,
   ): AsyncGenerator<GatewayStreamEvent, void, unknown>;
+  /** Feature-branch diagnostics hook: fired once per limit-classified upstream failure. */
+  onAccountLimit?: (apiKey: string) => void;
 }
 
 export async function* executeTurnWithPoolCore(
@@ -746,6 +749,18 @@ export async function* executeTurnWithPoolCore(
         const oauthAlreadyRefreshed = Boolean((err as { oauthAlreadyRefreshed?: boolean })?.oauthAlreadyRefreshed);
         let msg = finalErr.message || "";
         let finalClass = classifyUpstreamError(finalErr);
+        // Feature-branch semantics: engine-generated tool contract violations (`invalid_tool_call` from
+        // toolContract validation) are gateway-side faults, never upstream faults — do not penalize or
+        // transient-cool down a healthy account for them.
+        if (finalErr.code === "invalid_tool_call" || finalErr.code === "invalid_tool_schema") {
+          finalClass = {
+            ...finalClass,
+            isQuotaErr: false,
+            isRateLimitErr: false,
+            isAuthErr: false,
+            isProxyOrConnErr: false,
+          };
+        }
         let {
           isClientOrFilterErr,
           isConnLimitErr,
@@ -932,16 +947,35 @@ export async function* executeTurnWithPoolCore(
         const willRetrySingleSlotTransient = postDecision.willRetrySingleSlotTransient;
         let trippedConsecutiveEmpty = false;
         switch (postDecision.slotPenalty) {
-          case "quota":
-            keyPool.reportQuotaExhausted(lease.apiKey, activeTurn.requestedModel, msg);
+          case "quota": {
+            // Feature-branch limit-policy split: a 429/usage-limit style reply is a temporary
+            // cooldown (account stays enabled), only real quota exhaustion (402/quota text)
+            // trips the quota circuit breaker. Structured upstream retry times win in both.
+            const accountLimit = classifyAccountLimit(finalErr);
+            if (accountLimit?.kind === "temporary") {
+              const temporaryRetryAtMs =
+                accountLimit.retryAtMs ?? retryAtFromUpstream({ message: msg });
+              keyPool.reportTemporaryLimit(lease.apiKey, temporaryRetryAtMs, msg);
+            } else {
+              keyPool.reportQuotaExhausted(lease.apiKey, activeTurn.requestedModel, msg, accountLimit?.retryAtMs);
+            }
             break;
+          }
           case "conn_limit":
             keyPool.reportConnLimit(lease.apiKey);
             break;
           case "rate_limit": {
             const retryAfterMatch = /retry[-_\s]?after[\s:=]+(\d+(?:\.\d+)?)/i.exec(msg);
             const retryAfterMs = retryAfterMatch ? Number(retryAfterMatch[1]) * 1_000 : undefined;
-            keyPool.reportRateLimit(lease.apiKey, retryAfterMs);
+            // Honor a structured upstream retry time when the failure carries one; plain
+            // exponential rate-limit backoff stays the default otherwise.
+            const structuredRetryAtMs =
+              finalErr.upstreamRetryAtMs ?? retryAtFromUpstream({ message: msg });
+            if (structuredRetryAtMs) {
+              keyPool.reportTemporaryLimit(lease.apiKey, structuredRetryAtMs, msg);
+            } else {
+              keyPool.reportRateLimit(lease.apiKey, retryAfterMs);
+            }
             break;
           }
           case "transient":
@@ -964,10 +998,18 @@ export async function* executeTurnWithPoolCore(
           case "none":
             break;
         }
+        // Diagnostics must never delay failover or replace the original inference error.
+        if (classifyAccountLimit(finalErr)) {
+          try { deps.onAccountLimit?.(lease.apiKey); } catch { /* preserve failover behavior */ }
+        }
 
         const { canFailover, canFailoverEmptyResponse } = postDecision.computeCanFailover(trippedConsecutiveEmpty);
+        // Feature-branch semantics: once real output has been yielded, quota exhaustion must not
+        // restart the unchanged request on another account — the caller already received content,
+        // so a silent cross-account replay would duplicate or contradict it.
+        const quotaFailoverSuppressedByOutput = isQuotaErr && yieldedOutput;
 
-        if (canFailover) {
+        if (canFailover && !quotaFailoverSuppressedByOutput) {
           if (canFailoverStochasticFilter) stochasticFilterFailoverCount += 1;
           if (canFailoverEmptyResponse) emptyResponseFailoverCount += 1;
           excluded.add(attemptInitialApiKey);
@@ -1063,7 +1105,12 @@ export async function* executeTurnWithPoolCore(
           }
         }
 
-        const normalizedErr = normalizeCallerGatewayError(finalErr, {
+        // Feature-branch semantics: real quota exhaustion keeps its typed `quota_exhausted` code so
+        // callers can distinguish it from generic rate limiting; other mappings are unchanged.
+        const normalizedErr =
+          finalErr.status === 402 && finalErr.code === "quota_exhausted"
+            ? finalErr
+            : normalizeCallerGatewayError(finalErr, {
           isConnLimitErr,
           isRateLimitErr,
           isQuotaErr,

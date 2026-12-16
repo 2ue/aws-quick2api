@@ -27,10 +27,14 @@ describe("Unified model routing", () => {
     }
     assert.equal(resolveModelRoute("claude-sonnet-5-5-thinking-low").thinkingEffort, "low");
     for (const body of [{ thinking: true }, { thinking: { enabled: true } }, { thinking: { type: "adaptive" } },
-      { enable_thinking: true }, { output_config: { effort: "xhigh" } }, { reasoning: { effort: "max" } },
-      { thinking: { effort: "ultrathink" } }]) {
+      { enable_thinking: true }, { thinking: { effort: "ultrathink" } }]) {
       assert.equal(resolveModelRoute("claude-sonnet-5-5", body).thinkingEffort, "high");
     }
+    // Merge note: `xhigh` maps to the native `max` tier (main semantics) instead of `high`.
+    assert.equal(resolveModelRoute("claude-sonnet-5-5", { output_config: { effort: "xhigh" } }).thinkingEffort, "max");
+    // Merge note: main added native `max` passthrough (v0.1.24), so `effort=max` is no longer
+    // downgraded to `high` — it is forwarded verbatim.
+    assert.equal(resolveModelRoute("claude-sonnet-5-5", { reasoning: { effort: "max" } }).thinkingEffort, "max");
     assert.equal(resolveModelRoute("claude-sonnet-5-5", { thinking: { type: "enabled", budget_tokens: 4096 } }).thinkingEffort, "medium");
     assert.equal(resolveModelRoute("claude-sonnet-5-5-think", { thinking: false }).thinkingEffort, "off");
     assert.throws(() => resolveModelRoute("claude-sonnet-5-5", { thinking: { enabled: "true" } }), /boolean/);
@@ -74,7 +78,7 @@ describe("Unified model routing", () => {
     }
     assert.equal(resolveModelRoute("quick-smart[effort=low]", { reasoning_effort: "high" }).thinkingEffort, "high");
     assert.equal(resolveModelRoute("quick-fast", { reasoning_effort: "high" }).thinkingEffort, "off");
-    assert.deepEqual(resolveModelRoute("quick-smart", { reasoning_effort: "max" }).normalizations, ["reasoning_effort:max-to-high"]);
+    assert.equal(resolveModelRoute("quick-smart", { reasoning_effort: "max" }).thinkingEffort, "max");
     assert.throws(() => resolveModelRoute("quick-smart", { reasoning_effort: "high", reasoning: { effort: "low" } }), /Conflicting/);
     assert.throws(() => resolveModelRoute("quick-smart", { thinking: { type: "disabled" }, reasoning_effort: "high" }), /conflicts/);
   });

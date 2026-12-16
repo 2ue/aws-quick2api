@@ -1778,6 +1778,11 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       }
 
       if (settings.lbStrategy) { $("cfgLbStrategy").value = settings.lbStrategy; syncSelectUi($("cfgLbStrategy")); }
+      $("cfgAccountMaxConcurrent").value = settings.accountMaxConcurrent || 2;
+      $("cfgTemporaryCooldown").value = settings.temporaryLimitCooldownSeconds || 300;
+      $("cfgShowThinkingContent").checked = settings.showThinkingContent === true;
+      const admission = (data.runtime || {}).admission;
+      $("admissionStats").textContent = admission ? tr("活跃 / 上限：", "Active / limit: ") + admission.active + " / " + admission.maxConcurrent + tr("；排队 / 上限：", "; queued / limit: ") + admission.queued + " / " + admission.maxQueued : "—";
       $("cfgAffinityEnabled").checked = settings.sessionAffinityEnabled !== false;
       $("cfgAffinityTtl").value = settings.sessionAffinityTtlSeconds || 3600;
       $("cfgAutoDisable").checked = settings.autoDisableExhaustedKeys !== false;

@@ -106,6 +106,22 @@ export async function tryHandleAdminSettingsRoutes(
     } else if (body.acknowledgePromptUpdate === "anchor") {
       patch.taskLaneAnchorPromptBaseHash = shortPromptHash(TASK_LANE_ANCHOR_PROMPT);
     }
+    if (body.temporaryLimitCooldownSeconds !== undefined) {
+      const value = body.temporaryLimitCooldownSeconds;
+      if (
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < 1 ||
+        value > 86400
+      ) {
+        throw new GatewayError("Temporary cooldown must be an integer between 1 and 86400 seconds.", 400, "invalid_cooldown");
+      }
+      patch.temporaryLimitCooldownSeconds = value;
+    }
+    if (typeof body.accountMaxConcurrent === "number") {
+      keyPool.setAccountMaxConcurrent(Math.trunc(body.accountMaxConcurrent));
+      config.accountMaxConcurrent = Math.trunc(body.accountMaxConcurrent);
+    }
     if (typeof body.taskLaneToolSpecEvery === "number" && Number.isFinite(body.taskLaneToolSpecEvery)) {
       patch.taskLaneToolSpecEvery = Math.max(0, Math.min(50, Math.trunc(body.taskLaneToolSpecEvery)));
     }
@@ -441,7 +457,7 @@ export async function tryHandleAdminSettingsRoutes(
     const catalogKey = keyPool.enabledKeyCount() > 0 ? keyPool.peekKeyForCatalog() : "";
     const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
     const live = filterTaskLaneModels(
-      await listLiveModels(catalogKey, ctx.modelListFetcher),
+      await listLiveModels(catalogKey, ctx.modelListFetcher, { taskLaneEnabled }),
       taskLaneEnabled
     );
     sendJson(res, 200, {

@@ -173,6 +173,33 @@ describe("Claude Code deferred MCP tools", () => {
     assert.equal(buildClientToolReminder(turn.tools, "none"), "");
   });
 
+  it("keeps ToolSearch-activated schemas that Claude Code re-declares with defer_loading true", () => {
+    const turn = parseAnthropicMessagesRequest({
+      model: "claude-sonnet-5-5",
+      max_tokens: 1000,
+      messages: [{ role: "user", content: "List the working directory through MCP." }],
+      tools: [
+        { name: "Bash", input_schema: { type: "object", properties: { command: { type: "string" } } } },
+        { name: "DeferredToolPlaceholder", defer_loading: true, input_schema: { type: "object" } },
+        {
+          name: "mcp__filesystem__list_directory",
+          description: "List a directory",
+          defer_loading: true,
+          input_schema: { type: "object", properties: { path: { type: "string" } } },
+        },
+      ],
+    });
+    assert.deepEqual(
+      turn.tools.map((tool) => tool.name),
+      ["Bash", "mcp__filesystem__list_directory"],
+      "activated MCP tools keep their schema upstream even while still flagged defer_loading",
+    );
+    assert.ok(
+      turn.declaredToolNames?.includes("DeferredToolPlaceholder"),
+      "declaredToolNames still records the bare placeholder for task-lane key stability",
+    );
+  });
+
   it("loads deferred schemas referenced by ToolSearch and preserves the result across system metadata", () => {
     const body = {
       model: "claude-sonnet-5-5", max_tokens: 1000,

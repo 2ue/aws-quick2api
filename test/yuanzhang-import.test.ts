@@ -40,6 +40,9 @@ function harness(envFilePath?: string) {
   const ctx = { config, keyPool: pool, adminAuth: auth,
     extractClientCredential: (req: http.IncomingMessage) => req.headers.authorization?.slice(7) || "",
     syncKeyQuotas: async (opts: unknown) => { syncs.push(opts); return []; },
+    // Merge note: import now schedules eager coding-agent provisioning (main v0.1.42).
+    engine: { ensureCodingAgentForKey: async () => undefined },
+    clientKeys: { countByAccountGroup: () => new Map<string, number>() },
   } as unknown as WebAdminContext;
   async function request(body: unknown, route = "/v1/admin/keys/import-yuanzhang-json", authorized = true) {
     let response: any;
@@ -157,6 +160,9 @@ describe("Explicit yuanzhang JSON import", () => {
       assert.deepEqual(h.syncs[0], { slotIds: [active.slotId] });
       assert.deepEqual(h.pool.getSettings(), originalSettings);
       assert.ok(h.pool.allManagedKeys().some(s => s.rawKey === "existing-token"));
+      // Merge note: persistence is debounced through PoolStateWriter (main v0.1.42 semantics);
+      // flush synchronously before reloading from the env mirror.
+      h.pool.flushStateToDisk();
       reloaded = new UpstreamKeyPool(loadConfigFromEnv({}, env));
       assert.equal(reloaded.allManagedKeys().length, 3);
       assert.equal(reloaded.allManagedKeys().find(s => s.label === "测试 two")!.enabled, false);

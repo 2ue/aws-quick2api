@@ -199,8 +199,9 @@ export async function callOAuthQbsEvent(
 export async function fetchOAuthProfileUsage(
   cred: OAuthCredential,
   proxyUrl?: string,
+  signal?: AbortSignal,
 ): Promise<QuickQuotaUsage> {
-  const data = await callOAuthQbsEvent(cred, "profile/usage", "GET", undefined, proxyUrl);
+  const data = await callOAuthQbsEvent(cred, "profile/usage", "GET", undefined, proxyUrl, signal);
   return (data && typeof data === "object" ? data : {}) as QuickQuotaUsage;
 }
 

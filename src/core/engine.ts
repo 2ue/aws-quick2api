@@ -503,6 +503,7 @@ export class QuickExecutionEngine {
         scheduleStandbyWarmup: (pool, slotId, delayMs, opts) =>
           this.scheduleStandbyWarmup(pool, slotId, delayMs, opts),
         executeTurnWithLease: (...args) => this.executeTurnWithLease(...args),
+        ...(this.onAccountLimit ? { onAccountLimit: (apiKey: string) => this.onAccountLimit?.(apiKey) } : {}),
       },
       turn,
       keyPool,

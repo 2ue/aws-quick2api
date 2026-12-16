@@ -47,7 +47,7 @@ export const BUILTIN_MODEL_CONFIG: readonly ModelDefinition[] = [
     observed: "us.anthropic.claude-opus-5-5",
     aliases: [
       "quick-smart", "quick-opus-5.5", "amazon-smart", "smart", "opus", "claude-opus-5.5",
-      "claude-opus", "gpt-sol", "sol", "fable",
+      "claude-opus", "claude-sonnet-5", "gpt-sol", "sol", "fable",
     ],
   },
   {
@@ -87,4 +87,16 @@ export const REGEX_MODEL_ALIASES: ReadonlyArray<{
     thinkDefinitionId: "claude-opus-5-5",
   },
   { re: /^(?:(?:us|eu|ap|global)\.)?(?:anthropic\.)?(?:claude[-_. ]?)?opus[-_. ]?5[-_. ]?5(?:-\d{8})?$/i, definitionId: "claude-opus-5-5", thinkDefinitionId: "claude-opus-5-5" },
+  // Claude Code 2.x alias families: `claude-opus-5`, `claude-fable-5-2` (Opus tier) and older
+  // `claude-sonnet-4-x` names (Balanced tier) must never 404 on public routes.
+  {
+    re: /^(?:(?:us|eu|ap|global)\.)?(?:anthropic\.)?(?:claude[-_. ]?)?(?:opus(?:[-_. ]?[45](?:[-_. ]?\d+)*)?|fable(?:[-_. ]?\d+(?:[-_. ]?\d+)*)?)(?:-\d{8})?$/i,
+    definitionId: "claude-opus-5-5",
+    thinkDefinitionId: "claude-opus-5-5",
+  },
+  {
+    re: /^(?:(?:us|eu|ap|global)\.)?(?:anthropic\.)?(?:claude[-_. ]?)?sonnet(?:[-_. ]?[45](?:[-_. ]?\d+)*)?(?:-\d{8})?$/i,
+    definitionId: "claude-sonnet-5-5",
+    thinkDefinitionId: "claude-sonnet-5-5",
+  },
 ];

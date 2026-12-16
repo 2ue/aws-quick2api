@@ -1,10 +1,11 @@
 import { redactSecrets } from "../utils/hash.js";
+import { retryAtFromUpstream } from "./limit-policy.js";
 import { GatewayError } from "./types.js";
 
 export function mapSdkError(err: unknown): GatewayError {
   if (err instanceof GatewayError) return err;
   const msg = redactSecrets(err instanceof Error ? err.message : String(err));
-  return new GatewayError(msg || "Unexpected AWS Quick gateway error.", 502, "upstream_error");
+  return new GatewayError(msg || "Unexpected AWS Quick gateway error.", 502, "upstream_error", undefined, { retryAtMs: retryAtFromUpstream(err) });
 }
 
 export function classifyUpstreamError(finalErr: GatewayError): {

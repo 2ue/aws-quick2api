@@ -116,8 +116,14 @@ export interface TaskLanePlanParams {
   priorPrefixHash?: string;
   /** Hash of the effective `customPrompt` (since task_stream inlines system prompts into Turn 1). */
   systemPromptHash?: string;
-  /** Sorted active client tool-name signature (detects mid-conversation tool list changes). */
+  /** Sorted declared client tool-name signature (registry key; includes deferred tool names). */
   toolSignature?: string;
+  /**
+   * Signature of the tool schemas actually sent upstream this turn. A deferred tool flipping to
+   * loaded keeps the registry key stable but must still re-inject the full tool spec, so refresh
+   * detection reads this instead of `toolSignature`.
+   */
+  toolSchemaSignature?: string;
   /** Incognito/stateless mode: never reuse a thread, never send incremental. */
   incognito: boolean;
   /** Force a fresh thread & cold replay (e.g. hijack/refusal retry). */
@@ -352,7 +358,7 @@ export class TaskLaneRegistry {
       if (params.retireMeta !== undefined) state.retireMeta = params.retireMeta;
       this.setState(key, state);
       this.acquireInflight(key, state.threadId, true);
-      const incomingToolSigHash = hashToolSignature(params.toolSignature);
+      const incomingToolSigHash = hashToolSignature(params.toolSchemaSignature ?? params.toolSignature);
       const toolSignatureUnchanged =
         incomingToolSigHash !== undefined &&
         state.toolSignatureHash !== undefined &&
@@ -389,7 +395,7 @@ export class TaskLaneRegistry {
     this.setState(key, {
       threadId,
       expectedNextPriorTurns: priorTurns + 1,
-      toolSignatureHash: hashToolSignature(params.toolSignature),
+      toolSignatureHash: hashToolSignature(params.toolSchemaSignature ?? params.toolSignature),
       turnsSinceToolSpec: 0,
       drifted: false,
       updatedAt: now,
@@ -655,16 +661,24 @@ function buildToolSignature(
   tools: readonly { name: string; deferLoading?: boolean }[],
   toolChoice?: ToolChoiceMode,
   disableParallelToolUse?: boolean,
+  declaredToolNames?: readonly string[],
 ): string {
-  if (!tools.length) return "";
-  const namesPart = tools
-    .map((t) => {
-      const n = t.name.trim();
-      return n ? (t.deferLoading ? `${n}:d` : n) : "";
-    })
-    .filter(Boolean)
-    .sort()
-    .join(",");
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const t of tools) {
+    const n = t.name.trim();
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    entries.push(t.deferLoading ? `${n}:d` : n);
+  }
+  for (const raw of declaredToolNames ?? []) {
+    const n = raw.trim();
+    if (!n || seen.has(n)) continue;
+    seen.add(n);
+    entries.push(n);
+  }
+  if (!entries.length) return "";
+  const namesPart = entries.sort().join(",");
   if (!namesPart) return "";
   const choicePart = normalizeToolChoiceForSignature(toolChoice);
   const parallelPart = disableParallelToolUse ? "single" : "multi";
@@ -843,6 +857,9 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
       const disableParallelToolUse =
         input.turn.rawBody?.parallel_tool_calls === false || rawTc?.disable_parallel_tool_use === true;
       const toolSignature = input.hasActiveClientTools
+        ? buildToolSignature(input.turn.tools, input.turn.toolChoice, disableParallelToolUse, input.turn.declaredToolNames)
+        : "";
+      const toolSchemaSignature = input.hasActiveClientTools
         ? buildToolSignature(input.turn.tools, input.turn.toolChoice, disableParallelToolUse)
         : "";
       const hashSource =
@@ -862,6 +879,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
         priorPrefixHash: input.turn.priorPrefixHash,
         systemPromptHash,
         toolSignature,
+        toolSchemaSignature,
         incognito: stateless,
         forceColdReplay: Boolean(input.forceColdReplay),
         accountKey: `${oauthCred.wsHost}::${oauthCred.clientId}`,
@@ -937,7 +955,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
               input.turn.priorAssistantTurns ?? 0,
               nextPrefixHashes,
               plan.generation,
-              toolSignature,
+              toolSchemaSignature,
               undefined,
               plan.accountGeneration,
               {

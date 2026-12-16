@@ -7,9 +7,10 @@ import {
   serializeOAuthCredential,
   startOAuthPkceFlow,
 } from "../../aws-quick/oauth-client.js";
-import { normalizeAccountGroup, validateChatAgentId } from "../../core/key-pool.js";
+import { computeKeySlotId, normalizeAccountGroup, validateChatAgentId } from "../../core/key-pool.js";
 import { GatewayError } from "../../core/types.js";
 import { isRecord } from "../../protocols/common.js";
+import { parseYuanzhangJson } from "../../services/yuanzhang-import.js";
 import { redactSecrets } from "../../utils/hash.js";
 import { validateProxyUrl } from "../../utils/proxy-agent.js";
 import { scheduleEagerEnsureAgents, type WebAdminContext } from "./route-helpers.js";
@@ -46,17 +47,48 @@ export async function tryHandleAdminOAuthImportRoutes(
     return true;
   }
 
+  if (route === "/v1/admin/keys/import-yuanzhang-json" && req.method === "POST") {
+    const entries = parseYuanzhangJson(await readJsonBody(req, config.maxBodyBytes));
+    const existing = new Set(keyPool.allManagedKeys().map((key) => key.slotId));
+    const added: string[] = [];
+    let skipped = 0;
+    let imported = 0;
+    for (const entry of entries) {
+      const slotId = computeKeySlotId(entry.apiKey);
+      if (existing.has(slotId)) {
+        skipped += 1;
+        continue;
+      }
+      const slot = keyPool.addKey(entry.apiKey, entry.enabled, entry.label, entry.proxyUrl);
+      existing.add(slot.slotId);
+      imported += 1;
+      if (slot.enabled) added.push(slot.slotId);
+    }
+    if (added.length) {
+      await ctx.syncKeyQuotas({ slotIds: added }).catch(() => undefined);
+    }
+    scheduleEagerEnsureAgents(
+      ctx,
+      added.filter((id) => {
+        const s = keyPool.statusSnapshot().find((x) => x.slotId === id);
+        return Boolean(s && s.enabled && !s.chatAgentId);
+      }),
+    );
+    sendJson(res, 200, { ok: true, format: "yuanzhang", imported, skipped, keyPool: keyPool.statusSnapshot() });
+    return true;
+  }
+
   if (route === "/v1/admin/keys/import-json" && req.method === "POST") {
     const body = await readJsonBody(req, config.maxBodyBytes);
     const rawList = Array.isArray(body)
       ? body
       : isRecord(body) && Array.isArray(body.credentials)
         ? body.credentials
-        : isRecord(body)
+        : isRecord(body) && (typeof body.apiKey === "string" || (typeof body.clientId === "string" && typeof body.refreshToken === "string"))
           ? [body]
           : null;
     if (!rawList || rawList.length === 0) {
-      throw new GatewayError("`credentials` array or credential object required.", 400, "invalid_request_error");
+      throw new GatewayError("`credentials` array required.", 400, "invalid_request_error");
     }
     let imported = 0;
     let addedCount = 0;

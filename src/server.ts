@@ -245,7 +245,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
     if (!probeKey) return;
     let catalog: Awaited<ReturnType<typeof listLiveModels>>;
     try {
-      catalog = await listLiveModels(probeKey, options.modelListFetcher);
+      catalog = await listLiveModels(probeKey, options.modelListFetcher, { taskLaneEnabled: keyPool.getSettings().taskLaneEnabled });
     } catch {
       return;
     }
@@ -570,7 +570,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           keyPool.enabledKeyCount(clientAuth.accountGroup) > 0
             ? keyPool.peekKeyForCatalog(clientAuth.accountGroup)
             : "";
-        const models = await listLiveModels(catalogKey, options.modelListFetcher);
+        const models = await listLiveModels(catalogKey, options.modelListFetcher, { taskLaneEnabled: keyPool.getSettings().taskLaneEnabled });
         const globallyEnabled = modelAccess.filterOpenAiModels(
           formatOpenAiModelList(filterTaskLaneModels(models, keyPool.getSettings().taskLaneEnabled))
         );
@@ -602,18 +602,21 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           keyPool.enabledKeyCount(clientAuth.accountGroup) > 0
             ? keyPool.peekKeyForCatalog(clientAuth.accountGroup)
             : "";
-        const rawModels = await listLiveModels(catalogKey, options.modelListFetcher);
+        const rawModels = await listLiveModels(catalogKey, options.modelListFetcher, { taskLaneEnabled: keyPool.getSettings().taskLaneEnabled });
         const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
         const canonicalId = resolveKnownModelId(targetId, { taskLaneEnabled });
         if (!canonicalId) {
           throw new GatewayError(`Model '${targetId}' not found.`, 404, "model_not_found", "model");
         }
         const models = formatOpenAiModelList(filterTaskLaneModels(rawModels, taskLaneEnabled));
+        // The catalog advertises Claude-style ids while `canonicalId` is the internal `quick-*`
+        // identity, so alias/variant lookups match on the public projection too.
+        const publicModelId = resolveModelRoute(targetId, {}, { taskLaneEnabled }).canonicalModel;
         // Variant/alias ids such as `quick-balanced[effort=high]` or `quick/claude-opus-4-6-high` are accepted by POST; accept them here too.
         const found =
           models.find((m) => m.id === targetId) ??
           (() => {
-            const base = models.find((m) => m.id === canonicalId);
+            const base = models.find((m) => m.id === publicModelId) ?? models.find((m) => m.id === canonicalId);
             return base ? { ...base, id: targetId } : undefined;
           })();
         if (!found) {

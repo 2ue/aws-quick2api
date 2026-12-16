@@ -160,6 +160,12 @@ export interface ParsedProtocolTurn {
   files?: NormalizedFile[];
   incrementalFiles?: NormalizedFile[];
   tools: NormalizedTool[];
+  /**
+   * Every client tool name the caller declared, including deferred ones that are held back
+   * from `tools` until a tool_reference loads them. Keeps task-lane keys stable when a
+   * deferred tool flips to loaded mid-conversation.
+   */
+  declaredToolNames?: string[];
   /** Native cloud tools requested by caller (reserved for compatibility). */
   nativeSdkTools?: Array<"webSearch" | "webFetch">;
   toolChoice: ToolChoiceMode;

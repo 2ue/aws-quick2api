@@ -3,7 +3,10 @@ import { canonicalModelCatalog, isBuiltinQuickModel, resolveModelRoute } from ".
 export { isBuiltinQuickModel };
 import type { ModelSelection, QuickThinkingEffort, SDKModel } from "../aws-quick/types.js";
 
+/** Public default model id advertised to clients (Claude-style identity). */
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
+/** Internal default catalog id used for quota pools and capability lookups. */
+export const DEFAULT_INTERNAL_MODEL = "quick-balanced";
 
 /** Opt-in switch for the experimental task lane (see docs/task-lane-opus55.md). Default: disabled. */
 export function isTaskLaneEnabled(runtimeOverride?: boolean): boolean {
@@ -29,9 +32,10 @@ export const AWS_QUICK_MODELS: SDKModel[] = canonicalModelCatalog();
 export async function listLiveModels(
   _apiKey: string,
   fetcher?: (key: string) => Promise<SDKModel[]>,
+  opts?: { taskLaneEnabled?: boolean },
 ): Promise<SDKModel[]> {
   if (fetcher) return fetcher(_apiKey);
-  return filterTaskLaneModels(AWS_QUICK_MODELS);
+  return filterTaskLaneModels(AWS_QUICK_MODELS, opts?.taskLaneEnabled);
 }
 
 function parseEffort(raw: unknown): QuickThinkingEffort | undefined {
@@ -60,7 +64,9 @@ export function resolveKnownModelId(
 ): string | null {
   if (!requestedModel || !requestedModel.trim()) return null;
   try {
-    return resolveModelRoute(requestedModel, {}, { taskLaneEnabled: opts?.taskLaneEnabled, allowAdvanced: true }).canonicalModel;
+    // Internal identity: `quick-*` (plus its `-think` variant). `/v1/models` advertises the
+    // Claude-style public ids; DISABLED_MODELS / allowlists compare on this internal space.
+    return resolveModelRoute(requestedModel, {}, { taskLaneEnabled: opts?.taskLaneEnabled, allowAdvanced: true }).internalId;
   } catch {
     return null;
   }
@@ -87,26 +93,20 @@ export function resolveModelSelection(
     taskLaneEnabled: opts?.taskLaneEnabled,
     allowAdvanced: true,
   });
-  const thinkingObj = body.thinking && typeof body.thinking === "object"
-    ? (body.thinking as { type?: string; display?: string })
-    : undefined;
   const implicitAdaptiveOmitted = Boolean(
-    !route.explicitEffort &&
-    body.enable_thinking !== true &&
+    route.implicitAdaptive &&
     route.thinkingEffort !== "off" &&
-    route.agentMode !== "fast" &&
-    thinkingObj?.type === "adaptive" &&
-    thinkingObj?.display === "omitted",
+    route.agentMode !== "fast",
   );
   const selection: ResolvedModelSelection = {
-    model: route.canonicalModel,
+    model: route.internalId,
     agentMode: route.agentMode,
     thinkingEffort: route.thinkingEffort,
     ...(route.explicitEffort ? { explicitThinkingEffort: true } : {}),
-    ...(route.lane ? { lane: route.lane } : {}),
+    ...(route.lane && opts?.taskLaneEnabled ? { lane: route.lane } : {}),
     ...(implicitAdaptiveOmitted ? { implicitAdaptiveOmitted: true } : {}),
   };
-  return { selection, canonicalId: route.canonicalModel };
+  return { selection, canonicalId: route.internalId };
 }
 
 const TASK_LANE_MODEL_SET: ReadonlySet<string> = new Set(TASK_LANE_MODEL_IDS);
@@ -121,9 +121,9 @@ export function resolveEffectiveCapabilityModelId(selection: {
     return selection.model && TASK_LANE_MODEL_SET.has(selection.model) ? selection.model : "quick-opus55";
   }
   const thinkEnabled = Boolean(selection.thinkingEffort && selection.thinkingEffort !== "off");
-  if (selection.agentMode === "fast") return "claude-haiku-5-5";
-  if (selection.agentMode === "balanced") return thinkEnabled ? "claude-sonnet-5-5-think" : "claude-sonnet-5-5";
-  if (selection.agentMode === "smart") return thinkEnabled ? "claude-opus-5-5-think" : "claude-opus-5-5";
+  if (selection.agentMode === "fast") return "quick-fast";
+  if (selection.agentMode === "balanced") return thinkEnabled ? "quick-balanced-think" : "quick-balanced";
+  if (selection.agentMode === "smart") return thinkEnabled ? "quick-smart-think" : "quick-smart";
   if (selection.agentMode === "advanced") return "quick-advanced";
   return DEFAULT_MODEL;
 }

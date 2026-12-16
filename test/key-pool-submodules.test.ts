@@ -1662,7 +1662,7 @@ describe("src/core/key-pool/* direct unit tests", () => {
       assert.ok((slot.lastRuntimeQuotaTripAt ?? 0) >= before);
       assert.equal(slot.autoPoolExhausted, true);
       assert.equal(slot.apiPoolExhausted, true);
-      assert.ok((slot.autoResetAtMs ?? 0) >= before + 5 * 60 * 60 * 1000 - 1_000);
+      assert.ok(Math.abs((slot.autoResetAtMs ?? 0) - (before + 3_600_000)) < 1_000);
       assert.equal(slot.enabled, false);
       assert.equal(slot.autoDisabledKind, "quota");
       assert.match(slot.autoDisabledReason ?? "", /Auto-disabled \(quota exhausted\)/);
@@ -1809,7 +1809,8 @@ describe("src/core/key-pool/* direct unit tests", () => {
       assert.equal(slot.enabled, true);
       assert.equal(slot.authErrors, 0, "auth recovery must reset authErrors");
 
-      // 4) Only 5h session burst 0% (monthly >0%) schedules autoResetAtMs from resumeInMinutes, NOT billingCycleEnd
+      // 4) Only session burst 0% (monthly >0%) is a temporary cooldown until the session
+      // resume window, NOT a disable (feature-branch limit semantics: monthly = hard quota).
       const billingEndIso = "2027-02-01T00:00:00.000Z";
       const before5h = Date.now();
       updateSlotQuotaCacheInPool(
@@ -1818,10 +1819,9 @@ describe("src/core/key-pool/* direct unit tests", () => {
         undefined,
         makeQuota({ sessionRem: 0, apiRem: 50, resumeInMinutes: 90, billingCycleEnd: billingEndIso }),
       );
-      assert.equal(slot.enabled, false);
-      assert.equal(slot.autoDisabledKind, "quota");
-      assert.match(slot.autoDisabledReason ?? "", /Session burst pool/);
-      assert.ok((slot.autoResetAtMs ?? 0) >= before5h + 89 * 60_000 && (slot.autoResetAtMs ?? 0) < Date.parse(billingEndIso));
+      assert.equal(slot.enabled, true);
+      assert.equal(slot.autoDisabledKind, undefined);
+      assert.ok(slot.cooldownUntil >= before5h + 89 * 60_000 && slot.cooldownUntil < Date.parse(billingEndIso));
 
       // 5) Monthly 10h pool 0% schedules autoResetAtMs from billingCycleEnd
       slot.enabled = true;

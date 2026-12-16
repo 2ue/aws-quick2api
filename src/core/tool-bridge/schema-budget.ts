@@ -693,7 +693,7 @@ function serializeCompactedToolSchemas(
     }));
     serialized = JSON.stringify(compactSpecs);
 
-    if (utf8ByteLengthExceeds(serialized, 20_000) || exceedsLiveWireBudget(serialized)) {
+    if (utf8ByteLengthExceeds(serialized, 18_000) || exceedsLiveWireBudget(serialized)) {
       // Tier 3 (25-40 tools or large system prompt): preserve concise descriptions on required parameters so complex MCP tools stay callable.
       const requiredOnlySpecs = tools.map((t) => ({
         name: wireNameOf(t),
@@ -702,7 +702,10 @@ function serializeCompactedToolSchemas(
       }));
       serialized = JSON.stringify(requiredOnlySpecs);
     }
-    if (utf8ByteLengthExceeds(serialized, 26_000) || exceedsLiveWireBudget(serialized)) {
+    // Non-MCP (pure local workspace) toolsets tolerate a tighter tier-4 cut; MCP-heavy sets keep
+    // the required-parameter descriptions of tier 3 longer so complex tools stay callable.
+    const tier4TriggerBytes = hasAnyMcp ? 23_800 : 22_000;
+    if (utf8ByteLengthExceeds(serialized, tier4TriggerBytes) || exceedsLiveWireBudget(serialized)) {
       // Tier 4 (40-60+ MCP/orchestration tools): strip all parameter descriptions so `custom_prompt` keeps headroom
       // for the client's system prompt inside the single-frame 44KB budget (avoiding slow 2-chunk splitting).
       const minimalSpecs = tools.map((t) => ({
@@ -1008,6 +1011,14 @@ export function buildToolBridgePrompt(
     "Schemas:",
     serialized,
     choiceRule,
+    // Feature-branch deferred-tool guidance: when the client declares ToolSearch, instruct the model
+    // to load deferred MCP tools through it before invoking them.
+    ...(tools.some((tool) => tool.name === "ToolSearch")
+      ? ['For deferred tools, first invoke ToolSearch with query="select:<exact_tool_name>" and max_results=5. Names in the client\'s deferred-tool catalog are available through that runner even if Quick has no corresponding connector. After ToolSearch returns the schema, invoke the discovered action and continue the task; discovery alone does not complete the requested operation.']
+      : []),
+    // Feature-branch catalog-independence note, appended after the choice rule so the fixed
+    // `Schemas:` line index (consumed by downstream parsing) stays unchanged.
+    "This client tool catalog is independent of Quick's internal tools and connected sources. Use this bridge for client actions; a missing Quick connector does not mean a client MCP tool is unavailable.",
     ...(localWriteNote ? [localWriteNote] : []),
     ...(proactiveWorkspaceLine ? [proactiveWorkspaceLine] : []),
     ...(fastPriorityLine ? [fastPriorityLine] : []),

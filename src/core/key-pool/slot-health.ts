@@ -10,6 +10,7 @@ import {
   type QuickPlanQuotaView,
 } from "../../services/quota-service.js";
 import { isValidRealEmail, redactSecrets } from "../../utils/hash.js";
+import { parseResetTime } from "../limit-policy.js";
 import type { SessionAffinityTable } from "../session-affinity.js";
 import { GatewayError } from "../types.js";
 import {
@@ -36,7 +37,7 @@ export interface SlotHealthContext {
   resolveSlotId: (slotId: string) => string;
   findSlotByRawKeyOrClientId: (rawKey: string) => InternalKeySlot | undefined;
   emitSlotInvalidated: (slotId: string, opts?: { keepStandby?: boolean }) => void;
-  persist: (opts?: { mirrorToEnv?: boolean }) => void;
+  persist: (opts?: { mirrorToEnv?: boolean; syncEnv?: boolean; syncState?: boolean }) => void;
   persistSavedIdentities: () => void;
   notifySlotAvailable: (releasedSlot?: InternalKeySlot, maxWake?: number) => void;
   wakeWaitersIfPoolDepleted: () => void;
@@ -45,8 +46,17 @@ export interface SlotHealthContext {
 export function reviveCycleResetAccountsInPool(ctx: SlotHealthContext): void {
   const now = Date.now();
   let changed = false;
+  let cooldownsExpired = false;
   const revived: InternalKeySlot[] = [];
   for (const s of ctx.slots) {
+    // Expired temporary cooldowns are swept so `KEY_COOLDOWNS` serializes as `{}` and the
+    // scheduled eligibility checks never need a special "just expired" case.
+    if (s.cooldownUntil > 0 && s.cooldownUntil <= now) {
+      s.cooldownUntil = 0;
+      s.cooldownReason = undefined;
+      changed = true;
+      cooldownsExpired = true;
+    }
     // Self-heal quota-tripped accounts once their 5h burst or monthly reset timestamp arrives
     // (both auto-disabled slots and enabled slots with autoDisableExhaustedKeys=false).
     const isQuotaAutoDisabled = !s.enabled && s.autoDisabledKind === "quota";
@@ -74,7 +84,9 @@ export function reviveCycleResetAccountsInPool(ctx: SlotHealthContext): void {
   }
   if (changed) {
     try {
-      ctx.persist({ mirrorToEnv: false });
+      // Expired cooldowns must be visible in `.env` immediately (restarts read it right after);
+      // quota revivals keep the cheap debounced mirror.
+      ctx.persist(cooldownsExpired ? { syncEnv: true } : { mirrorToEnv: false });
     } catch (err) {
       // Never brick all inference/admin endpoints if `.env` is temporarily read-only (e.g. Docker root-owned bind mount).
       console.warn(
@@ -189,6 +201,28 @@ export function reportEmptyResponseInPool(
 }
 
 /**
+ * Feature-branch temporary usage-limit cooldown: explicit upstream retry time wins, bounded
+ * default otherwise. Shared by the engine failover path and quota-sync telemetry.
+ */
+export function reportTemporaryLimitInPool(
+  ctx: SlotHealthContext,
+  rawKey: string,
+  retryAtMs?: number,
+  reason = "Temporary upstream usage limit",
+): void {
+  const slot = ctx.findSlotByRawKeyOrClientId(rawKey);
+  if (!slot) return;
+  slot.rateLimits += 1;
+  const now = Date.now();
+  const until = retryAtMs && retryAtMs > now ? retryAtMs : now + (ctx.routing.temporaryLimitCooldownSeconds ?? 300) * 1000;
+  if (until > slot.cooldownUntil) slot.cooldownUntil = until;
+  slot.cooldownReason = redactSecrets(reason).slice(0, 160);
+  ctx.affinityTable.evictAllForKey(slot.rawKey);
+  ctx.persist({ syncEnv: true });
+  ctx.wakeWaitersIfPoolDepleted();
+}
+
+/**
  * Exponential backoff cooldown with ±15% jitter for transient 429 burst errors
  * (30s -> 60s -> 120s -> max 300s). Honors upstream `Retry-After` when supplied.
  * Deduplicates simultaneous burst 429s on the same slot within a 3s window so 4
@@ -232,25 +266,25 @@ export function reportQuotaExhaustedInPool(
   const slot = ctx.findSlotByRawKeyOrClientId(rawKey);
   if (!slot) return;
   slot.quotaExhaustedHits += 1;
+  // Never overwrite a manually disabled slot (or an auth trip) with a late automatic quota report;
+  // only an existing quota trip may refresh its recovery window.
+  if (!slot.enabled && slot.autoDisabledKind !== "quota") return;
+  slot.quotaRevision = (slot.quotaRevision ?? 0) + 1;
   ctx.affinityTable.evictAllForKey(slot.rawKey);
 
   // On AWS Quick, hitting the 5h burst window or monthly 10h pool blocks ALL models on the account.
-  // Mark both pools exhausted and set a provisional 5h recovery window unless monthly is already known 0%,
-  // then trigger a single debounced background quota fetch to replace it with AWS's exact resume_in_minutes.
-  const monthlyAlreadyZero = slot.quota?.premiumApiPool.remainingPercent === 0;
+  // Mark both pools exhausted and keep the most precise known recovery time (explicit upstream retry
+  // time, then billing cycle end, then the existing window, else a 1h default). When
+  // `autoDisableExhaustedKeys` is false the slot stays enabled and only carries the trip flags.
   const now = Date.now();
   slot.lastRuntimeQuotaTripAt = now;
   slot.autoPoolExhausted = true;
   slot.apiPoolExhausted = true;
-  if (!monthlyAlreadyZero) {
-    const provisional5h = now + 5 * 60 * 60 * 1000;
-    const retryResetAt = retryAtMs && retryAtMs > now ? retryAtMs : undefined;
-    if (retryResetAt) {
-      slot.autoResetAtMs = retryResetAt;
-    } else if (!slot.autoResetAtMs || slot.autoResetAtMs > provisional5h || slot.autoResetAtMs <= now) {
-      slot.autoResetAtMs = provisional5h;
-    }
-  }
+  slot.autoResetAtMs =
+    retryAtMs && retryAtMs > now
+      ? retryAtMs
+      : parseResetTime(slot.quota?.billingCycleEnd, now) ??
+        (slot.autoResetAtMs && slot.autoResetAtMs > now ? slot.autoResetAtMs : now + 3600000);
 
   if (ctx.routing.autoDisableExhaustedKeys) {
     slot.enabled = false;
@@ -258,9 +292,11 @@ export function reportQuotaExhaustedInPool(
     slot.autoDisabledReason = reasonDetail
       ? `Auto-disabled (quota exhausted): ${redactSecrets(reasonDetail).slice(0, 60)}`
       : "Auto-disabled: quota exhausted";
-    ctx.persist({ mirrorToEnv: false });
-    ctx.emitSlotInvalidated(slot.slotId);
   }
+  // High-frequency runtime churn: flush pool-state.json synchronously (restart tests rehydrate
+  // right away) without mirroring the high-churn `KEY_*` rows into `.env`.
+  ctx.persist({ syncState: true });
+  ctx.emitSlotInvalidated(slot.slotId);
   ctx.wakeWaitersIfPoolDepleted();
 
   const onQuotaExhaustedCallback = ctx.getOnQuotaExhausted();
@@ -287,6 +323,9 @@ export function reportAuthFailureInPool(
   if (!slot) return;
 
   const now = Date.now();
+  // Any auth verdict invalidates in-flight quota diagnostics so late probe results cannot
+  // undo a newer auth decision ("Capture identity and administrative state" gate).
+  slot.quotaRevision = (slot.quotaRevision ?? 0) + 1;
   const isAccountSuspended = isAccountSuspendedError(reasonDetail);
   const isTokenRevoked = !isAccountSuspended && isPermanentOAuthRevocationError(reasonDetail);
   const isPermanentRevocation = opts?.permanent === true || isAccountSuspended || isTokenRevoked;
@@ -452,6 +491,9 @@ export function updateSlotQuotaCacheInPool(
   if (bot) slot.bot = bot;
   if (!quota) return;
 
+  // Any fresh telemetry snapshot invalidates in-flight quota diagnostics (revision gate).
+  slot.quotaRevision = (slot.quotaRevision ?? 0) + 1;
+
   slot.quota = quota;
   slot.quotaUpdatedAt = new Date().toISOString();
 
@@ -481,43 +523,44 @@ export function updateSlotQuotaCacheInPool(
     return;
   }
 
-  slot.autoPoolExhausted = rawAutoExhausted;
-  slot.apiPoolExhausted = rawApiExhausted;
-  const exhausted = slot.autoPoolExhausted || slot.apiPoolExhausted;
-
-  const billingEndMs = quota.billingCycleEnd ? Date.parse(quota.billingCycleEnd) : Number.NaN;
-  const rawSessionResumeMs = quota.sessionPool.resumeAt
-    ? Date.parse(quota.sessionPool.resumeAt)
-    : typeof quota.sessionPool.resumeInMinutes === "number" && quota.sessionPool.resumeInMinutes > 0
-      ? now + Math.ceil(quota.sessionPool.resumeInMinutes) * 60_000
-      : Number.NaN;
-
-  // If ONLY the 5h session burst pool is exhausted (monthly 10h pool still has quota),
-  // schedule auto-recovery using AWS Quick's exact `resume_in_minutes` (or a 5h fallback) instead of next month!
-  if (slot.autoPoolExhausted && !slot.apiPoolExhausted) {
-    slot.autoResetAtMs =
-      Number.isFinite(rawSessionResumeMs) && rawSessionResumeMs > now
-        ? rawSessionResumeMs
-        : now + 5 * 60 * 60 * 1000;
-  } else if (Number.isFinite(billingEndMs) && billingEndMs > now) {
-    slot.autoResetAtMs = billingEndMs;
-  } else if (slot.apiPoolExhausted && (!slot.autoResetAtMs || slot.autoResetAtMs <= now)) {
-    // Guard against stale/past billingCycleEnd from upstream so reviveCycleResetAccountsInPool
-    // never enters an infinite disable -> instant-revive loop on a 0% monthly account.
-    slot.autoResetAtMs = undefined;
+  // Monthly exhaustion is a hard quota; the shorter session window is only a temporary cooldown.
+  if (apiRem !== null) {
+    slot.apiPoolExhausted = rawApiExhausted;
+    slot.autoPoolExhausted = rawApiExhausted;
   }
+  // Manually disabled and auth-tripped slots are operator decisions; only quota-tripped or
+  // enabled slots accept automatic quota-driven transitions.
+  const managed = (slot.enabled && slot.autoDisabledKind !== "auth") || slot.autoDisabledKind === "quota";
 
-  // Proactive auto-disable if either Session burst pool or Monthly 10h pool hits 0% (unless on-demand spend is enabled).
-  if (ctx.routing.autoDisableExhaustedKeys && slot.enabled && exhausted && !quota.onDemandSpend.enabled) {
-    slot.enabled = false;
-    slot.autoDisabledKind = "quota";
-    slot.autoDisabledReason = slot.apiPoolExhausted
-      ? "Auto-disabled: Monthly 10h pool reached 0%"
-      : "Auto-disabled: Session burst pool reached 0%";
-    ctx.affinityTable.evictAllForKey(slot.rawKey);
-    ctx.emitSlotInvalidated(slot.slotId);
+  // A healthy quota sync rescues an auth-disabled slot (never a manually disabled one) and
+  // resets its auth streak, while genuinely exhausted telemetry keeps the trip in place.
+  if (
+    !managed &&
+    !slot.enabled &&
+    slot.autoDisabledKind === "auth" &&
+    !slot.apiPoolExhausted &&
+    !quota.onDemandSpend.enabled
+  ) {
+    slot.enabled = true;
+    slot.autoDisabledReason = undefined;
+    slot.autoDisabledKind = undefined;
+    slot.autoResetAtMs = undefined;
+    slot.lastRuntimeQuotaTripAt = undefined;
+    slot.consecutiveAuthErrors = 0;
+    slot.authPermanentlyRevoked = false;
+    slot.authFailureCategory = undefined;
+    slot.authErrors = 0;
+    ctx.lastAuthFailureBySlot.delete(slot.slotId);
     ctx.persist({ mirrorToEnv: false });
-    ctx.wakeWaitersIfPoolDepleted();
+    ctx.notifySlotAvailable(slot, ctx.maxInflightPerSlot);
+    return;
+  }
+  if (!managed) return;
+
+  if (slot.apiPoolExhausted) {
+    if (!quota.onDemandSpend.enabled) {
+      reportQuotaExhaustedInPool(ctx, slot.rawKey, "auto", "Monthly 10h pool reached 0%", parseResetTime(quota.billingCycleEnd, now));
+    }
     return;
   }
 
@@ -529,27 +572,30 @@ export function updateSlotQuotaCacheInPool(
     ctx.lastAuthFailureBySlot.delete(slot.slotId);
   }
 
-  // Recovery: a gateway-disabled key (`quota` or `auth`, NEVER a manually disabled key whose
-  // `autoDisabledKind` is undefined) that fresh telemetry proves healthy & non-exhausted is re-enabled.
-  if (!slot.enabled && (slot.autoDisabledKind === "quota" || slot.autoDisabledKind === "auth")) {
-    if (!exhausted) {
-      const wasAuthDisabled = slot.autoDisabledKind === "auth";
-      slot.enabled = true;
-      slot.autoDisabledReason = undefined;
-      slot.autoDisabledKind = undefined;
-      slot.autoResetAtMs = undefined;
-      slot.cooldownUntil = 0;
-      slot.connLimitCooldownUntil = 0;
-      slot.consecutiveRateLimits = 0;
-      slot.consecutiveAuthErrors = 0;
-      slot.authPermanentlyRevoked = false;
-      ctx.lastAuthFailureBySlot.delete(slot.slotId);
-      if (wasAuthDisabled) slot.authErrors = 0;
-      ctx.persist({ mirrorToEnv: false });
-      ctx.notifySlotAvailable(slot, ctx.maxInflightPerSlot);
-      return;
+  // A previously quota-tripped account with both windows refilled re-enables immediately.
+  if (slot.autoDisabledKind === "quota" && apiRem !== null && autoRem !== null && autoRem > 0) {
+    slot.enabled = true;
+    slot.autoDisabledReason = undefined;
+    slot.autoDisabledKind = undefined;
+    slot.autoResetAtMs = undefined;
+    slot.lastRuntimeQuotaTripAt = undefined;
+    ctx.persist({ mirrorToEnv: false });
+    ctx.notifySlotAvailable(slot, ctx.maxInflightPerSlot);
+    return;
+  }
+
+  if (slot.enabled && autoRem !== null && autoRem <= 0) {
+    // AWS Quick may report the session recovery either as an absolute `resetAt` or as a relative
+    // `resume_in_minutes`; both must produce the exact temporary-cooldown window.
+    const resetAt =
+      parseResetTime(quota.sessionPool.resetAt, now) ??
+      parseResetTime(quota.sessionPool.resumeAt, now) ??
+      (typeof quota.sessionPool.resumeInMinutes === "number" && quota.sessionPool.resumeInMinutes > 0
+        ? now + Math.ceil(quota.sessionPool.resumeInMinutes) * 60_000
+        : undefined);
+    if (slot.cooldownUntil <= now || (resetAt && resetAt > slot.cooldownUntil)) {
+      reportTemporaryLimitInPool(ctx, slot.rawKey, resetAt, "Session usage window exhausted");
     }
-    if (slot.autoResetAtMs !== prevResetMs) ctx.persist({ mirrorToEnv: false });
   }
 }
 

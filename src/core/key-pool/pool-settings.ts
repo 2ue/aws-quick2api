@@ -15,7 +15,9 @@ import {
 import {
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
+  type AccountCooldownState,
   type AutoDisabledState,
+  GatewayError,
 } from "../types.js";
 import {
   LEGACY_MASKED_EMAIL_RE,
@@ -64,6 +66,7 @@ export function initPoolRoutingState(config: UpstreamKeyPoolConfig): PoolRouting
     sessionAffinityTtlMs: config.sessionAffinityTtlMs,
     autoDisableExhaustedKeys: config.autoDisableExhaustedKeys,
     incognitoMode: config.incognitoMode !== false,
+    temporaryLimitCooldownSeconds: Math.min(86400, Math.max(1, Math.floor(config.temporaryLimitCooldownSeconds ?? 300))),
     taskLaneEnabled: config.taskLaneEnabled === true,
     taskLaneStateful: config.taskLaneStateful !== false,
     autoEnsureCodingAgent: config.autoEnsureCodingAgent !== false,
@@ -92,6 +95,7 @@ export function getPoolRoutingSettings(routing: PoolRoutingState): PoolRoutingSe
     sessionAffinityTtlSeconds: Math.round(routing.sessionAffinityTtlMs / 1000),
     autoDisableExhaustedKeys: routing.autoDisableExhaustedKeys,
     incognitoMode: routing.incognitoMode,
+    temporaryLimitCooldownSeconds: routing.temporaryLimitCooldownSeconds,
     taskLaneEnabled: routing.taskLaneEnabled,
     taskLaneStateful: routing.taskLaneStateful,
     autoEnsureCodingAgent: routing.autoEnsureCodingAgent,
@@ -133,6 +137,16 @@ export function applyPoolRoutingSettingsPatch(
   }
   if (typeof patch.autoDisableExhaustedKeys === "boolean") {
     routing.autoDisableExhaustedKeys = patch.autoDisableExhaustedKeys;
+  }
+  if (patch.temporaryLimitCooldownSeconds !== undefined) {
+    if (
+      !Number.isInteger(patch.temporaryLimitCooldownSeconds) ||
+      patch.temporaryLimitCooldownSeconds < 1 ||
+      patch.temporaryLimitCooldownSeconds > 86400
+    ) {
+      throw new GatewayError("Temporary cooldown must be an integer between 1 and 86400 seconds.", 400, "invalid_cooldown");
+    }
+    routing.temporaryLimitCooldownSeconds = patch.temporaryLimitCooldownSeconds;
   }
   if (typeof patch.incognitoMode === "boolean") {
     routing.incognitoMode = patch.incognitoMode;
@@ -240,6 +254,9 @@ export function buildPersistedPoolState(ctx: {
   seenEnvKeyHashes: ReadonlySet<string>;
   migratedFromEnvAt?: string;
   routing: PoolRoutingState;
+  accountMaxConcurrent?: number;
+  keyConcurrencyLimits?: Record<string, number>;
+  keyWeights?: Record<string, number>;
 }): PersistedPoolState {
   const keyLabels: Record<string, string> = {};
   const keyProxies: Record<string, string> = {};
@@ -264,11 +281,20 @@ export function buildPersistedPoolState(ctx: {
     if (s.addedAt) keyAddedAt[s.slotId] = s.addedAt;
   }
   const keyAutoDisabled: Record<string, AutoDisabledState> = {};
+  const keyCooldowns: Record<string, AccountCooldownState> = {};
+  const persistNow = Date.now();
   for (const s of ctx.slots) {
-    if (!s.enabled && s.autoDisabledKind && s.autoDisabledReason) {
+    // Temporary cooldowns persist only while still in the future, so restarts resume the wait
+    // and an all-expired pool serializes `KEY_COOLDOWNS={}` (clearing stale `.env` rows).
+    if (s.cooldownUntil > persistNow) {
+      keyCooldowns[s.slotId] = { untilMs: s.cooldownUntil, reason: s.cooldownReason || "Temporary upstream failure" };
+    }
+    // A quota trip on an enabled slot (`autoDisableExhaustedKeys=false`) must persist too, so the
+    // flagged/autoReset state survives restarts; disabled slots carry the authoritative record.
+    if ((s.autoDisabledKind && s.autoDisabledReason) || (s.autoPoolExhausted && s.autoResetAtMs)) {
       keyAutoDisabled[s.slotId] = {
-        kind: s.autoDisabledKind,
-        reason: s.autoDisabledReason,
+        kind: s.autoDisabledKind ?? "quota",
+        reason: s.autoDisabledReason || "Auto-disabled: quota exhausted",
         ...(s.autoResetAtMs ? { resetAtMs: s.autoResetAtMs } : {}),
         ...(s.authPermanentlyRevoked ? { permanent: true } : {}),
         ...(s.authFailureCategory ? { authFailureCategory: s.authFailureCategory } : {}),
@@ -292,6 +318,13 @@ export function buildPersistedPoolState(ctx: {
     ...(Object.keys(keyChatAgentAutoManaged).length > 0 ? { keyChatAgentAutoManaged } : {}),
     keyAddedAt,
     keyAutoDisabled,
+    keyCooldowns,
+    temporaryLimitCooldownSeconds: routing.temporaryLimitCooldownSeconds,
+    ...(ctx.accountMaxConcurrent !== undefined ? { accountMaxConcurrent: ctx.accountMaxConcurrent } : {}),
+    ...(ctx.keyConcurrencyLimits && Object.keys(ctx.keyConcurrencyLimits).length > 0
+      ? { keyConcurrencyLimits: ctx.keyConcurrencyLimits }
+      : {}),
+    ...(ctx.keyWeights && Object.keys(ctx.keyWeights).length > 0 ? { keyWeights: ctx.keyWeights } : {}),
     lbStrategy: routing.lbStrategy,
     sessionAffinityEnabled: routing.sessionAffinityEnabled,
     sessionAffinityTtlMs: routing.sessionAffinityTtlMs,
@@ -402,6 +435,9 @@ export function hydratePoolOnBoot(ctx: HydratePoolOnBootContext): void {
     if (persistedState.showRoutedModelInThinking !== undefined) {
       routing.showRoutedModelInThinking = parseRoutedModelThinkingMode(persistedState.showRoutedModelInThinking);
     }
+    if (typeof persistedState.temporaryLimitCooldownSeconds === "number" && Number.isFinite(persistedState.temporaryLimitCooldownSeconds)) {
+      routing.temporaryLimitCooldownSeconds = Math.min(86400, Math.max(1, Math.floor(persistedState.temporaryLimitCooldownSeconds)));
+    }
     routing.chatAgentId = (() => {
       try {
         return validateChatAgentId(persistedState.chatAgentId);
@@ -478,7 +514,14 @@ export function hydratePoolOnBoot(ctx: HydratePoolOnBootContext): void {
       }
       s.addedAt = persistedState.keyAddedAt[s.slotId] ?? bootNow - (totalPersistedKeys - bootIdx) * 1000;
       bootIdx += 1;
-      if (!enabled) applySavedAutoDisabled(s, persistedState.keyAutoDisabled[s.slotId]);
+      const savedAuto = persistedState.keyAutoDisabled[s.slotId];
+      if (!enabled) applySavedAutoDisabled(s, savedAuto);
+      else if (savedAuto?.kind === "quota") {
+        // Non-disabling mode (`autoDisableExhaustedKeys=false`): the slot stays enabled and keeps
+        // only its trip flags so eligibility checks and `autoRecoverAt` survive the restart.
+        s.autoPoolExhausted = true;
+        if (savedAuto.resetAtMs) s.autoResetAtMs = savedAuto.resetAtMs;
+      }
     };
     for (const k of persistedState.activeKeys) hydratePersistedSlot(k, true);
     for (const k of persistedState.disabledKeys) hydratePersistedSlot(k, false);
@@ -551,6 +594,58 @@ export function hydratePoolOnBoot(ctx: HydratePoolOnBootContext): void {
       ctx.setMigratedFromEnvAt(new Date().toISOString());
       ctx.flushSync();
     }
+  }
+
+  // Feature-branch restore: future temporary cooldowns and non-disabling quota trips, from
+  // pool-state.json when present and `.env` otherwise (first boot / pre-migration layouts).
+  const bootCooldowns = persistedState?.keyCooldowns ?? config.keyCooldowns;
+  const bootAutoDisabled = persistedState?.keyAutoDisabled ?? config.keyAutoDisabled;
+  for (const s of ctx.slots) {
+    const savedCooldown = bootCooldowns?.[s.slotId];
+    if (savedCooldown && Number.isFinite(savedCooldown.untilMs) && savedCooldown.untilMs > bootNow) {
+      s.cooldownUntil = savedCooldown.untilMs;
+      s.cooldownReason = savedCooldown.reason || s.cooldownReason;
+    }
+    const automatic = bootAutoDisabled?.[s.slotId];
+    if (automatic && s.enabled) {
+      // Enabled slots restore only the trip flags (never `autoDisabledKind`), matching the
+      // non-disabling (`autoDisableExhaustedKeys=false`) runtime contract.
+      if (automatic.resetAtMs) s.autoResetAtMs = automatic.resetAtMs;
+      if (automatic.kind === "quota") s.autoPoolExhausted = true;
+    }
+    const savedMax = persistedState?.keyConcurrencyLimits?.[s.slotId] ?? config.keyConcurrencyLimits?.[s.slotId];
+    if (Number.isInteger(savedMax) && (savedMax as number) >= 1 && (savedMax as number) <= 100) {
+      s.maxConcurrent = savedMax;
+    }
+    const savedWeight = persistedState?.keyWeights?.[s.slotId] ?? config.keyWeights?.[s.slotId];
+    if (Number.isInteger(savedWeight) && (savedWeight as number) >= 1 && (savedWeight as number) <= 100) {
+      s.weight = savedWeight;
+    }
+  }
+
+  // Earlier versions treated the generic platform usage-limit reply as permanent quota exhaustion;
+  // migrate only that classification to a fresh temporary cooldown, leaving manual/auth/monthly
+  // disablement untouched.
+  let migratedTemporaryLimit = false;
+  for (const slot of ctx.slots) {
+    if (
+      slot.autoDisabledKind === "quota" &&
+      (slot.autoDisabledReason?.startsWith("Auto-disabled (quota exhausted): AWS Quick account reached its") ||
+        slot.autoDisabledReason === "Auto-disabled: Session burst pool reached 0%")
+    ) {
+      slot.enabled = true;
+      slot.autoDisabledKind = undefined;
+      slot.autoDisabledReason = undefined;
+      slot.autoResetAtMs = undefined;
+      slot.autoPoolExhausted = false;
+      slot.apiPoolExhausted = false;
+      slot.cooldownUntil = bootNow + (routing.temporaryLimitCooldownSeconds ?? 300) * 1000;
+      slot.cooldownReason = "Temporary usage limit (migrated from earlier classification)";
+      migratedTemporaryLimit = true;
+    }
+  }
+  if (migratedTemporaryLimit) {
+    ctx.persist();
   }
 
   // Automatically restore legacy v0.1.28 auto-masked email labels (e.g. `a***e@example.com`) back to full emails

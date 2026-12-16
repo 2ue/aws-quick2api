@@ -25,8 +25,15 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
       const specEvery = Number.isFinite(rawSpecEvery) ? Math.max(0, Math.min(50, Math.trunc(rawSpecEvery))) : 6;
       const rawTtl = Number($("cfgAffinityTtl") ? $("cfgAffinityTtl").value : 3600);
       const ttlSeconds = Number.isFinite(rawTtl) ? Math.max(60, Math.min(86400, Math.round(rawTtl))) : 3600;
+      const rawConc = Number($("cfgAccountMaxConcurrent") ? $("cfgAccountMaxConcurrent").value : 2);
+      const concLimit = Number.isFinite(rawConc) ? Math.max(1, Math.min(100, Math.round(rawConc))) : 2;
+      const rawCooldown = Number($("cfgTemporaryCooldown") ? $("cfgTemporaryCooldown").value : 300);
+      const cooldownSeconds = Number.isFinite(rawCooldown) ? Math.max(1, Math.min(86400, Math.round(rawCooldown))) : 300;
       return {
         lbStrategy: $("cfgLbStrategy") ? $("cfgLbStrategy").value : "quota-aware",
+        accountMaxConcurrent: concLimit,
+        temporaryLimitCooldownSeconds: cooldownSeconds,
+        showThinkingContent: $("cfgShowThinkingContent") ? $("cfgShowThinkingContent").checked : false,
         sessionAffinityEnabled: $("cfgAffinityEnabled") ? $("cfgAffinityEnabled").checked : true,
         sessionAffinityTtlSeconds: ttlSeconds,
         autoDisableExhaustedKeys: $("cfgAutoDisable") ? $("cfgAutoDisable").checked : true,
@@ -105,6 +112,19 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
           ? tr("已开启无痕隐私模式并自动保存。", "Incognito Privacy Mode enabled & saved.")
           : tr("已关闭无痕隐私模式并自动保存。", "Incognito Privacy Mode disabled & saved."));
       };
+    }
+    if ($("cfgAccountMaxConcurrent")) {
+      $("cfgAccountMaxConcurrent").addEventListener("change", () => void saveRoutingSettingsNow(tr("默认每账号并发上限已自动保存。", "Per-account concurrency saved.")));
+    }
+    if ($("cfgTemporaryCooldown")) {
+      $("cfgTemporaryCooldown").addEventListener("change", () => void saveRoutingSettingsNow(tr("临时限额冷却时间已自动保存。", "Temporary cooldown saved.")));
+    }
+    if ($("cfgShowThinkingContent")) {
+      $("cfgShowThinkingContent").onchange = () => void saveRoutingSettingsNow(
+        $("cfgShowThinkingContent").checked
+          ? tr("已开启显示思考内容并自动保存。", "Thinking content display enabled & saved.")
+          : tr("已关闭显示思考内容并自动保存。", "Thinking content display disabled & saved.")
+      );
     }
     if ($("cfgTaskLaneEnabled")) {
       $("cfgTaskLaneEnabled").onchange = async () => {
@@ -186,7 +206,10 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         const affTxt = affOn ? tr("粘性 " + ttl + "s", "Sticky " + ttl + "s") : tr("粘性关", "Sticky Off");
         const autoDis = $("cfgAutoDisable") ? $("cfgAutoDisable").checked : true;
         const disTxt = autoDis ? tr("自动熔断", "Auto-Failover") : tr("熔断关", "Failover Off");
-        el.textContent = [lbTxt, affTxt, disTxt].join(" · ");
+        const conc = $("cfgAccountMaxConcurrent") ? (parseInt($("cfgAccountMaxConcurrent").value, 10) || 2) : 2;
+        const cool = $("cfgTemporaryCooldown") ? (parseInt($("cfgTemporaryCooldown").value, 10) || 300) : 300;
+        const poolTxt = tr("每号并发 " + conc, "Conc " + conc) + " · " + tr("冷却 " + cool + "s", "Cooldown " + cool + "s");
+        el.textContent = [lbTxt, poolTxt, affTxt, disTxt].join(" · ");
       }
       if (typeof window.__syncPromptStrategySummary === "function") window.__syncPromptStrategySummary();
       if (typeof window.__syncResetRoutingBtn === "function") window.__syncResetRoutingBtn();
@@ -202,6 +225,9 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         Number(cur.sessionAffinityTtlSeconds) !== 3600 ||
         cur.autoDisableExhaustedKeys !== true ||
         cur.incognitoMode !== true ||
+        Number(cur.accountMaxConcurrent) !== 2 ||
+        Number(cur.temporaryLimitCooldownSeconds) !== 300 ||
+        cur.showThinkingContent !== false ||
         cur.autoEnsureCodingAgent !== true ||
         Boolean(cur.customAgentPrompt && cur.customAgentPrompt.trim()) ||
         Boolean(cur.taskLaneAnchorPrompt && cur.taskLaneAnchorPrompt.trim()) ||
@@ -229,6 +255,9 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         if ($("cfgAffinityTtl")) $("cfgAffinityTtl").value = "3600";
         if ($("cfgAutoDisable")) $("cfgAutoDisable").checked = true;
         if ($("cfgIncognitoMode")) $("cfgIncognitoMode").checked = true;
+        if ($("cfgAccountMaxConcurrent")) $("cfgAccountMaxConcurrent").value = "2";
+        if ($("cfgTemporaryCooldown")) $("cfgTemporaryCooldown").value = "300";
+        if ($("cfgShowThinkingContent")) $("cfgShowThinkingContent").checked = false;
         if ($("cfgTaskLaneEnabled")) $("cfgTaskLaneEnabled").checked = false;
         if ($("cfgTaskLaneStateful")) {
           $("cfgTaskLaneStateful").checked = true;

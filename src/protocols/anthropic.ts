@@ -211,24 +211,52 @@ function flattenToolResultContent(
       const refName = extractToolReferenceName(b);
       if (refName) {
         toolReferences.push(refName);
-        texts.push(`[TOOL_REFERENCE: ${refName}]`);
+        // Feature-branch marker records an activated deferred (ToolSearch) tool inline; the plain
+        // [TOOL_REFERENCE] tag stays first so existing transcript consumers keep matching.
+        texts.push(`[TOOL_REFERENCE: ${refName}] [CLIENT_TOOL_LOADED]: ${refName}`);
       }
     } else assertSupportedBlockType(typeof b.type === "string" ? b.type : "");
   }
   return { text: texts.join("\n"), images, files, toolReferences };
 }
 
-export function parseAnthropicTools(rawTools: unknown): {
+export function parseAnthropicTools(
+  rawTools: unknown,
+  loadedTools: ReadonlySet<string> = new Set(),
+): {
   customTools: NormalizedTool[];
   nativeSdkTools: Array<"webSearch" | "webFetch">;
+  declaredToolNames: string[];
 } {
-  if (!Array.isArray(rawTools)) return { customTools: [], nativeSdkTools: [] };
+  if (!Array.isArray(rawTools)) return { customTools: [], nativeSdkTools: [], declaredToolNames: [] };
   const customTools: NormalizedTool[] = [];
   const nativeSet = new Set<"webSearch" | "webFetch">();
+  const declaredNames = new Set<string>();
 
   for (const item of rawTools) {
     if (!isRecord(item)) continue;
     const rawType = typeof item.type === "string" ? item.type.trim().toLowerCase() : "";
+    // Record every client-declared name before the deferred filter can drop it, so task-lane
+    // keys do not change when ToolSearch activates a deferred tool later in the conversation.
+    if (
+      typeof item.name === "string" &&
+      item.name.trim() &&
+      !rawType.startsWith("web_") &&
+      !rawType.startsWith("tool_search") &&
+      !rawType.startsWith("text_editor_") &&
+      !rawType.startsWith("computer_") &&
+      !rawType.startsWith("memory_") &&
+      !rawType.startsWith("advisor_")
+    ) {
+      declaredNames.add(item.name.trim());
+    }
+    // Claude Code deferred tool placeholders stay out of the upstream tool list until a
+    // tool_reference in the conversation loads them; their catalog lives in system context.
+    const declaredProps =
+      isRecord(item.input_schema) && isRecord(item.input_schema.properties)
+        ? Object.keys(item.input_schema.properties).length
+        : 0;
+    if (item.defer_loading === true && declaredProps === 0 && !loadedTools.has(String(item.name))) continue;
     if (rawType.startsWith("web_search")) {
       nativeSet.add("webSearch");
       nativeSet.add("webFetch");
@@ -260,7 +288,7 @@ export function parseAnthropicTools(rawTools: unknown): {
       ...(typeof item.defer_loading === "boolean" ? { deferLoading: item.defer_loading } : {}),
     });
   }
-  return { customTools, nativeSdkTools: [...nativeSet] };
+  return { customTools, nativeSdkTools: [...nativeSet], declaredToolNames: [...declaredNames] };
 }
 
 export function parseAnthropicToolChoice(raw: unknown): ToolChoiceMode {
@@ -476,7 +504,32 @@ export function parseAnthropicMessagesRequest(
   const perTurnSystemParts: string[] = [];
   let sawNonSystemTurn = false;
   let sawAssistantTurn = false;
-  const { customTools: tools, nativeSdkTools } = parseAnthropicTools(body.tools);
+  // Collect tools activated by ToolSearch `tool_reference` blocks in `tool_result` content so
+  // `defer_loading: true` placeholders referenced here keep their typed schema upstream.
+  const loadedToolNames = new Set<string>();
+  if (Array.isArray(body.messages)) {
+    for (const message of body.messages) {
+      if (!isRecord(message) || !Array.isArray(message.content)) continue;
+      for (const block of message.content) {
+        if (!isRecord(block)) continue;
+        if (block.type === "tool_result" && Array.isArray(block.content)) {
+          for (const reference of block.content) {
+            if (isRecord(reference) && reference.type === "tool_reference" && typeof reference.tool_name === "string" && reference.tool_name.trim()) {
+              loadedToolNames.add(reference.tool_name.trim());
+            }
+          }
+        }
+      }
+    }
+  }
+  const { customTools: tools, nativeSdkTools, declaredToolNames } = parseAnthropicTools(body.tools, loadedToolNames);
+  if (Array.isArray(body.tools) && body.tools.length > 0) {
+    for (const name of loadedToolNames) {
+      if (!tools.some((tool) => tool.name === name)) {
+        throw new GatewayError(`Loaded client tool '${name}' is missing its schema.`, 400, "invalid_tool_schema");
+      }
+    }
+  }
   const takenToolLowerNames = new Set(tools.map((t) => t.name.trim().toLowerCase()));
   const referencedToolLowerNames = new Set<string>();
   const toolChoice = parseAnthropicToolChoice(body.tool_choice);
@@ -747,6 +800,7 @@ export function parseAnthropicMessagesRequest(
     images: allImages,
     ...(allFiles.length > 0 ? { files: allFiles } : {}),
     tools,
+    ...(declaredToolNames.length > 0 ? { declaredToolNames } : {}),
     ...(nativeSdkTools.length > 0 ? { nativeSdkTools } : {}),
     toolChoice,
     trailingToolResults,

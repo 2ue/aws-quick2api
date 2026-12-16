@@ -479,7 +479,7 @@ export async function fetchAccountUsageQuota(apiKey: string, signal: AbortSignal
   const cred = parseQuickCredential(apiKey);
   let usage: QuickQuotaUsage;
   if (cred.mode === "oauth" && cred.oauth) {
-    usage = await fetchOAuthProfileUsage(cred.oauth, proxyUrl);
+    usage = await fetchOAuthProfileUsage(cred.oauth, proxyUrl, signal);
   } else if (cred.mode === "web" && cred.web) {
     usage = await fetchWebProfileUsage(cred.web, proxyUrl);
   } else if (cred.mode === "token" && cred.jwt && cred.wsHost) {

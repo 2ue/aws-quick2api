@@ -115,7 +115,7 @@ export class UpstreamKeyPool {
   private onQuotaExhaustedCallback?: (slotId: string) => void;
   private readonly quotaProbeCooldownBySlot = new Map<string, number>();
   private readonly baseCooldownMs: number;
-  private readonly maxInflightPerSlot: number;
+  private maxInflightPerSlot: number;
   private readonly rateLimitCooldownMaxMs: number;
   private readonly envFilePath?: string;
   private readonly identityFilePath?: string;
@@ -136,7 +136,6 @@ export class UpstreamKeyPool {
   private onSlotRekeyedCallback?: (oldSlotId: string, newSlotId: string, newRawKey?: string) => void;
   private standbyProbe?: (slotId: string) => boolean;
   private readonly groupRenameListeners = new Set<(oldName: string, newName: string) => void>();
-  private temporaryLimitCooldownSeconds: number;
   private readonly queueWaitTimeoutMs: number;
   private readonly capacityWaiters = new Set<() => void>();
   private closed = false;
@@ -250,11 +249,21 @@ export class UpstreamKeyPool {
       this.rotateOAuthRefreshToken(ev.clientId, ev.rotatedRefreshToken, ev.accessToken, ev.expiresAt);
     });
 
-    this.temporaryLimitCooldownSeconds = Math.min(86400, Math.max(1, config.temporaryLimitCooldownSeconds ?? 300));
     this.queueWaitTimeoutMs = Math.max(1, config.queueWaitTimeoutMs ?? 30000);
     this.stopTokenSink = registerOAuthTokenSink((tokens) => {
       try { this.saveOAuthTokens(tokens); } catch { /* persistence failures must not break token refresh */ }
     });
+
+    if (persistedState?.accountMaxConcurrent !== undefined && Number.isInteger(persistedState.accountMaxConcurrent)) {
+      const persistedMax = Math.min(100, Math.max(1, persistedState.accountMaxConcurrent));
+      if (persistedMax !== this.maxInflightPerSlot) {
+        const previous = this.maxInflightPerSlot;
+        this.maxInflightPerSlot = persistedMax;
+        for (const slot of this.slots) {
+          if (slot.maxConcurrent === previous) slot.maxConcurrent = persistedMax;
+        }
+      }
+    }
   }
 
   flushStateToDisk(options?: { skipEnvMirror?: boolean }): void {
@@ -525,19 +534,43 @@ export class UpstreamKeyPool {
 
 
   private buildPersistedState(): PersistedPoolState {
+    const defaultMax = this.maxInflightPerSlot;
+    const keyConcurrencyLimits: Record<string, number> = {};
+    const keyWeights: Record<string, number> = {};
+    for (const s of this.slots) {
+      if (s.maxConcurrent !== undefined && s.maxConcurrent !== defaultMax) keyConcurrencyLimits[s.slotId] = s.maxConcurrent;
+      if (s.weight !== undefined && s.weight !== 1) keyWeights[s.slotId] = s.weight;
+    }
     return buildPersistedPoolState({
       slots: this.slots,
       accountGroups: this.accountGroups,
       seenEnvKeyHashes: this.seenEnvKeyHashes,
       migratedFromEnvAt: this.migratedFromEnvAt,
       routing: this.routingSettings,
-
+      accountMaxConcurrent: this.maxInflightPerSlot,
+      keyConcurrencyLimits,
+      keyWeights,
     });
   }
 
-  private persist(opts?: { mirrorToEnv?: boolean }): void {
+  private persist(opts?: { mirrorToEnv?: boolean; syncEnv?: boolean; syncState?: boolean }): void {
     const state = this.buildPersistedState();
     if (this.poolStateWriter) {
+      if (opts?.syncState && opts?.mirrorToEnv !== false) {
+        // High-frequency runtime churn: settle pool-state.json synchronously so an immediate
+        // restart hydrates authoritative state, while `.env` keeps its debounced mirror.
+        this.poolStateWriter.schedule(state, { mirrorToEnv: false });
+        this.poolStateWriter.flushSync(state);
+        return;
+      }
+      if (opts?.syncEnv && opts?.mirrorToEnv !== false) {
+        // Callers that must be visible to an immediate `.env` re-read (cooldown persistence,
+        // admin setting changes) also flush pool-state.json synchronously so a restart in the
+        // same tick hydrates from the authoritative file rather than a stale snapshot.
+        this.poolStateWriter.schedule(state, { mirrorToEnv: true });
+        this.poolStateWriter.flushSync(state);
+        return;
+      }
       this.poolStateWriter.schedule(state, { mirrorToEnv: opts?.mirrorToEnv !== false });
       return;
     }
@@ -554,7 +587,19 @@ export class UpstreamKeyPool {
       this.affinityTable.clearAll();
     });
 
-    this.persist();
+    this.persist({ syncEnv: true });
+  }
+
+  setAccountMaxConcurrent(next: number): void {
+    if (!Number.isInteger(next) || next < 1 || next > 100) {
+      throw new GatewayError("Account concurrency must be between 1 and 100.", 400, "invalid_concurrency");
+    }
+    const previous = this.maxInflightPerSlot;
+    this.maxInflightPerSlot = next;
+    for (const slot of this.slots) {
+      if (slot.maxConcurrent === previous) slot.maxConcurrent = next;
+    }
+    this.persist({ syncEnv: true });
   }
 
   allManagedKeys(): Array<{
@@ -953,6 +998,13 @@ export class UpstreamKeyPool {
   close(): void {
     this.closed = true;
     this.stopTokenSink();
+    try {
+      // Restart tests and graceful shutdown rehydrate immediately after close: settle any
+      // debounced pool-state write and pending `.env` mirror now.
+      this.flushStateToDisk();
+    } catch {
+      // Best-effort; close must not throw.
+    }
     this.notifyCapacity();
   }
 
@@ -1000,12 +1052,15 @@ export class UpstreamKeyPool {
     if (!slot) return;
     slot.rateLimits += 1;
     const now = Date.now();
-    const until = retryAtMs && retryAtMs > now ? retryAtMs : now + this.temporaryLimitCooldownSeconds * 1000;
+    const until = retryAtMs && retryAtMs > now
+      ? retryAtMs
+      : now + (this.routingSettings.temporaryLimitCooldownSeconds ?? 300) * 1000;
     if (until > slot.cooldownUntil) slot.cooldownUntil = until;
     slot.cooldownReason = redactSecrets(reason).slice(0, 160);
     this.affinityTable.evictAllForKey(slot.rawKey);
-    this.persist();
+    this.persist({ syncEnv: true });
     this.notifyCapacity();
+    this.wakeWaitersIfPoolDepleted();
   }
 
   reportAuthFailure(
@@ -1203,14 +1258,26 @@ export class UpstreamKeyPool {
     if (!slot || slot.autoDisabledKind === "auth" || (!slot.enabled && slot.autoDisabledKind !== "quota")) return undefined;
     const revision = slot.quotaRevision;
     return (quota, err) => {
-      const current = this.healthCtx.findSlotByRawKeyOrClientId(rawKey);
-      if (!current || current.quotaRevision !== revision) return;
+      // Identity + revision gate: a slot replaced (`removeKey`/`addKey`) or administratively
+      // changed after this updater was minted must never apply its stale telemetry.
+      if (this.closed || !this.slots.includes(slot) || slot.quotaRevision !== revision) return;
       if (err !== undefined) {
-        current.lastSyncError = err ? err.slice(0, 220) : undefined;
+        slot.lastSyncError = err ? err.slice(0, 220) : undefined;
         return;
       }
       if (!quota) return;
-      this.updateSlotQuotaCache(rawKey, undefined, quota);
+      slot.quota = quota;
+      slot.quotaUpdatedAt = new Date().toISOString();
+      slot.lastSyncError = undefined;
+      slot.quotaRevision = (slot.quotaRevision ?? 0) + 1;
+      // Positive/unknown telemetry does not cancel an actual limit response or re-enable its account.
+      if (quota.premiumApiPool.remainingPercent === 0) {
+        slot.apiPoolExhausted = true;
+        slot.autoPoolExhausted = true;
+        this.reportQuotaExhausted(slot.rawKey, "auto", "Monthly quota exhausted (automatic usage check)", parseResetTime(quota.billingCycleEnd));
+      } else if (slot.enabled && quota.sessionPool.remainingPercent === 0) {
+        this.reportTemporaryLimit(slot.rawKey, parseResetTime(quota.sessionPool.resetAt), "Session usage window exhausted (automatic usage check)");
+      }
     };
   }
 

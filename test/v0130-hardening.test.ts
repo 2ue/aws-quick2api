@@ -7248,6 +7248,9 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
       ALLOW_CLOUD_SANDBOX_TOOLS: "false",
       ENABLE_STANDBY_WS_POOL: "false",
       ENABLE_STREAM_TRACE: "false",
+        // Merge note: `SHOW_THINKING_CONTENT` defaults to false on the feature branch (privacy-first);
+        // this redaction case asserts on the thinking stream, so it opts in explicitly.
+        SHOW_THINKING_CONTENT: "true",
     });
     const gw = createGatewayServer({ config: cfg });
     (gw.engine as unknown as { webSocketFactory?: (url: string) => InstanceType<typeof WsClient> }).webSocketFactory =

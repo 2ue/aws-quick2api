@@ -8,12 +8,24 @@ export interface ModelRoute {
   canonicalModel: string;
   /** AWS Quick catalog id (`quick-*`) resolved for the `/v1/models` catalog and selection. */
   quickId: string;
+  /**
+   * Internal gateway id (`quick-*`, with its own `-think` variant). This is the identity used by
+   * `DISABLED_MODELS`, sub-key allowlists and capability lookups; `canonicalModel` stays the
+   * Claude-style public id advertised by `/v1/models`.
+   */
+  internalId: string;
   agentMode: QuickAgentMode;
   thinkingEffort: QuickThinkingEffort;
   lane?: GatewayLane;
   observedModel?: string;
   /** True when the caller explicitly set an effort (model suffix, bracket param or request body). */
   explicitEffort?: boolean;
+  /**
+   * Claude Code sends `thinking: { type: "adaptive", display: "omitted" }` by default. That is an
+   * implicit promotion, not an explicit request: access control may fall back to the base model
+   * when the `-think` variant is disabled instead of answering 403.
+   */
+  implicitAdaptive?: boolean;
   normalizations: string[];
 }
 
@@ -39,15 +51,17 @@ for (const definition of definitions) {
     for (const effort of ["off", "low", "medium", "high"] as const) aliases.set(`${base}-${effort}`, { definition, effort, explicitSuffix: true });
     if (definition.thinking) {
       aliases.set(`${base}${definition.thinking.suffix}`, { definition, effort: definition.thinking.defaultEffort, thinkVariant: true });
-      aliases.set(`${base}-thinking`, { definition, effort: "high", thinkVariant: true, explicitSuffix: true });
+      // `-thinking` forces `effort: high` on the base model; only `-think` selects the
+      // thinking catalog variant (main-branch semantics, keeps `quick-smart-thinking` on quick-smart).
+      aliases.set(`${base}-thinking`, { definition, effort: "high", explicitSuffix: true });
       aliases.set(`${base}-ultrathink`, { definition, effort: "high", normalized: "ultrathink-to-high", explicitSuffix: true });
       for (const effort of ["low", "medium", "high"] as const) {
         aliases.set(`${base}-think-${effort}`, { definition, effort, thinkVariant: true, explicitSuffix: true });
         aliases.set(`${base}-thinking-${effort}`, { definition, effort, thinkVariant: true, explicitSuffix: true });
       }
     }
-    aliases.set(`${base}-max`, { definition, effort: "high", normalized: "max-to-high", explicitSuffix: true });
-    aliases.set(`${base}-xhigh`, { definition, effort: "high", normalized: "xhigh-to-high", explicitSuffix: true });
+    aliases.set(`${base}-max`, { definition, effort: "max", explicitSuffix: true });
+    aliases.set(`${base}-xhigh`, { definition, effort: "max", explicitSuffix: true });
   }
 }
 aliases.set("quick-balanced-think", { definition: byId.get("claude-sonnet-5-5")!, effort: "medium", thinkVariant: true });
@@ -59,7 +73,20 @@ const OPUS_55_CONDITIONAL_ALIAS_RE =
   /^(?:(?:us|eu|ap|global)\.)?(?:anthropic\.)?(?:claude[-_. ]?)?opus[-_. ]?5[-_. ]?5(?:-\d{8})?$/i;
 
 function modelBase(raw: string): string {
-  return raw.split("[")[0]!.trim().toLowerCase().replace(/\([^)]*\)$/, "").trim();
+  // Strip aggregator/provider prefixes (`[aws]-`, `quick/`, `amazon-quick/`, …) BEFORE any
+  // bracket handling so a leading `[aws]-` is never mistaken for an option bracket.
+  let s = raw.trim().toLowerCase();
+  while (true) {
+    const next = s
+      .replace(/^\[[^\]]+\][-_/]?/i, "")
+      .replace(/^(?:amazon-quick|aws-quick|quick|aws|anthropic|openai)\//i, "")
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
+  // Trailing `[1m]` / `[effort=high]` option bracket and `(max)` parenthesized effort are
+  // modifiers parsed by `resolveModelRoute`, not part of the model name.
+  return s.replace(/\[[^\]]*\]$/, "").replace(/\([^)]*\)$/, "").trim();
 }
 
 export function canonicalModelId(raw: string): string {
@@ -83,10 +110,11 @@ function parseEffort(raw: unknown, field: string, normalizations: string[]): Qui
     case "low": case "minimal": return "low";
     case "medium": case "mid": return "medium";
     case "high": return "high";
-    case "max": case "xhigh": case "ultrathink":
-      normalizations.push(`${field}:${raw.trim().toLowerCase()}-to-high`);
+    case "max": case "xhigh": return "max";
+    case "ultrathink":
+      normalizations.push(`${field}:ultrathink-to-high`);
       return "high";
-    default: throw new GatewayError(`Unsupported ${field}; use off, low, medium or high.`, 400, "invalid_reasoning_effort", field);
+    default: throw new GatewayError(`Unsupported ${field}; use off, low, medium, high or max.`, 400, "invalid_reasoning_effort", field);
   }
 }
 
@@ -109,21 +137,73 @@ function latestUserText(body: Record<string, unknown>): string {
 
 function matchDefinition(baseId: string, opts?: { taskLaneEnabled?: boolean }): AliasHit | undefined {
   const exact = aliases.get(baseId);
+  // Conditional Opus 5.5 alias (main-branch task-lane semantics): with the lane ON, a bare
+  // `claude-opus-5-5` / `claude-opus-5.5-high` style alias targets the experimental task-stream
+  // model instead of the regular smart tier. The `-think` variants stay on the smart tier.
+  if (opts?.taskLaneEnabled) {
+    const bare = baseId.replace(/[-_](off|low|medium|mid|high|xhigh|max|thinking|think)$/i, "");
+    if (OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId) || OPUS_55_CONDITIONAL_ALIAS_RE.test(bare)) {
+      const source = exact;
+      return {
+        definition: byId.get("quick-opus55")!,
+        effort: source?.effort ?? "off",
+        ...(source?.explicitSuffix ? { explicitSuffix: true } : {}),
+      };
+    }
+  }
   if (exact) return exact;
-  if (opts?.taskLaneEnabled && OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId)) {
-    return { definition: byId.get("quick-opus55")!, effort: "off" };
+  // Hyphenated modifier suffixes (`-think`, `-thinking`, `-high`, `-max`, …) are parsed here so
+  // alias families keep working for arbitrary version ids (`claude-opus-4-6-think`).
+  const hyphen = /^(.+?)-(think|thinking|off|none|disabled|low|medium|mid|high|xhigh|max)$/i.exec(baseId);
+  const strippedId = hyphen?.[1];
+  const suffixWord = hyphen?.[2]?.toLowerCase();
+  // `-think` selects the thinking catalog variant; `-thinking` only forces `effort: high`
+  // on the base model (main-branch semantics).
+  const wantsThink = suffixWord === "think";
+  if (strippedId) {
+    const strippedExact = aliases.get(strippedId);
+    if (strippedExact) {
+      if (wantsThink && strippedExact.definition.thinking) {
+        return { definition: strippedExact.definition, effort: "high", thinkVariant: true };
+      }
+      if (!wantsThink) {
+        const effort = suffixWord === "thinking" ? "high" : suffixWord === "disabled" ? "off" : (suffixWord as QuickThinkingEffort);
+        return { definition: strippedExact.definition, effort, explicitSuffix: true, ...(strippedExact.thinkVariant ? { thinkVariant: true } : {}) };
+      }
+    }
   }
   for (const alias of REGEX_MODEL_ALIASES) {
     if (!alias.re.test(baseId)) continue;
-    const wantsThink = /think/i.test(baseId);
-    const defId = wantsThink && alias.thinkDefinitionId ? alias.thinkDefinitionId : alias.definitionId;
+    const regexThink = wantsThink || /think/i.test(baseId);
+    const defId = regexThink && alias.thinkDefinitionId ? alias.thinkDefinitionId : alias.definitionId;
     const definition = byId.get(defId);
     if (!definition) continue;
     return {
       definition,
-      effort: wantsThink && definition.thinking ? "high" : "off",
-      thinkVariant: wantsThink,
+      effort: regexThink && definition.thinking ? "high" : "off",
+      thinkVariant: regexThink,
     };
+  }
+  if (strippedId) {
+    for (const alias of REGEX_MODEL_ALIASES) {
+      if (!alias.re.test(strippedId)) continue;
+      const defId = wantsThink && alias.thinkDefinitionId ? alias.thinkDefinitionId : alias.definitionId;
+      const definition = byId.get(defId);
+      if (!definition) continue;
+      return {
+        definition,
+        effort: wantsThink && definition.thinking ? "high"
+          : suffixWord === "thinking" ? "high"
+            : suffixWord === "disabled" ? "off"
+              : (suffixWord as QuickThinkingEffort) || "off",
+        ...(wantsThink ? { thinkVariant: true } : { explicitSuffix: true }),
+      };
+    }
+  }
+  // Free-form `gpt-max` / `advanced` families (main-branch fuzzy fallback).
+  if (/(?:^|[-_.\/\s])gpt[-_ ]?max(?:$|[-_.\s])|advanced/i.test(baseId)) {
+    const definition = byId.get("quick-advanced");
+    if (definition) return { definition, effort: "high" };
   }
   return undefined;
 }
@@ -141,7 +221,12 @@ export function resolveModelRoute(
   const allowAdvanced = typeof opts === "boolean" ? opts : Boolean(opts.allowAdvanced);
   const taskLaneEnabled = typeof opts === "object" && opts !== null ? Boolean(opts.taskLaneEnabled) : false;
   const raw = requestedModel?.trim() || "quick-balanced";
-  if (!/^[^\[\]]+(?:\[[^\[\]]+\])?$/.test(raw)) throw new GatewayError("Invalid model option syntax.", 400, "invalid_model_option", "model");
+  const preStripped = raw.replace(/^\[[^\]]+\][-_/]?/i, "");
+  if (!preStripped.trim() && /^\[/.test(raw.trim())) {
+    // Prefix-only strings such as `[aws]-` or `quick/` are not real models (404, not 400).
+    throw new GatewayError(`Model '${raw}' was not found.`, 404, "model_not_found", "model");
+  }
+  if (!/^[^\[\]]+(?:\[[^\[\]]+\])?$/.test(preStripped)) throw new GatewayError("Invalid model option syntax.", 400, "invalid_model_option", "model");
   const found = matchDefinition(modelBase(raw), { taskLaneEnabled });
   if (!found) throw new GatewayError(`Model '${raw}' was not found.`, 404, "model_not_found", "model");
   if (found.definition.mode === "advanced" && !allowAdvanced) {
@@ -150,15 +235,39 @@ export function resolveModelRoute(
   const normalizations: string[] = found.normalized ? [found.normalized] : [];
   let effort = found.effort;
   let effortExplicit = Boolean(found.explicitSuffix);
-  const bracket = /\[([^\]]*)\]$/.exec(raw)?.[1];
-  if (bracket) {
+  // `quick-smart-off` pins thinking OFF: request-body enablement must never flip or 403 it.
+  const modelLocksThinkingOff = Boolean(found.explicitSuffix && found.effort === "off");
+  // `quick-balanced(xhigh)` / `claude-opus-5.5(max)`: the parenthesized effort is an explicit
+  // modifier on the model name (main-branch syntax).
+  const parenEffort = /\(([^)]+)\)$/.exec(raw)?.[1];
+  if (parenEffort && !found.explicitSuffix) {
+    effort = parseEffort(parenEffort, "model.effort", normalizations);
     effortExplicit = true;
+  }
+  const bracket = /\[([^\]]*)\]$/.exec(raw)?.[1];
+  let bracketEffortExplicit = false;
+  if (bracket) {
+    let hasEffortOption = false;
     for (const option of bracket.split(",")) {
       const [key, value] = option.split("=").map((s) => s.trim());
-      if (key !== "effort" && key !== "thinking_effort") throw new GatewayError(`Unknown model option '${key}'.`, 400, "invalid_model_option", "model");
+      // `[1m]` / `context=1m` is the Claude Code 1M-context suffix: accepted and ignored here
+      // (the catalog already advertises a 1M window for Quick-native models).
+      if (option === "1m" || option === "1M") continue;
+      if (key === "context" && (value === "1m" || value === "1M")) continue;
+      if (key.toLowerCase() !== "effort" && key.toLowerCase() !== "thinking_effort") throw new GatewayError(`Unknown model option '${key}'.`, 400, "invalid_model_option", "model");
       effort = parseEffort(value, "model.effort", normalizations);
+      hasEffortOption = true;
     }
+    bracketEffortExplicit = hasEffortOption;
+    if (hasEffortOption) effortExplicit = true;
+    else effortExplicit = false;
   }
+  // An effort spelled in the model id (`quick-smart-max`, `quick-smart[effort=max]`, `(max)`) wins
+  // over generic client enablement defaults (`thinking: { type: "adaptive" }`).
+  const modelExplicitEffort = Boolean(found.explicitSuffix || parenEffort || bracketEffortExplicit);
+  // A `-think` model ships thinking ON by default; an explicit `thinking: disabled` simply turns it
+  // off instead of colliding with any effort the request also carries.
+  const modelThinkDefault = Boolean(found.thinkVariant);
   const reasoning = record(body.reasoning);
   const outputConfig = record(body.output_config);
   const thinking = record(body.thinking);
@@ -173,29 +282,48 @@ export function resolveModelRoute(
     ["effort", body.effort], ["reasoning.effort", reasoning?.effort], ["output_config.effort", outputConfig?.effort], ["thinking.effort", thinking?.effort],
   ];
   const explicit = fields.filter(([, value]) => value !== undefined).map(([key, value]) => parseEffort(value, key, normalizations));
-  if (thinking?.budget_tokens !== undefined && thinking.type !== "disabled") {
+  const budgetDisablesThinking = thinking?.budget_tokens === 0;
+  if (thinking?.budget_tokens !== undefined && thinking.type !== "disabled" && !budgetDisablesThinking) {
     const budget = thinking.budget_tokens;
-    if (typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0) throw new GatewayError("thinking.budget_tokens must be positive.", 400, "invalid_reasoning_effort", "thinking.budget_tokens");
-    const approximate = budget < 2048 ? "low" : budget < 8192 ? "medium" : "high";
-    if (!explicit.length) explicit.push(approximate);
+    if (typeof budget !== "number" || !Number.isFinite(budget) || budget < 0) throw new GatewayError("thinking.budget_tokens must be positive.", 400, "invalid_reasoning_effort", "thinking.budget_tokens");
+    // Anthropic effort tiers: >=16384 budget is the `max` tier (main-branch semantics).
+    const approximate = budget < 2048 ? "low" : budget < 8192 ? "medium" : budget < 16384 ? "high" : "max";
+    // A budget hint never overrides an effort spelled in the model id, and never unlocks a
+    // `-off` model (main-branch precedence: model id > request body defaults).
+    if (!explicit.length && !modelLocksThinkingOff && !modelExplicitEffort) explicit.push(approximate);
     normalizations.push("thinking.budget_tokens:approximate");
   }
   if (new Set(explicit).size > 1) throw new GatewayError("Conflicting reasoning effort parameters.", 400, "conflicting_reasoning_effort");
-  if (explicit.length) {
+  if (explicit.length && modelExplicitEffort && effort === "off") {
+    // An explicit OFF spelled in the model id (`quick-smart-off`, `quick-smart[effort=off]`) is a
+    // hard lock: a request-body effort can never re-enable thinking (main "explicit off precedence").
+    normalizations.push("model:effort-precedence");
+  } else if (explicit.length) {
     effort = explicit[0]!;
     effortExplicit = true;
   }
-  const disabled = body.thinking === false || thinking?.type === "disabled" || thinking?.enabled === false || body.enable_thinking === false;
-  const enabled = body.thinking === true || thinking?.type === "enabled" || thinking?.type === "adaptive" || thinking?.enabled === true || body.enable_thinking === true;
-  if (disabled && enabled || disabled && explicit.length && effort !== "off" || enabled && explicit.length && effort === "off") {
+  const disabled = body.thinking === false || thinking?.type === "disabled" || thinking?.enabled === false || body.enable_thinking === false || budgetDisablesThinking;
+  const enabled = !budgetDisablesThinking && (
+    body.thinking === true || thinking?.type === "enabled" || thinking?.type === "adaptive" ||
+    thinking?.enabled === true || body.enable_thinking === true
+  );
+  const implicitAdaptive = Boolean(
+    !disabled && !explicit.length && !found.explicitSuffix && !bracket &&
+    thinking?.type === "adaptive" && thinking?.display === "omitted" &&
+    body.enable_thinking === undefined,
+  );
+  if (
+    (disabled && enabled) ||
+    (!modelLocksThinkingOff && !modelThinkDefault && disabled && explicit.length && effort !== "off")
+  ) {
     throw new GatewayError("Thinking enablement conflicts with reasoning effort.", 400, "conflicting_reasoning_effort");
   }
   if (disabled) {
     effort = "off";
     effortExplicit = true;
-  } else if (enabled && !explicit.length) {
+  } else if (enabled && !explicit.length && !modelLocksThinkingOff && !modelExplicitEffort) {
     effort = "high";
-    effortExplicit = true;
+    effortExplicit = !implicitAdaptive;
   }
   if (!disabled && !explicit.length && !bracket && /\bultrathink\b/i.test(latestUserText(body))) {
     effort = "high";
@@ -211,13 +339,19 @@ export function resolveModelRoute(
   }
   return {
     requestedModel: raw,
-    canonicalModel: found.definition.id,
+    canonicalModel: found.thinkVariant && found.definition.thinking
+      ? `${found.definition.id}${found.definition.thinking.suffix}`
+      : found.definition.id,
     quickId: found.definition.quickId,
+    internalId: found.thinkVariant && found.definition.thinking
+      ? `${found.definition.quickId}${found.definition.thinking.suffix}`
+      : found.definition.quickId,
     agentMode: found.definition.mode,
     thinkingEffort: effort,
     ...(found.definition.lane ? { lane: found.definition.lane } : {}),
     ...(found.definition.observed ? { observedModel: found.definition.observed } : {}),
     ...(effortExplicit ? { explicitEffort: true } : {}),
+    ...(implicitAdaptive ? { implicitAdaptive: true } : {}),
     normalizations,
   };
 }

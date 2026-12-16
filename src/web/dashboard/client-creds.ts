@@ -817,6 +817,22 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         credRowMenuTrigger = null;
       }
     }
+    window.editAccountLimits = async (slotId) => {
+      const slot = poolSlotsCache.find((s) => s.slotId === slotId);
+      if (!slot) return;
+      const maxValue = window.prompt(tr("此账号的最大并发数（1–100）", "Account concurrency (1-100)"), String(slot.maxConcurrent || 2));
+      if (maxValue === null) return;
+      const weightValue = window.prompt(tr("调度权重（1–100）", "Scheduling weight (1-100)"), String(slot.weight || 1));
+      if (weightValue === null) return;
+      const maxConcurrent = Number(maxValue), weight = Number(weightValue);
+      if (![maxConcurrent, weight].every((n) => Number.isInteger(n) && n >= 1 && n <= 100)) return notify(tr("请输入 1–100 的整数", "Enter integers from 1 to 100"), true);
+      try {
+        await api("/v1/admin/keys/" + slotId, { method: "PATCH", body: JSON.stringify({ maxConcurrent, weight }) });
+        await loadConsoleData("");
+        notify(tr("账号并发与权重已保存", "Account limits saved"));
+      } catch (e) { notify(e.message, true); }
+    };
+
     window.toggleCredRowMenu = (btn) => {
       if (!btn) return;
       const slotId = btn.dataset.arg || "";
@@ -843,6 +859,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editLabel" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.label || "") + '">' + esc(tr("编辑备注", "Edit Label")) + '</button>' +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editProxy" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.maskedProxy || "") + '">' + esc(tr("配置出口代理", "Configure Proxy")) + '</button>' +
         '<button type="button" class="act-dd-item" role="menuitem" data-click="editChatAgent" data-arg="' + esc(slot.slotId) + '" data-arg2="' + esc(slot.chatAgentId || "") + '">' + esc(tr("绑定自定义智能体", "Bind Custom Agent")) + '</button>' +
+        '<button type="button" class="act-dd-item" role="menuitem" data-click="editAccountLimits" data-arg="' + esc(slot.slotId) + '" title="' + esc(tr("单账号并发上限与调度权重覆盖（对应 KEY_CONCURRENCY_LIMITS / KEY_WEIGHTS）", "Per-account concurrency and weight override")) + '">' + esc(tr("并发 / 权重", "Limits / weight")) + '</button>' +
         '<div class="act-dd-sep"></div>' +
         '<button type="button" class="act-dd-item danger" role="menuitem" data-click="deleteKey" data-arg="' + esc(slot.slotId) + '">' + esc(slotCat === "account_suspended" ? tr("删除冻结凭证", "Delete Suspended") : tr("移除凭证", "Remove Credential")) + '</button>';
       credRowMenuEl.style.display = "block";

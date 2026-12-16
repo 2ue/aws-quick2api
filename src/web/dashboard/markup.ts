@@ -741,9 +741,9 @@ export const DASHBOARD_MARKUP = `
               <span class="adv-collapse-left">
                 <svg class="adv-collapse-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>
                 <span class="adv-collapse-title">高级调度配置</span>
-                <span class="adv-collapse-count">3 项</span>
+                <span class="adv-collapse-count">7 项</span>
               </span>
-              <span class="adv-collapse-summary" id="advRoutingSummary">按余量分配 · 粘性 3600s · 自动熔断</span>
+              <span class="adv-collapse-summary" id="advRoutingSummary">按余量分配 · 每号并发 2 · 冷却 300s · 自动熔断</span>
             </button>
             <div class="adv-collapse-body" id="advRoutingBody">
               <div class="setting-row">
@@ -794,6 +794,37 @@ export const DASHBOARD_MARKUP = `
                   <p>遇到耗尽或登录过期的账号时无感切换并自动暂停，待额度重置后自动恢复。</p>
                 </div>
                 <label class="switch"><input type="checkbox" id="cfgAutoDisable" aria-label="自动熔断故障账号" /><span class="slider"></span></label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h3>默认每账号并发上限 <code class="env-chip" title="对应 .env 配置项">ACCOUNT_MAX_CONCURRENT</code></h3>
+                  <p>账号池中的默认并发数；单个账号可在凭证页覆盖。达到上限后请求排队等待空位。</p>
+                </div>
+                <input id="cfgAccountMaxConcurrent" type="number" min="1" max="100" value="2" style="width:90px;" aria-label="默认每账号并发上限" />
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h3>请求队列</h3>
+                  <p id="admissionStats">正在读取</p>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h3>临时限额冷却时间（秒） <code class="env-chip" title="对应 .env 配置项">TEMPORARY_LIMIT_COOLDOWN_SECONDS</code></h3>
+                  <p>临时 usage limit 或 429 后自动换号，账号保持启用并在冷却到期后恢复；默认 300 秒，上游明确给出恢复时间时优先使用。</p>
+                </div>
+                <input id="cfgTemporaryCooldown" type="number" min="1" max="86400" step="1" value="300" style="width:110px;" aria-label="临时限额冷却时间" />
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h3>显示思考内容 <code class="env-chip" title="对应 .env 配置项">SHOW_THINKING_CONTENT</code></h3>
+                  <p>默认关闭。只控制是否向客户端返回上游思考内容，不影响思考模式与强度。</p>
+                </div>
+                <label class="switch"><input type="checkbox" id="cfgShowThinkingContent" aria-label="显示思考内容" /><span class="slider"></span></label>
               </div>
             </div>
           </div>
@@ -902,10 +933,15 @@ export const DASHBOARD_MARKUP = `
             <span>JSON 凭证导入（单条 / 批量）</span>
             <span class="oauth-step-tag">支持拖拽 · 自动覆写去重</span>
           </div>
+          <label class="field-lbl" for="batchJsonFormatSelect">JSON 导入格式</label>
+          <select id="batchJsonFormatSelect" style="width:100%;" aria-label="JSON 导入格式">
+            <option value="native" selected>原生 JSON 备份（默认）</option>
+            <option value="yuanzhang">yuanzhang JSON 格式</option>
+          </select>
           <div class="drop-zone" id="batchDropZone">
             <div style="font-size:12px;color:var(--fg-muted);line-height:1.45;min-width:0;">
               <div style="color:var(--fg);font-weight:500;" id="batchFileStatusLabel">拖入或点击上传 JSON 文件（支持多选）</div>
-              <div>支持单条对象、备份数组或裸 OAuth JSON，自动还原备注、分组与独立代理</div>
+              <div id="batchJsonFormatHint">支持单条对象、备份数组或裸 OAuth JSON，自动还原备注、分组与独立代理</div>
             </div>
             <button type="button" class="btn-xs" id="importJsonFileBtn" style="flex-shrink:0;">选择文件</button>
             <input type="file" id="importJsonFileInput" accept=".json,application/json" multiple style="display:none;" />

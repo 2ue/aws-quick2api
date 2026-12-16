@@ -664,6 +664,34 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
       } catch (e) { notify(e.message, true); }
     };
 
+    function batchJsonFormat() {
+      return $("batchJsonFormatSelect") && $("batchJsonFormatSelect").value === "yuanzhang" ? "yuanzhang" : "native";
+    }
+    function updateBatchJsonFormat() {
+      const yuanzhang = batchJsonFormat() === "yuanzhang";
+      $("batchJsonFormatHint").textContent = yuanzhang
+        ? tr("仅按 yuanzhang 格式读取 accounts、session 和 upstream，保留备注与启停状态；重复凭证跳过。", "Read accounts, session and upstream in yuanzhang format. Preserve labels and status; skip duplicate credentials.")
+        : tr("支持「导出 JSON」生成的备份，自动还原备注、独立代理与启停状态", "Restore a native JSON export, including labels, individual proxies and enabled status.");
+      $("modalBatchJsonInput").placeholder = yuanzhang
+        ? '{"accounts":[{"session":{...},"upstream":{"tokens":{...},"client":{...}}}]}'
+        : '[{"apiKey":"oauth:...","label":"Account 1","enabled":true}]';
+    }
+    function resetBatchJsonFormat() {
+      $("batchJsonFormatSelect").value = "native";
+      syncSelectUi($("batchJsonFormatSelect"));
+      updateBatchJsonFormat();
+    }
+    function batchJsonCount(parsed) {
+      const list = batchJsonFormat() === "yuanzhang"
+        ? (parsed && Array.isArray(parsed.accounts) ? parsed.accounts : [])
+        : (Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.credentials) ? parsed.credentials : []));
+      return list.length;
+    }
+    function batchJsonEndpoint() {
+      return batchJsonFormat() === "yuanzhang" ? "/v1/admin/keys/import-yuanzhang-json" : "/v1/admin/keys/import-json";
+    }
+    if ($("batchJsonFormatSelect")) $("batchJsonFormatSelect").onchange = updateBatchJsonFormat;
+
     let activeAddMode = "oauth";
     function switchAddMode(mode) {
       activeAddMode = mode === "curl" || mode === "batch" ? mode : "oauth";
@@ -1047,12 +1075,25 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
       }
       return [];
     }
+    if ($("importJsonFileBtn") && $("importJsonFileInput")) {
+      $("importJsonFileBtn").onclick = (ev) => {
+        ev.stopPropagation();
+        $("importJsonFileInput").click();
+      };
+      $("importJsonFileInput").onchange = async (ev) => {
+        await handleBatchJsonFiles(ev.target.files);
+        $("importJsonFileInput").value = "";
+      };
+    }
+
     const defaultDropLabel = () => tr("拖入或点击上传 JSON 文件（支持多选）", "Drop or click to upload JSON file(s)");
     async function handleBatchJsonFiles(fileList) {
       const files = Array.from(fileList || []).filter(Boolean);
       if (!files.length) return;
       try {
+        const yuanzhang = batchJsonFormat() === "yuanzhang";
         const merged = [];
+        const mergedAccounts = [];
         let singleRawText = "";
         for (const f of files) {
           const text = await f.text();
@@ -1063,16 +1104,20 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
           } catch {
             throw new Error(tr("文件「" + f.name + "」不是有效的 JSON 格式。", "Invalid JSON in file: " + f.name));
           }
-          const items = extractJsonCredItems(parsed);
-          merged.push(...items);
+          if (yuanzhang) {
+            mergedAccounts.push(...(parsed && Array.isArray(parsed.accounts) ? parsed.accounts : []));
+          } else {
+            merged.push(...extractJsonCredItems(parsed));
+          }
         }
         if ($("modalBatchJsonInput")) {
           $("modalBatchJsonInput").value = files.length === 1 && singleRawText
             ? singleRawText
-            : JSON.stringify(merged, null, 2);
+            : JSON.stringify(yuanzhang ? { accounts: mergedAccounts } : merged, null, 2);
         }
-        const countHint = merged.length > 0
-          ? tr("（共识别 " + merged.length + " 条凭证）", " (" + merged.length + " credential(s) detected)")
+        const count = yuanzhang ? mergedAccounts.length : merged.length;
+        const countHint = count > 0
+          ? tr("（共识别 " + count + " 条凭证）", " (" + count + " credential(s) detected)")
           : "";
         if ($("batchFileStatusLabel")) {
           $("batchFileStatusLabel").textContent = files.length === 1
@@ -1084,16 +1129,7 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
         notify(e.message, true);
       }
     }
-    if ($("importJsonFileBtn") && $("importJsonFileInput")) {
-      $("importJsonFileBtn").onclick = (ev) => {
-        ev.stopPropagation();
-        $("importJsonFileInput").click();
-      };
-      $("importJsonFileInput").onchange = async (ev) => {
-        await handleBatchJsonFiles(ev.target.files);
-        $("importJsonFileInput").value = "";
-      };
-    }
+
     if ($("batchDropZone")) {
       const dz = $("batchDropZone");
       dz.addEventListener("click", () => { if ($("importJsonFileInput")) $("importJsonFileInput").click(); });
@@ -1120,31 +1156,6 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
         }
       });
     }
-    if ($("modalBatchJsonInput")) {
-      $("modalBatchJsonInput").addEventListener("input", () => {
-        const raw = $("modalBatchJsonInput").value.trim();
-        const lbl = $("batchFileStatusLabel");
-        if (!lbl) return;
-        if (!raw) {
-          lbl.textContent = defaultDropLabel();
-          return;
-        }
-        try {
-          const parsed = JSON.parse(raw);
-          const items = extractJsonCredItems(parsed);
-          if (items.length > 0) {
-            lbl.textContent = items.length === 1 && !Array.isArray(parsed)
-              ? tr("已识别 1 条凭证（单条 JSON 对象）", "Detected 1 credential (single JSON object)")
-              : tr("已识别 " + items.length + " 条凭证", "Detected " + items.length + " credential(s)");
-          } else {
-            lbl.textContent = tr("JSON 格式有效，但未检测到凭证字段", "Valid JSON, no credential fields detected");
-          }
-        } catch {
-          lbl.textContent = tr("正在编辑 JSON（尚未完整闭合）", "Editing JSON...");
-        }
-      });
-    }
-
     $("confirmAddKeyBtn").onclick = async () => {
       if (activeAddMode === "batch") {
         const batchRaw = $("modalBatchJsonInput") ? $("modalBatchJsonInput").value.trim() : "";
@@ -1160,19 +1171,23 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
           } catch {
             throw new Error(tr("内容不是有效的 JSON 格式。", "Invalid JSON syntax."));
           }
-          const r = await api("/v1/admin/keys/import-json", { method: "POST", body: JSON.stringify(parsed) });
+          const yuanzhang = batchJsonFormat() === "yuanzhang";
+          const r = await api(batchJsonEndpoint(), { method: "POST", body: JSON.stringify(parsed) });
           if ($("modalBatchJsonInput")) $("modalBatchJsonInput").value = "";
           if ($("batchFileStatusLabel")) $("batchFileStatusLabel").textContent = defaultDropLabel();
           closeAddModal();
           const addN = typeof r.added === "number" ? r.added : (r.imported || 0);
           const updN = typeof r.updated === "number" ? r.updated : 0;
-          const importMsg = updN > 0 && addN > 0
-            ? tr("JSON 导入完成：新增 " + addN + " 条，覆盖更新 " + updN + " 条凭证并同步额度。", "JSON import: added " + addN + ", updated " + updN + " credential(s).")
-            : updN > 0
-              ? tr("已覆盖更新 " + updN + " 条已有凭证并同步额度。", "Updated " + updN + " existing credential(s) in place.")
-              : tr("已从 JSON 成功导入 " + addN + " 条凭证并同步额度。", "Imported " + addN + " credential(s) from JSON.");
+          const importMsg = yuanzhang
+            ? tr("已从 JSON 备份成功导入 " + (r.imported || 0) + " 条凭证并同步额度。", "Imported " + (r.imported || 0) + " credential(s) from JSON.") +
+              (r.skipped ? tr(" 跳过 " + r.skipped + " 条重复凭证。", " Skipped " + r.skipped + " duplicate credential(s).") : "")
+            : (updN > 0 && addN > 0
+              ? tr("JSON 导入完成：新增 " + addN + " 条，覆盖更新 " + updN + " 条凭证并同步额度。", "JSON import: added " + addN + ", updated " + updN + " credential(s).")
+              : updN > 0
+                ? tr("已覆盖更新 " + updN + " 条已有凭证并同步额度。", "Updated " + updN + " existing credential(s) in place.")
+                : tr("已从 JSON 成功导入 " + addN + " 条凭证并同步额度。", "Imported " + addN + " credential(s) from JSON."));
           notify(importMsg);
-          await loadConsoleData("");
+          await loadConsoleData(yuanzhang ? "" : "?force=1");
         } catch (e) {
           notify(tr("JSON 导入失败: ", "JSON import failed: ") + e.message, true);
         } finally {
@@ -1376,6 +1391,32 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
           ), true);
         }
       };
+    }
+
+    if ($("modalBatchJsonInput")) {
+      $("modalBatchJsonInput").addEventListener("input", () => {
+        const raw = $("modalBatchJsonInput").value.trim();
+        const lbl = $("batchFileStatusLabel");
+        if (!lbl) return;
+        if (!raw) {
+          lbl.textContent = defaultDropLabel();
+          return;
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          const yz = batchJsonFormat() === "yuanzhang";
+          const count = yz ? batchJsonCount(parsed) : extractJsonCredItems(parsed).length;
+          if (count > 0) {
+            lbl.textContent = !yz && count === 1 && !Array.isArray(parsed)
+              ? tr("已识别 1 条凭证（单条 JSON 对象）", "Detected 1 credential (single JSON object)")
+              : tr("已识别 " + count + " 条凭证", "Detected " + count + " credential(s)");
+          } else {
+            lbl.textContent = tr("JSON 格式有效，但未检测到凭证字段", "Valid JSON, no credential fields detected");
+          }
+        } catch {
+          lbl.textContent = tr("正在编辑 JSON（尚未完整闭合）", "Editing JSON...");
+        }
+      });
     }
 
     let syncAgentTargetSlotIds = [];

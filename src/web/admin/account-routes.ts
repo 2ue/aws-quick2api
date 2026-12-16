@@ -335,7 +335,9 @@ export async function tryHandleAdminAccountRoutes(
         ...(body.group === null || typeof body.group === "string" ? { group: body.group } : {}),
         ...(typeof body.proxyUrl === "string" ? { proxyUrl: body.proxyUrl } : {}),
         ...(typeof body.chatAgentId === "string" ? { chatAgentId: body.chatAgentId } : {}),
-        ...(body.clearCooldown === true ? { clearCooldown: true } : {})
+        ...(body.clearCooldown === true ? { clearCooldown: true } : {}),
+        ...(typeof body.maxConcurrent === "number" ? { maxConcurrent: body.maxConcurrent } : {}),
+        ...(typeof body.weight === "number" ? { weight: body.weight } : {})
       });
       sendJson(res, 200, {
         ok: true,

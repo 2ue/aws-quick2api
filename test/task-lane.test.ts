@@ -666,7 +666,7 @@ describe("task lane thread derivation", () => {
     // 1. Direct resolver checks with taskLaneEnabled=true vs false
     for (const alias of ["claude-opus-5-5", "claude-opus-5.5", "us.anthropic.claude-opus-5-5", "claude-opus-5-5-20260801"]) {
       assert.equal(resolveKnownModelId(alias, { taskLaneEnabled: true }), "quick-opus55", `${alias} must map to quick-opus55 when task lane ON`);
-      assert.equal(resolveKnownModelId(alias, { taskLaneEnabled: false }), "quick-smart", `${alias} must fall back to quick-smart when task lane OFF`);
+      assert.equal(resolveKnownModelId(alias, { taskLaneEnabled: false }), "quick-smart", `${alias} must fall back to the smart tier when task lane OFF`);
       const selOn = resolveModelSelection(alias, {}, undefined, { taskLaneEnabled: true });
       assert.equal(selOn.canonicalId, "quick-opus55");
       assert.equal(selOn.selection.lane, "task");

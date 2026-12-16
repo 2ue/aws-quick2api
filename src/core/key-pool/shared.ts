@@ -220,6 +220,8 @@ export interface PoolRoutingState {
   sessionAffinityTtlMs: number;
   autoDisableExhaustedKeys: boolean;
   incognitoMode: boolean;
+  /** Feature-branch temporary usage-limit cooldown budget (seconds); 1-86400, validated on patch. */
+  temporaryLimitCooldownSeconds?: number;
   taskLaneEnabled: boolean;
   taskLaneStateful: boolean;
   autoEnsureCodingAgent: boolean;
@@ -243,6 +245,9 @@ export type UpstreamKeyPoolConfig = Pick<
   | "keyProxies"
   | "keyAddedAt"
   | "keyAutoDisabled"
+  | "keyCooldowns"
+  | "keyConcurrencyLimits"
+  | "keyWeights"
   | "keyCooldownMs"
   | "lbStrategy"
   | "sessionAffinityEnabled"
@@ -372,7 +377,7 @@ export function toSlotStatus(slot: InternalKeySlot, stickyCounts: Map<string, nu
     ...(slot.autoDisabledReason ? { autoDisabledReason: slot.autoDisabledReason } : {}),
     ...(slot.autoDisabledKind && !slot.enabled ? { autoDisabledKind: slot.autoDisabledKind } : {}),
     ...(resolvedAuthFailureCategory ? { authFailureCategory: resolvedAuthFailureCategory } : {}),
-    ...(slot.autoDisabledKind === "quota" && !slot.enabled && slot.autoResetAtMs
+    ...((slot.autoDisabledKind === "quota" || slot.autoPoolExhausted) && slot.autoResetAtMs
       ? { autoRecoverAt: new Date(slot.autoResetAtMs).toISOString() }
       : {}),
     apiPoolExhausted: slot.apiPoolExhausted,

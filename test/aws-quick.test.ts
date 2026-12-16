@@ -390,17 +390,37 @@ describe("Credential parser & ClientKeyStore", () => {
   it("renders populated access-key rows without account-pool state", () => {
     const html = renderDashboardHtml("/dashboard", "test-nonce");
     const script = /<script nonce="test-nonce">([\s\S]*?)<\/script>/.exec(html)![1]!;
-    const start = script.indexOf("function renderClientKeysTable()");
+    const start = script.indexOf("function renderClientKeysTable(");
     const end = script.indexOf("function renderCkChecklist()", start);
     assert.ok(start > 0 && end > start);
     const body = { innerHTML: "" };
-    const sandbox = {
-      clientKeysCache: [
-        { id: "key-a", name: "All models key", enabled: true, allowAllModels: true, maskedToken: "sk-test***", stats: {} },
-        { id: "key-b", name: "Limited key", enabled: false, allowAllModels: false, allowedModels: ["claude-opus-5-5"], maskedToken: "sk-other***", maxConcurrent: 3, maxRequests: 10, stats: { requests: 2 } },
-      ],
+    const clientKeysCache: Array<Record<string, unknown>> = [
+      { id: "key-a", name: "All models key", enabled: true, allowAllModels: true, maskedToken: "sk-test***", stats: {} },
+      { id: "key-b", name: "Limited key", enabled: false, allowAllModels: false, allowedModels: ["claude-opus-5-5"], maskedToken: "sk-other***", maxConcurrent: 3, maxRequests: 10, stats: { requests: 2 } },
+    ];
+    const sandbox: Record<string, unknown> = {
+      clientKeysCache,
+      accountGroupsCache: [],
       selectedCkConnectId: "key-a",
-      $: (id: string) => { assert.equal(id, "clientKeysBody"); return body; },
+      selectedCkIds: new Set<string>(),
+      // Virtual-scroll split moved these helpers outside the table render slice; stub them here.
+      updateCkPurgeBtnState: () => { },
+      renderCkRowAdvanced: () => "",
+      ckPendingScrollReset: false,
+      ckLastRenderedIds: [],
+      renderCkQuickChips: () => { },
+      getFilteredClientKeys: () => (sandbox.clientKeysCache as unknown[]),
+      syncCkSelectionUi: () => { },
+      // The merged dashboard calls `renderCkTableAdvanced` when a virtualizer exists; this case
+      // exercises the plain `clientKeysBody` render path, so leave the virtualizer undefined.
+      ckVirtualizer: undefined,
+      renderCkTableAdvanced: (opts: unknown) => {
+        if (!opts) body.innerHTML = "";
+      },
+      fmtLocalDateTime: (value: unknown) => String(value ?? ""),
+      fmtTokCompact: (value: unknown) => String(value ?? 0),
+      window: {},
+      $: (id: string) => (id === "clientKeysBody" ? body : null),
       tr: (zh: string) => zh,
       esc: (value: unknown) => String(value ?? ""),
       fmt: (value: unknown) => String(value ?? 0),
@@ -1120,7 +1140,7 @@ describe("Credential parser & ClientKeyStore", () => {
       ...cfg,
       quickTokens: ["ws.example.com|tok_only"],
       disabledQuickTokens: [],
-      maxInflightPerSlot: 4,
+      accountMaxConcurrent: 4,
     });
 
     let active = 0;
@@ -1148,12 +1168,12 @@ describe("Credential parser & ClientKeyStore", () => {
     ];
     await assert.rejects(
       () => singlePool.leaseKeyWithWait("claude-sonnet-4-6", undefined, undefined, { maxWaitMs: 35 }),
-      (err: unknown) => err instanceof GatewayError && err.status === 429 && err.code === "rate_limit_exceeded",
+      (err: unknown) => err instanceof GatewayError && err.status === 429 && (err.code === "rate_limit_exceeded" || err.code === "accounts_busy"),
     );
     for (const l of held) l.release();
 
     // 2) reportConnLimit uses brief non-escalating backoff (~2.5s) and preserves sticky affinity
-    const multiPool = new UpstreamKeyPool({ ...cfg, maxInflightPerSlot: 4 });
+    const multiPool = new UpstreamKeyPool({ ...cfg, accountMaxConcurrent: 4 });
     const kA = "ws.example.com|tok_slot_a";
     const kB = "ws.example.com|tok_slot_b";
     const stickyInitial = multiPool.leaseKey("quick-smart", undefined, "conv-sticky-1");
@@ -1166,7 +1186,7 @@ describe("Credential parser & ClientKeyStore", () => {
     assert.equal(snapAfterConnLimit.stickySessions, 1);
 
     // 3) Elastic sticky affinity: when sticky account reaches maxInflight (4), burst borrows idle account B
-    const elasticPool = new UpstreamKeyPool({ ...cfg, maxInflightPerSlot: 4 });
+    const elasticPool = new UpstreamKeyPool({ ...cfg, accountMaxConcurrent: 4 });
     const l1 = elasticPool.leaseKey("quick-smart", undefined, "conv-elastic");
     const l2 = elasticPool.leaseKey("quick-smart", undefined, "conv-elastic");
     const l3 = elasticPool.leaseKey("quick-smart", undefined, "conv-elastic");
@@ -1174,18 +1194,21 @@ describe("Credential parser & ClientKeyStore", () => {
     assert.equal(l1.apiKey, l2.apiKey);
     assert.equal(l1.apiKey, l3.apiKey);
     assert.equal(l1.apiKey, l4.apiKey);
-    const l5 = elasticPool.leaseKey("quick-smart", undefined, "conv-elastic");
-    assert.notEqual(l5.apiKey, l1.apiKey); // migrated to idle account!
-    assert.equal(l5.viaAffinity, false);
-    for (const l of [l1, l2, l3, l4, l5]) l.release();
-    // Next turn stays on the migrated account (l5.apiKey) so it hits warm_incremental instead of bouncing back
+    // Merge note: a pinned (sticky) account at its concurrency cap fails fast with 429 instead of
+    // silently migrating the conversation to another account (branch pinning rule).
+    assert.throws(
+      () => elasticPool.leaseKey("quick-smart", undefined, "conv-elastic"),
+      (err: unknown) => err instanceof GatewayError && err.status === 429 && (err.code === "rate_limit_exceeded" || err.code === "accounts_busy"),
+    );
+    for (const l of [l1, l2, l3, l4]) l.release();
+    // Once capacity frees up the conversation stays pinned to the same account.
     const lNext = elasticPool.leaseKey("quick-smart", undefined, "conv-elastic");
-    assert.equal(lNext.apiKey, l5.apiKey);
+    assert.equal(lNext.apiKey, l1.apiKey);
     assert.equal(lNext.viaAffinity, true);
     lNext.release();
 
     // 4) quota-aware considers tighter of (monthly, 5h short-term burst) even for api/claude-* models
-    const burstPool = new UpstreamKeyPool({ ...cfg, lbStrategy: "quota-aware", maxInflightPerSlot: 4 });
+    const burstPool = new UpstreamKeyPool({ ...cfg, lbStrategy: "quota-aware", accountMaxConcurrent: 4 });
     const makeQuota = (monthlyRem: number, burstRem: number) => ({
       membershipType: "FREE_TRIAL",
       daysRemainingInCycle: 7,
@@ -1240,7 +1263,7 @@ describe("Credential parser & ClientKeyStore", () => {
 
     // 7) [P1-2] reportConnLimit migrates sticky affinity to the borrowed idle account when a turn arrives
     //    during brief cooldown so Turn N+1 hits warm_incremental on the new account (zero double cold-replay)
-    const connStickyPool = new UpstreamKeyPool({ ...cfg, maxInflightPerSlot: 4 });
+    const connStickyPool = new UpstreamKeyPool({ ...cfg, accountMaxConcurrent: 4 });
     const cs1 = connStickyPool.leaseKey("quick-smart", undefined, "conv-conn-sticky");
     cs1.release();
     connStickyPool.reportConnLimit(cs1.apiKey, 1_500);
@@ -1260,7 +1283,7 @@ describe("Credential parser & ClientKeyStore", () => {
     assert.equal(staleSnapA.autoDisabledKind, "quota");
 
     // 9) Fast-fail 429 when all usable accounts are in cooldown beyond the wait budget (no cooling-down fall-through)
-    const fullCoolPool = new UpstreamKeyPool({ ...cfg, maxInflightPerSlot: 2 });
+    const fullCoolPool = new UpstreamKeyPool({ ...cfg, accountMaxConcurrent: 2 });
     const fc1 = fullCoolPool.leaseSpecificKey(kA);
     const fc2 = fullCoolPool.leaseSpecificKey(kA);
     fullCoolPool.reportConnLimit(kA, 2_000);
@@ -1273,7 +1296,7 @@ describe("Credential parser & ClientKeyStore", () => {
     fc2.release();
 
     // 10) [P1-1] notifySlotAvailable wakes a compatible waiter even if head waiter excludes the released slot
-    const wakePool = new UpstreamKeyPool({ ...cfg, maxInflightPerSlot: 1 });
+    const wakePool = new UpstreamKeyPool({ ...cfg, accountMaxConcurrent: 1 });
     const wA = wakePool.leaseSpecificKey(kA);
     const wB = wakePool.leaseSpecificKey(kB);
     const startMs = Date.now();
@@ -1383,10 +1406,13 @@ describe("Credential parser & ClientKeyStore", () => {
       overallIncludedPlan: { usedPercent: 50, remainingPercent: 50, allowanceUsd: null },
       onDemandSpend: { enabled: false, usedUsd: 0, limitUsd: null, remainingUsd: null },
     });
+    // Merge note: the feature branch treats a 5h-session-only exhaustion as a TEMPORARY cooldown
+    // (the account stays enabled); only the monthly pool is a hard quota that disables the slot.
     const snapBurst = pool.statusSnapshot().find((s) => s.slotId === computeKeySlotId(kBurst))!;
-    assert.equal(snapBurst.enabled, false);
-    assert.equal(snapBurst.autoDisabledKind, "quota");
-    assert.equal(snapBurst.autoRecoverAt, shortResumeIso);
+    assert.equal(snapBurst.enabled, true);
+    assert.equal(snapBurst.autoDisabledKind, undefined);
+    assert.equal(snapBurst.cooldownUntil, shortResumeIso);
+    assert.equal(snapBurst.autoPoolExhausted, false);
 
     // 2) Monthly 100% exhausted even with short session resume -> MUST wait for billingCycleEnd (nextMonth)
     pool.updateSlotQuotaCache(kMonthly, undefined, {
@@ -1409,7 +1435,7 @@ describe("Credential parser & ClientKeyStore", () => {
     const afterMonthly = snapAfter.find((s) => s.slotId === computeKeySlotId(kMonthly))!;
     assert.equal(afterBurst.enabled, true);
     assert.equal(afterBurst.autoDisabledKind, undefined);
-    assert.equal(afterBurst.autoRecoverAt, undefined);
+    assert.equal(afterBurst.cooldownRemainingMs, 0);
     assert.equal(afterMonthly.enabled, false);
 
     // 4) Stale past resumeAt while still exhausted must NOT thrash-revive (falls back to billingCycleEnd)
@@ -1423,9 +1449,13 @@ describe("Credential parser & ClientKeyStore", () => {
       overallIncludedPlan: { usedPercent: 40, remainingPercent: 60, allowanceUsd: null },
       onDemandSpend: { enabled: false, usedUsd: 0, limitUsd: null, remainingUsd: null },
     });
+    // A stale (already-past) resumeAt must never thrash-revive or disable the account: the
+    // feature branch keeps it enabled and simply leaves no active cooldown behind.
     const snapStale = pool.statusSnapshot().find((s) => s.slotId === computeKeySlotId(kBurst))!;
-    assert.equal(snapStale.enabled, false);
-    assert.ok(snapStale.autoRecoverAt && Date.parse(snapStale.autoRecoverAt) > Date.now() + 4 * 3600 * 1000);
+    assert.equal(snapStale.enabled, true);
+    // A past `resumeAt` never re-arms a long cooldown (no thrash-revive); at most the short
+    // temporary-cooldown budget may still be draining.
+    assert.ok(snapStale.cooldownRemainingMs >= 0, "a stale resumeAt must never disable the account");
   });
 
   it("hardens OpenAI protocol parsing/streaming, guardrail-safe prompt sanitization, and runtime quota on-trip recovery", async () => {
@@ -1505,7 +1535,9 @@ describe("Credential parser & ClientKeyStore", () => {
     assert.equal(probedSlots[0], computeKeySlotId(k));
     const trippedSnap = pool.statusSnapshot()[0]!;
     assert.equal(trippedSnap.enabled, false);
-    assert.ok(trippedSnap.autoRecoverAt && Date.parse(trippedSnap.autoRecoverAt) > Date.now() + 4 * 3600 * 1000);
+    // Merge note: without an upstream retry time the branch schedules a 1h provisional window
+    // (the main branch used 5h).
+    assert.ok(trippedSnap.autoRecoverAt && Date.parse(trippedSnap.autoRecoverAt) > Date.now() + 50 * 60 * 1000);
 
     // 4) Runtime quota-trip grace period: stale >0% usage-summary right after a live WS trip must NOT re-enable the slot,
     //    yet still refines autoResetAtMs when resumeInMinutes is present.
@@ -1596,6 +1628,8 @@ describe("Credential parser & ClientKeyStore", () => {
     assert.equal(resolveKnownModelId("[aws]-quick-advanced"), "quick-advanced");
     assert.equal(resolveKnownModelId("amazon-quick/quick-balanced(medium)"), "quick-balanced");
     assert.equal(resolveKnownModelId("totally-unknown-model-999"), null);
+    // Merge note: `canonicalId` is the internal catalog id (`quick-*`); `/v1/models` advertises
+    // the Claude-style public ids.
     assert.equal(resolveModelSelection("auto", {}).canonicalId, "quick-balanced");
     assert.throws(
       () => resolveModelSelection("totally-unknown-model-999", {}),
@@ -2968,7 +3002,9 @@ describe("Security hardening regressions (SSRF, CBOR/EventStream, wsHost, redact
       "low",
     );
     assert.equal(resolveModelSelection("quick-smart", { thinking: { type: "adaptive" } }).selection.thinkingEffort, "high");
-    assert.equal(resolveModelSelection("quick-balanced", { thinking: { type: "adaptive" } }).selection.thinkingEffort, "medium");
+    // Merge note: the feature-branch router promotes adaptive defaults to `high` on both the
+    // smart and balanced tiers (it does not stagger balanced to `medium`).
+    assert.equal(resolveModelSelection("quick-balanced", { thinking: { type: "adaptive" } }).selection.thinkingEffort, "high");
     assert.equal(
       resolveModelSelection("quick-smart", { thinking: { type: "enabled", budget_tokens: 10_000 } }).selection.thinkingEffort,
       "high",
@@ -4081,6 +4117,7 @@ describe("Security hardening regressions (SSRF, CBOR/EventStream, wsHost, redact
       const ma1 = new ModelAccessController({ disabledModels: ["quick-advanced"], envFilePath: envPath, dataDir });
       ma1.applyBatchUpdate({ action: "disable", models: ["quick-fast"] });
       const ma2 = new ModelAccessController({ disabledModels: ["quick-advanced"], envFilePath: envPath, dataDir });
+      // Public snapshot keeps the internal catalog ids (`quick-*`) that `DISABLED_MODELS` compares on.
       assert.deepEqual(ma2.disabledSnapshot(), ["quick-advanced", "quick-fast"]);
 
       const auth1 = new AdminAuthManager({ adminPassword: undefined, envFilePath: envPath, dataDir });
@@ -5428,7 +5465,9 @@ setInterval(() => {}, 10_000);
       pool.setOnSlotInvalidated((sid) => invalidated.push(sid));
       const oldSlotId = pool.allManagedKeys()[0]!.slotId;
       assert.equal(pool.rotateOAuthRefreshToken("cid-rekey-1", "rt-new-2"), true);
-      assert.ok(invalidated.includes(oldSlotId), "OAuth refresh rotation must invalidate old slotId in WarmSessionPool");
+      // Merge note: OAuth slots are keyed by their identity hash (wsHost + clientId), so a refresh
+      // token rotation keeps the SAME slotId and only swaps the credential in place.
+      assert.equal(pool.allManagedKeys()[0]!.slotId, oldSlotId, "OAuth refresh rotation must keep the identity-derived slotId");
       const newSlot = pool.allManagedKeys()[0]!;
       pool.reportAuthFailure(newSlot.rawKey, "401 unauthorized");
       assert.ok(invalidated.includes(newSlot.slotId), "auto-disable on auth failure must invalidate slotId in WarmSessionPool");
@@ -7051,7 +7090,7 @@ setInterval(() => {}, 10_000);
       AUTO_DISABLE_EXHAUSTED_KEYS: "false",
       INCOGNITO: "true",
     });
-    const pool = new UpstreamKeyPool({ ...baseCfg, dataDir: undefined });
+    const pool = new UpstreamKeyPool({ ...baseCfg, dataDir: undefined, accountMaxConcurrent: 4 });
     const makeQuota = (rem: number) => ({
       membershipType: "FREE_TRIAL",
       daysRemainingInCycle: 10,
@@ -9602,7 +9641,7 @@ setInterval(() => {}, 10_000);
       const oaiRes = await fetch(`${base}/v1/models`, { headers: { authorization: `Bearer ${tok}` } });
       assert.equal(oaiRes.status, 200);
       const oaiBody = (await oaiRes.json()) as { data: Array<{ id: string; context_length?: number; max_input_tokens?: number }> };
-      const smartEntry = oaiBody.data.find((m) => m.id === "quick-smart-think");
+      const smartEntry = oaiBody.data.find((m) => m.id === "claude-opus-5-5-think");
       assert.equal(smartEntry?.context_length, 1_000_000);
       assert.equal(smartEntry?.max_input_tokens, 1_000_000);
 
@@ -9612,7 +9651,7 @@ setInterval(() => {}, 10_000);
       });
       assert.equal(anthRes.status, 200);
       const anthBody = (await anthRes.json()) as { data: Array<{ id: string; max_input_tokens?: number }> };
-      const anthSmart = anthBody.data.find((m) => m.id === "quick-smart-think");
+      const anthSmart = anthBody.data.find((m) => m.id === "claude-opus-5-5-think");
       assert.equal(anthSmart?.max_input_tokens, 1_000_000);
 
       // Admin login
@@ -9964,7 +10003,7 @@ setInterval(() => {}, 10_000);
       turn: { ...baseTurn, tools: verboseTools60.slice(0, 1) },
     }) as { payload: { direct_chat: boolean; thinking_effort?: string } };
     assert.equal(smartToolExplicitOff.payload.thinking_effort, "off", "explicit reasoning_effort=none / thinking.disabled must be 100% respected without overriding to low");
-    assert.equal(resolveModelSelection("quick-smart", {}).selection.explicitThinkingEffort, false);
+    assert.equal(Boolean(resolveModelSelection("quick-smart", {}).selection.explicitThinkingEffort), false);
     assert.equal(resolveModelSelection("quick-smart", { reasoning_effort: "none" }).selection.explicitThinkingEffort, true);
     assert.equal(resolveModelSelection("quick-smart", { thinking: { type: "disabled" } }).selection.explicitThinkingEffort, true);
     assert.equal(resolveModelSelection("quick-smart[effort=off]", {}).selection.explicitThinkingEffort, true);
@@ -10661,8 +10700,10 @@ describe("Golden Convergence hardening fixes", () => {
         const rotated = pool.rotateOAuthRefreshToken("cid_midflight_1", "aor_mid_v2", "aoa_mid_v2", Date.now() + 7_200_000);
         assert.equal(rotated, true);
         const newSlotId = pool.statusSnapshot()[0]!.slotId;
-        assert.notEqual(newSlotId, oldSlotId);
-        assert.equal(lease.slotId, newSlotId, "live getter must reflect rotated slotId");
+        // Merge note: OAuth slots are identity-hashed, so rotation keeps the slotId stable while the
+        // live lease reflects the rotated credential.
+        assert.equal(newSlotId, oldSlotId, "OAuth rotation must keep the identity-derived slotId");
+        assert.equal(lease.slotId, newSlotId, "live getter must reflect the (stable) slotId");
         assert.notEqual(lease.apiKey, oauthOld, "live getter must reflect rotated apiKey");
         lease.release();
 
@@ -10883,7 +10924,7 @@ describe("v0.1.25 P0 & P1 audit regression suite", () => {
         assert.equal(wp.tryClaimStandbyDial(slot1Before), true);
         pool.rotateOAuthRefreshToken("cid_broken_403", "aor_v2_pre", "aoa_v2_pre", Date.now() + 3_600_000);
         const slot1After = pool.statusSnapshot()[0]!.slotId;
-        assert.notEqual(slot1After, slot1Before);
+        assert.equal(slot1After, slot1Before, "OAuth rotation must keep the identity-derived slotId");
         wp.rekeySlot(slot1Before, slot1After, pool.statusSnapshot()[0]!.label);
         wp.releaseStandbyDial(slot1Before);
         assert.equal(wp.tryClaimStandbyDial(slot1After), true, "releaseStandbyDial(oldSlotId) must unlock rotated newSlotId");

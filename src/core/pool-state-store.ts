@@ -6,6 +6,7 @@ import { mirrorPoolConfigToEnvFileAsync, mirrorPoolConfigToEnvFileSyncBestEffort
 import {
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
+  type AccountCooldownState,
   type AutoDisabledState,
   type LbStrategy,
   type RoutedModelThinkingMode,
@@ -41,6 +42,14 @@ export interface PersistedPoolState {
   keyChatAgentAutoManaged?: Record<string, boolean>;
   keyAddedAt: Record<string, number>;
   keyAutoDisabled: Record<string, AutoDisabledState>;
+  /** Feature-branch temporary cooldowns still in the future at persist time (empty after expiry). */
+  keyCooldowns?: Record<string, AccountCooldownState>;
+  /** Feature-branch live admin setting for the temporary usage-limit cooldown budget. */
+  temporaryLimitCooldownSeconds?: number;
+  /** Default per-account concurrency and per-slot overrides/weights (branch merge). */
+  accountMaxConcurrent?: number;
+  keyConcurrencyLimits?: Record<string, number>;
+  keyWeights?: Record<string, number>;
   lbStrategy: LbStrategy;
   sessionAffinityEnabled: boolean;
   sessionAffinityTtlMs: number;
@@ -124,8 +133,24 @@ function sanitizeAutoDisabledRecord(raw: unknown): Record<string, AutoDisabledSt
   return out;
 }
 
-function sanitizeStringArray(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
+function sanitizeKeyCooldownsRecord(
+  raw: unknown,
+): { keyCooldowns?: Record<string, AccountCooldownState> } {
+  if (!isPlainRecord(raw)) return {};
+  const out: Record<string, AccountCooldownState> = Object.create(null);
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (!isPlainRecord(v)) continue;
+    const untilMs = typeof v.untilMs === "number" && Number.isFinite(v.untilMs) && v.untilMs > 0
+      ? Math.floor(v.untilMs)
+      : undefined;
+    if (untilMs === undefined) continue;
+    out[k] = { untilMs, reason: typeof v.reason === "string" ? v.reason.slice(0, 160) : "Temporary usage limit" };
+  }
+  return { keyCooldowns: out };
+}
+
+function sanitizeStringArray(raw: unknown): string[] {  if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of raw) {
@@ -181,6 +206,18 @@ export function loadPoolStateDetailed(stateFilePath: string): PoolStateLoadResul
           : {}),
         keyAddedAt: sanitizeNumberRecord(parsed.keyAddedAt),
         keyAutoDisabled: sanitizeAutoDisabledRecord(parsed.keyAutoDisabled),
+        ...sanitizeKeyCooldownsRecord(parsed.keyCooldowns),
+        ...(typeof parsed.temporaryLimitCooldownSeconds === "number" &&
+          Number.isFinite(parsed.temporaryLimitCooldownSeconds) &&
+          parsed.temporaryLimitCooldownSeconds >= 1 &&
+          parsed.temporaryLimitCooldownSeconds <= 86400
+          ? { temporaryLimitCooldownSeconds: Math.floor(parsed.temporaryLimitCooldownSeconds) }
+          : {}),
+        ...(typeof parsed.accountMaxConcurrent === "number" && Number.isInteger(parsed.accountMaxConcurrent) && parsed.accountMaxConcurrent >= 1 && parsed.accountMaxConcurrent <= 100
+          ? { accountMaxConcurrent: parsed.accountMaxConcurrent }
+          : {}),
+        ...(isPlainRecord(parsed.keyConcurrencyLimits) ? { keyConcurrencyLimits: sanitizeNumberRecord(parsed.keyConcurrencyLimits) } : {}),
+        ...(isPlainRecord(parsed.keyWeights) ? { keyWeights: sanitizeNumberRecord(parsed.keyWeights) } : {}),
         lbStrategy,
         sessionAffinityEnabled: typeof parsed.sessionAffinityEnabled === "boolean" ? parsed.sessionAffinityEnabled : true,
         sessionAffinityTtlMs:

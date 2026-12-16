@@ -1071,7 +1071,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         $("ckStatusFilter").value = key || "all";
         if (typeof syncSelectUi === "function") syncSelectUi($("ckStatusFilter"));
       }
-      renderClientKeysTable({ resetScroll: true });
+      ckPendingScrollReset = true;
+      renderClientKeysTable();
     };
 
     function getFilteredClientKeys() {
@@ -1133,7 +1134,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       }
     }
 
-    function renderClientKeysTable(opts) {
+    let ckPendingScrollReset = false;
+    function renderCkTableAdvanced(opts) {
       updateCkPurgeBtnState();
       renderCkQuickChips();
       const kw = ($("ckSearchInput") ? $("ckSearchInput").value : "").trim();
@@ -1244,6 +1246,74 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       ckVirtualizer.setData(filtered, renderRow, emptyHtml, opts);
     }
 
+    function renderClientKeysTable() {
+      if (typeof ckVirtualizer !== "undefined" && ckVirtualizer) {
+        renderCkTableAdvanced({ resetScroll: ckPendingScrollReset });
+        ckPendingScrollReset = false;
+        return;
+      }
+      const body = $("clientKeysBody");
+      if (!body) return;
+      body.innerHTML = clientKeysCache.length ? clientKeysCache.map((k) => {
+        const st = k.stats || {};
+        const scopeHtml = k.allowAllModels
+          ? '<span class="pill pill-ok">' + esc(tr("跟随全局已启用模型 (不限)", "All enabled models")) + '</span>'
+          : ('<div><span class="pill pill-warn">' + esc(tr("仅限指定 " + (k.allowedModels || []).length + " 个模型", (k.allowedModels || []).length + " models allowed")) + '</span>' +
+             '<div class="mono" style="font-size:11px;color:var(--fg-muted);margin-top:3px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc((k.allowedModels || []).join(", ")) + '">' +
+               esc((k.allowedModels || []).join(", ")) +
+             '</div></div>');
+        const reqLimitStr = k.maxRequests != null
+          ? (tr('已用 ', 'Used ') + fmt(st.requests) + ' / ' + fmt(k.maxRequests) + tr(' 次', ' reqs'))
+          : (tr('已用 ', 'Used ') + fmt(st.requests) + tr(' 次 (无上限)', ' reqs (unlimited)'));
+        const expStr = k.expiresAt
+          ? (k.isExpired ? (tr('已于 ', 'Expired ') + new Date(k.expiresAt).toLocaleString() + tr(' 过期', '')) : (tr('至 ', 'Until ') + new Date(k.expiresAt).toLocaleString()))
+          : tr('永不过期', 'Never expires');
+        const limitHtml = '<div style="color:' + ((k.isExpired || k.isQuotaExhausted) ? 'var(--err)' : 'var(--fg)') + ';font-size:12px;">' +
+          '<div style="font-size:11px;color:var(--fg-muted);">' + esc(tr('并发 ', 'Concurrency ')) + (k.maxConcurrent != null ? esc(k.maxConcurrent) : esc(tr('不限', 'Unlimited'))) + '</div>' +
+          '<div class="mono">' + esc(reqLimitStr) + (k.isQuotaExhausted ? ' <span class="pill pill-err">' + esc(tr('次数耗尽', 'Exhausted')) + '</span>' : '') + '</div>' +
+          '<div style="font-size:11px;color:' + (k.isExpired ? 'var(--err)' : 'var(--fg-muted)') + ';">' + esc(expStr) + '</div>' +
+        '</div>';
+        const lastTime = st.lastUsedAt ? new Date(st.lastUsedAt).toLocaleString() : tr("尚未使用", "Never used");
+        const isPicked = k.id === selectedCkConnectId;
+        const rowCls = [(!k.enabled || k.isExpired || k.isQuotaExhausted) ? 'row-disabled' : '', isPicked ? 'row-picked' : ''].filter(Boolean).join(' ');
+        return '<tr class="' + rowCls + '">' +
+          '<td><input type="checkbox" ' + ((typeof selectedCkIds !== "undefined" && selectedCkIds.has(k.id)) ? "checked" : "") + ' data-change="toggleCkSelect" data-arg="' + esc(k.id) + '" /></td>' +
+          '<td><label class="switch"><input type="checkbox" ' + (k.enabled ? 'checked' : '') + ' data-change="toggleCkEnabled" data-arg="' + esc(k.id) + '" /><span class="slider"></span></label></td>' +
+          '<td style="font-weight:500;">' + esc(k.name) + (isPicked ? ' <span class="pill pill-ok" style="margin-left:4px;font-size:10px;">' + esc(tr('当前接入', 'Active')) + '</span>' : '') + '</td>' +
+          '<td><span class="mono" style="cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px;" title="' + esc(tr('点击在下方回显真实接入示例', 'Click to load real connect snippets below')) + '" data-click="selectCkForConnect" data-arg="' + esc(k.id) + '">' + esc(k.maskedToken) + '</span> <button class="btn-xs" style="margin-left:4px;" data-click="copyCkToken" data-arg="' + esc(k.id) + '">' + esc(tr('复制', 'Copy')) + '</button></td>' +
+          '<td>' + scopeHtml + '</td>' +
+          '<td>' + limitHtml + '</td>' +
+          '<td class="num-col mono" style="font-size:11.5px;"><div>' + esc(tr('入 ', 'In ')) + fmtTok(st.inputTokens) + esc(tr(' / 出 ', ' / Out ')) + fmtTok(st.outputTokens) + '</div><div style="color:var(--fg-muted);">' + esc(lastTime) + '</div></td>' +
+          '<td class="ops-cell"><div class="ops-stack">' +
+            '<button class="btn-xs" data-click="selectCkForConnect" data-arg="' + esc(k.id) + '">' + esc(tr('接入', 'Connect')) + '</button>' +
+            '<button class="btn-xs" data-click="openEditCkModal" data-arg="' + esc(k.id) + '">' + esc(tr('编辑', 'Edit')) + '</button>' +
+            (k.maxRequests != null && st.requests > 0 ? '<button class="btn-xs" data-click="resetCkUsedCount" data-arg="' + esc(k.id) + '">' + esc(tr('重置次数', 'Reset')) + '</button>' : '') +
+            '<button class="btn-xs btn-danger" data-click="deleteCk" data-arg="' + esc(k.id) + '">' + esc(tr('删除', 'Delete')) + '</button>' +
+          '</div></td>' +
+        '</tr>';
+      }).join("") : '<tr><td colspan="8" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("暂无网关密钥", "No sub-keys")) + '</td></tr>';
+    }
+
+    function renderCkChecklist() {
+      const kw = $("ckModelSearch").value.trim().toLowerCase();
+      const list = modelsCatalogCache.filter((m) =>
+        !kw || m.id.toLowerCase().includes(kw) || (m.displayName || "").toLowerCase().includes(kw)
+      );
+      $("ckPickedCountLabel").textContent = tr("已选 ", "Picked ") + ckPickedModels.size + " / " + modelsCatalogCache.length;
+
+      $("ckModelsChecklist").innerHTML = list.length ? list.map((m) => {
+        const isChecked = ckPickedModels.has(m.id);
+        const checkedAttr = isChecked ? "checked" : "";
+        return '<label class="ck-card ' + (isChecked ? 'picked' : '') + '">' +
+          '<input type="checkbox" style="flex-shrink:0;" ' + checkedAttr + ' data-change="onCkModelTick" data-arg="' + esc(m.id) + '" />' +
+          '<div class="ck-card-info">' +
+            '<div class="ck-card-id mono" title="' + esc(m.id) + '">' + esc(m.id) + '</div>' +
+            '<div class="ck-card-name" title="' + esc(m.displayName) + '">' + esc(m.displayName) + '</div>' +
+          '</div>' +
+        '</label>';
+      }).join("") : '<div style="grid-column:1/-1;color:var(--fg-muted);padding:16px;text-align:center;font-size:12px;">' + esc(tr("无匹配模型", "No matching models")) + '</div>';
+    }
+
     window.toggleCkSelect = (id, checked) => {
       if (checked) selectedCkIds.add(id);
       else selectedCkIds.delete(id);
@@ -1305,18 +1375,21 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     if ($("ckBatchDisableBtn")) $("ckBatchDisableBtn").onclick = () => void runCkBatchAction("disable");
     if ($("ckBatchDeleteBtn")) $("ckBatchDeleteBtn").onclick = () => void runCkBatchAction("delete");
 
-    if ($("ckSearchInput")) $("ckSearchInput").oninput = debounceFn(() => renderClientKeysTable({ resetScroll: true }), 120);
+    if ($("ckSearchInput")) $("ckSearchInput").oninput = debounceFn(() => { ckPendingScrollReset = true; renderClientKeysTable(); }, 120);
     if ($("ckGroupFilter")) $("ckGroupFilter").onchange = () => {
       if (typeof syncSelectUi === "function") syncSelectUi($("ckGroupFilter"));
-      renderClientKeysTable({ resetScroll: true });
+      ckPendingScrollReset = true;
+      renderClientKeysTable();
     };
     if ($("ckStatusFilter")) $("ckStatusFilter").onchange = () => {
       if (typeof syncSelectUi === "function") syncSelectUi($("ckStatusFilter"));
-      renderClientKeysTable({ resetScroll: true });
+      ckPendingScrollReset = true;
+      renderClientKeysTable();
     };
     if ($("ckSortFilter")) $("ckSortFilter").onchange = () => {
       if (typeof syncSelectUi === "function") syncSelectUi($("ckSortFilter"));
-      renderClientKeysTable({ resetScroll: true });
+      ckPendingScrollReset = true;
+      renderClientKeysTable();
     };
     if ($("ckResetFiltersBtn")) {
       $("ckResetFiltersBtn").onclick = () => {
@@ -1324,7 +1397,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         if ($("ckGroupFilter")) { $("ckGroupFilter").value = "all"; syncSelectUi($("ckGroupFilter")); }
         if ($("ckStatusFilter")) { $("ckStatusFilter").value = "all"; syncSelectUi($("ckStatusFilter")); }
         if ($("ckSortFilter")) { $("ckSortFilter").value = "default"; syncSelectUi($("ckSortFilter")); }
-        renderClientKeysTable({ resetScroll: true });
+        ckPendingScrollReset = true;
+      renderClientKeysTable();
       };
     }
     if ($("ckPurgeExpiredBtn")) {
@@ -1351,26 +1425,6 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           updateCkPurgeBtnState();
         }
       };
-    }
-
-    function renderCkChecklist() {
-      const kw = $("ckModelSearch").value.trim().toLowerCase();
-      const list = modelsCatalogCache.filter((m) =>
-        !kw || m.id.toLowerCase().includes(kw) || (m.displayName || "").toLowerCase().includes(kw)
-      );
-      $("ckPickedCountLabel").textContent = tr("已选 ", "Picked ") + ckPickedModels.size + " / " + modelsCatalogCache.length;
-
-      $("ckModelsChecklist").innerHTML = list.length ? list.map((m) => {
-        const isChecked = ckPickedModels.has(m.id);
-        const checkedAttr = isChecked ? "checked" : "";
-        return '<label class="ck-card ' + (isChecked ? 'picked' : '') + '">' +
-          '<input type="checkbox" style="flex-shrink:0;" ' + checkedAttr + ' data-change="onCkModelTick" data-arg="' + esc(m.id) + '" />' +
-          '<div class="ck-card-info">' +
-            '<div class="ck-card-id mono" title="' + esc(m.id) + '">' + esc(m.id) + '</div>' +
-            '<div class="ck-card-name" title="' + esc(m.displayName) + '">' + esc(m.displayName) + '</div>' +
-          '</div>' +
-        '</label>';
-      }).join("") : '<div style="grid-column:1/-1;color:var(--fg-muted);padding:16px;text-align:center;font-size:12px;">' + esc(tr("无匹配模型", "No matching models")) + '</div>';
     }
 
     window.onCkModelTick = (id, checked) => {

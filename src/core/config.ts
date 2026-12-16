@@ -213,17 +213,34 @@ export function loadConfigFromEnv(
   envFilePath?: string
 ): GatewayConfig {
   const settingsPath = envFilePath || env.ENV_FILE_PATH?.trim();
-  // Console changes must survive a restart with Docker's original env_file snapshot.
-  const persistedNames = new Set(["QUICK_TOKENS", "DISABLED_QUICK_TOKENS", "KEY_LABELS", "KEY_PROXIES", "KEY_ADDED_AT", "KEY_AUTO_DISABLED", "KEY_COOLDOWNS", "TEMPORARY_LIMIT_COOLDOWN_SECONDS",
+  // Console changes must survive a restart with Docker's original env_file snapshot. Key lists are
+  // UNIONED instead of overwritten so a brand-new `.env`/process token is still imported on restart.
+  const persistedNames = new Set(["KEY_LABELS", "KEY_PROXIES", "KEY_ADDED_AT", "KEY_AUTO_DISABLED", "KEY_COOLDOWNS", "KEY_QUOTA_TRIPS", "TEMPORARY_LIMIT_COOLDOWN_SECONDS",
     "LB_STRATEGY", "ACCOUNT_MAX_CONCURRENT", "KEY_CONCURRENCY_LIMITS", "KEY_WEIGHTS", "SESSION_AFFINITY_ENABLED", "SESSION_AFFINITY_TTL_MS",
     "AUTO_DISABLE_EXHAUSTED_KEYS", "INCOGNITO", "SHOW_THINKING_CONTENT", "DISABLED_MODELS", "ADMIN_PASSWORD"]);
+  const unionNames = new Set(["QUICK_TOKENS", "QUICK_TOKEN", "DISABLED_QUICK_TOKENS"]);
   if (settingsPath && existsSync(settingsPath)) {
-    env = { ...env };
+    const fromFile = new Map<string, string>();
     for (const line of readFileSync(settingsPath, "utf8").split(/\r?\n/)) {
       const match = /^\s*([A-Z_]+)\s*=(.*)$/.exec(line);
-      if (match && persistedNames.has(match[1]!)) env[match[1]!] = match[2]!.trim().replace(/^(['"])(.*)\1$/, "$2");
+      if (!match) continue;
+      if (unionNames.has(match[1]!) || persistedNames.has(match[1]!)) {
+        fromFile.set(match[1]!, match[2]!.trim().replace(/^(['"])(.*)\1$/, "$2"));
+      }
+    }
+    if (fromFile.size > 0) {
+      env = { ...env };
+      for (const [name, value] of fromFile) {
+        if (!unionNames.has(name)) {
+          env[name] = value;
+          continue;
+        }
+        const merged = [...new Set([...splitCsv(env[name]), ...splitCsv(value)])];
+        env[name] = merged.join(",");
+      }
     }
   }
+
   const gatewayTokens = new Set([
     ...splitCsv(env.GATEWAY_TOKEN),
     ...splitCsv(env.GATEWAY_TOKENS)
