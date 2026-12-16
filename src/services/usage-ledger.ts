@@ -2,6 +2,23 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { estimateUsageCostUsd } from "./model-pricing.js";
+import { resolveModelRoute } from "./model-router.js";
+
+/**
+ * Price tables are keyed by public `claude-*` ids, while the gateway's internal routing space
+ * speaks `quick-*`. Map the latter back to its canonical id so cost estimates do not silently
+ * drop to zero for lane-routed requests.
+ */
+function pricingModelId(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (!/^quick[-_/]/i.test(trimmed)) return trimmed;
+  try {
+    return resolveModelRoute(trimmed).canonicalModel || trimmed;
+  } catch {
+    return trimmed;
+  }
+}
 
 /**
  * Metadata-only request ledger behind the console overview. It stores counters per hour and dimension
@@ -118,7 +135,7 @@ export class UsageLedger {
   record(r: LedgerRecord): void {
     const rawRoutedModel = r.routedModel ? String(r.routedModel).trim() : undefined;
     const routedModel = rawRoutedModel ? rawRoutedModel.replace(/^us\.anthropic\./, "") : undefined;
-    const pricingModel = r.pricingModel || rawRoutedModel || routedModel || r.model;
+    const pricingModel = pricingModelId(r.pricingModel || rawRoutedModel || routedModel || r.model);
     const estimatedCostUsd = estimateUsageCostUsd(pricingModel, r);
     const rec: LedgerRecord = {
       ...r,
@@ -361,7 +378,7 @@ export class UsageLedger {
           pricedRequests: Number.isFinite(b.pricedRequests) ? b.pricedRequests : 0,
         };
         if (!Number.isFinite(b.estimatedCostUsd)) {
-          const legacyEstimate = estimateUsageCostUsd(b.pricingModel || b.routedModel || b.model, {
+          const legacyEstimate = estimateUsageCostUsd(pricingModelId(b.pricingModel || b.routedModel || b.model), {
             inputTokens: normalized.inputTokens,
             cacheReadTokens: normalized.cacheReadTokens,
             outputTokens: normalized.outputTokens,
@@ -382,7 +399,7 @@ export class UsageLedger {
       this.recent = (data.recent ?? []).slice(0, RECENT_LIMIT).map((r) => {
         const rawIp = r.ip || UNKNOWN;
         if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
-        const pricingModel = r.pricingModel || r.routedModel || r.model;
+        const pricingModel = pricingModelId(r.pricingModel || r.routedModel || r.model);
         const estimatedCostUsd = Number.isFinite(r.estimatedCostUsd)
           ? r.estimatedCostUsd
           : estimateUsageCostUsd(pricingModel, r);

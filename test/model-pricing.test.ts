@@ -63,4 +63,38 @@ describe("published model price estimates", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("prices lane-routed quick-* models through their canonical claude-* id", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "q2a-quick-pricing-"));
+    const file = path.join(dir, "usage-ledger.json");
+    try {
+      const counts = {
+        inputTokens: 100_000,
+        cacheReadTokens: 20_000,
+        cacheWriteTokens: 5_000,
+        outputTokens: 10_000,
+      };
+      const ledger = new UsageLedger(file, false);
+      ledger.record({
+        at: Date.now(),
+        model: "quick-balanced",
+        key: "key-quick",
+        ip: "127.0.0.1",
+        account: "account-quick",
+        ok: true,
+        status: 200,
+        durationMs: 100,
+        protocol: "anthropic",
+        stream: true,
+        ...counts,
+      });
+      const expected = estimateUsageCostUsd("us.anthropic.claude-sonnet-5-5", counts);
+      assert.ok(expected !== undefined && expected > 0, "canonical sonnet price must resolve");
+      const overview = ledger.overview("today");
+      assert.equal(overview.totals.pricedRequests, 1, "quick-* model must be priced, not skipped");
+      assert.ok(Math.abs(overview.totals.estimatedCostUsd - expected) < 1e-12);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
