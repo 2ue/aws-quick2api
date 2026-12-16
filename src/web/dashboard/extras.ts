@@ -428,7 +428,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         '<div class="panel-box">' +
           '<div class="panel-hdr">' +
             '<div><h2>' + esc(tr("上游模型目录", "Upstream Models")) + '</h2>' +
-            '<p>' + esc(tr("当前网关可用的上游模型清单；builtin 表示内置目录，fetched 表示最近一次从上游拉取。", "Upstream models currently available to the gateway; builtin is the bundled catalog, fetched is the latest pull from upstream.")) + '</p></div>' +
+            '<p>' + esc(tr("三层对应关系：上游档位 ID（quick-*，网关发给上游的 model）→ 底层模型（上游 turn_usage 实测返回的 Bedrock 模型 id）→ 对外模型名（claude-*，客户端唯一可见）。builtin 表示内置目录，fetched 表示最近一次从上游拉取。", "Three layers: upstream tier id (quick-*, the model field the gateway sends upstream) -> upstream model (Bedrock id observed in turn_usage) -> public model name (claude-*, the only id a client sees). builtin is the bundled catalog, fetched is the latest upstream pull.")) + '</p></div>' +
             '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">' +
               '<span class="pill" id="upstreamSourceBadge">—</span>' +
               '<span class="mono" id="upstreamFetchedAt" style="font-size:11.5px;color:var(--fg-muted);">—</span>' +
