@@ -14,6 +14,7 @@ import { DASHBOARD_CLIENT_CREDS_SCRIPT } from "./dashboard/client-creds.js";
 import { DASHBOARD_CLIENT_VIEWS_SCRIPT } from "./dashboard/client-views.js";
 import { DASHBOARD_CLIENT_ACCOUNTS_SCRIPT } from "./dashboard/client-accounts.js";
 import { DASHBOARD_CLIENT_SETTINGS_SCRIPT } from "./dashboard/client-settings.js";
+import { DASHBOARD_EXTRAS_SCRIPT } from "./dashboard/extras.js";
 
 export function renderDashboardHtml(dashboardPath = "/dashboard", nonce = ""): string {
   const serializedDashPath = JSON.stringify(dashboardPath).replace(/</g, "\\u003c");
@@ -25,6 +26,7 @@ export function renderDashboardHtml(dashboardPath = "/dashboard", nonce = ""): s
     DASHBOARD_CLIENT_CREDS_SCRIPT,
     DASHBOARD_CLIENT_VIEWS_SCRIPT,
     DASHBOARD_CLIENT_ACCOUNTS_SCRIPT,
+    DASHBOARD_EXTRAS_SCRIPT,
     DASHBOARD_CLIENT_SETTINGS_SCRIPT,
   ].join("\n");
 

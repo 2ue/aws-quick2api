@@ -298,7 +298,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     function fmtUsd(n) {
       const value = Number(n);
       if (!Number.isFinite(value)) return "—";
-      return "$" + value.toFixed(value >= 1 ? 2 : value >= 0.01 ? 4 : value >= 0.0001 ? 6 : 8);
+      return "$" + value.toFixed(4);
     }
     // Friendly token counts: 1.2万 / 3.4亿 (zh) or 12.3K / 3.4M (en); full number stays in hover title.
     function fmtTok(n) {
@@ -936,7 +936,11 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           : routedLow.includes("haiku")
             ? "routed-haiku"
             : "routed-other";
-      const routedPillHtml = routedShort ? '<span class="routed-pill ' + routedCls + '">→ ' + esc(routedShort) + '</span>' : "";
+      const requestedShort = row.requestedModel ? String(row.requestedModel).replace(/^us\.anthropic\./, "") : "";
+      const routedPillHtml =
+        routedShort && routedShort.toLowerCase() !== requestedShort.toLowerCase()
+          ? '<span class="routed-pill ' + routedCls + '" title="' + esc(tr("上游实际路由模型：", "Upstream routed model: ") + routedShort) + '">→ ' + esc(routedShort) + '</span>'
+          : "";
 
       const protoParts = [];
       if (row.protocol) protoParts.push(esc(row.protocol));
@@ -1425,8 +1429,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       $("ovCostSub").textContent = tr("已计价 ", "Priced ") + fmt(pricedRequests) + tr(" / ", " / ") + fmt(t.requests || 0) + tr(" 次请求", " requests") +
         (pricingDate ? tr(" · 价目更新 ", " · Prices updated ") + pricingDate : "");
       $("ovCost").title = o.pricing && o.pricing.source
-        ? tr("按实际路由模型与 AWS Bedrock 公开单价估算。", "Estimated from the routed model and published AWS Bedrock rates.") + "\\n" + o.pricing.source
-        : tr("按实际路由模型与公开单价估算。", "Estimated from the routed model and public rates.");
+        ? tr("按调用方模型（客户端请求的 model）与公开单价估算。", "Estimated from the requested (client) model and public rates.") + "\\n" + o.pricing.source
+        : tr("按调用方模型（客户端请求的 model）与公开单价估算。", "Estimated from the requested (client) model and public rates.");
       $("ovCache").textContent = (t.cacheHitRatePercent || 0) + "%";
       if (o.runtime) renderWarmPoolCard(o.runtime, o.keyPool);
       renderRuntimePulse(o.runtimeMemory, lastConsoleData);
@@ -1599,7 +1603,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         ? '<div class="cred-plan-row">' + proxyChipHtml + '</div>'
         : "";
       return '<div class="cred-plan-stack">' +
-          '<div class="cred-plan-row">' + planChipHtml + agentChipHtml + advPillHtml + '</div>' +
+          '<div class="cred-plan-row">' + planChipHtml + agentChipHtml + advPillHtml +
+            (typeof accountCostBadgeHtml === "function" ? accountCostBadgeHtml(s.slotId) : '') + '</div>' +
           secondRowHtml +
         '</div>';
     };
@@ -1888,6 +1893,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       }
       renderRuntimePulse(lastOverviewData && lastOverviewData.runtimeMemory, data);
 
+      if (typeof renderUsageCost === "function") renderUsageCost();
       $("syncTimeLabel").textContent = tr("更新于 ", "Updated ") + new Date().toLocaleTimeString();
     }
 

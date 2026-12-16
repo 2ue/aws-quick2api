@@ -16,6 +16,7 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
         const data = await api(querySuffix ? ("/v1/quota" + querySuffix) : "/v1/usage");
         renderAll(data);
         await Promise.all([fetchLogs(), loadClientKeys(), loadOverview()]);
+        if (typeof loadUsageCost === "function") void loadUsageCost();
         if (modelsCatalogCache.length === 0) void loadModelsCatalog();
         return data;
       } catch (e) {
