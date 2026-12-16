@@ -167,7 +167,7 @@ export const DASHBOARD_MARKUP = `
             <div class="metric-cell">
               <div class="metric-k"><span>预计费用（USD）</span></div>
               <div class="metric-v" id="ovCost">—</div>
-              <div class="metric-s" id="ovCostSub">按实际路由模型与公开单价估算</div>
+              <div class="metric-s" id="ovCostSub">按调用方模型估算</div>
             </div>
             <div class="metric-cell">
               <div class="metric-k"><span>缓存命中率</span></div>
@@ -239,10 +239,10 @@ export const DASHBOARD_MARKUP = `
               <table class="cred-table ov-cred-table">
                 <thead>
                   <tr>
-                    <th>账号信息</th>
-                    <th style="width:188px;min-width:170px;">套餐与智能体</th>
-                    <th style="width:220px;min-width:196px;">额度余量</th>
-                    <th style="width:166px;min-width:152px;">运行状态</th>
+                    <th style="width:44%;">账号信息</th>
+                    <th style="width:20%;min-width:170px;">套餐与智能体</th>
+                    <th style="width:22%;min-width:196px;">额度余量</th>
+                    <th style="width:14%;min-width:152px;">运行状态</th>
                   </tr>
                 </thead>
                 <tbody id="overviewAccountsBody"></tbody>

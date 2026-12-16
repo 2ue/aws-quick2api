@@ -3,9 +3,33 @@ import os from "node:os";
 import type { UpstreamKeyPool } from "../../core/key-pool.js";
 import { GatewayError } from "../../core/types.js";
 import type { LedgerRange } from "../../services/usage-ledger.js";
-import { getPricingSnapshotInfo } from "../../services/model-pricing.js";
+import { estimateUsageCostUsd, getPricingSnapshotInfo } from "../../services/model-pricing.js";
+import type { RequestTraceSummary } from "../../services/request-logger.js";
 import { getUpstreamAnomaliesSnapshot } from "../../services/upstream-anomalies.js";
 import { buildAdminSettingsPayload, type WebAdminContext } from "./route-helpers.js";
+
+/** Log rows carry token counts and an estimated cost (priced on the client-requested model). */
+type LogSummaryWithCost = RequestTraceSummary & {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  estimatedCostUsd?: number;
+};
+
+function withUsageCost(item: RequestTraceSummary): LogSummaryWithCost {
+  const m = item.metrics;
+  if (!m) return item;
+  const cost = estimateUsageCostUsd(item.canonicalModel || item.requestedModel, m);
+  return {
+    ...item,
+    inputTokens: m.inputTokens,
+    outputTokens: m.outputTokens,
+    cacheReadTokens: m.cacheReadTokens,
+    cacheWriteTokens: m.cacheWriteTokens,
+    ...(cost !== undefined ? { estimatedCostUsd: cost } : {}),
+  };
+}
 
 let lastCpuUsage = process.cpuUsage();
 let lastCpuHrNs = process.hrtime.bigint();
@@ -206,7 +230,7 @@ export async function tryHandleAdminLogsRoutes(
 
   // 6. Request Trace Logs
   if (route === "/v1/admin/logs" && req.method === "GET") {
-    const rawLogs = traceLogger.listSummaries(100);
+    const rawLogs = traceLogger.listSummaries(100).map(withUsageCost);
     const hasMasked = rawLogs.some(
       (item) => Boolean(item.slotId && item.accountLabel && findMaskedEmailSpan(item.accountLabel)),
     );

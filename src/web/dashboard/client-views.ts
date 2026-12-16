@@ -117,7 +117,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           (r.ttftMs || 0) + ":" + (r.outputChars || 0) + ":" + (r.emittedToolCallsCount || 0) + ":" +
           (r.hasThinking ? 1 : 0) + ":" + (r.accountFailoverCount || 0) + ":" +
           (Array.isArray(r.recoveryEvents) ? r.recoveryEvents.length : 0) + ":" +
-          (m.resolvedModel || "") + ":" + (m.totalTokens || 0)
+          (m.resolvedModel || "") + ":" + (m.totalTokens || 0) + ":" + (r.estimatedCostUsd == null ? "" : r.estimatedCostUsd)
         );
       }
       const sig = sigParts.join("|");
@@ -170,7 +170,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           cacheReadTokens: Number(m.cacheReadTokens || 0),
           cacheWriteTokens: Number(m.cacheWriteTokens || 0),
           outputTokens: Number(m.outputTokens || 0),
-          totalTokens: Number(m.totalTokens || 0)
+          totalTokens: Number(m.totalTokens || 0),
+          estimatedCostUsd: Number.isFinite(Number(r.estimatedCostUsd)) ? Number(r.estimatedCostUsd) : undefined
         });
       }, emptyHtml, opts);
     }

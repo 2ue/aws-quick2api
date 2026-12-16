@@ -48,7 +48,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       "模型映射已保存并热生效。": "Model mappings saved and applied.",
       "模型映射已加载。": "Model mappings loaded.",
       "模型映射接口暂不可用": "Model mappings endpoint unavailable",
-      "当前网关可用的上游模型清单；builtin 表示内置目录，fetched 表示最近一次从上游拉取。": "Upstream models currently available to the gateway; builtin is the bundled catalog, fetched is the latest pull from upstream.",
+      "三层对应关系：上游档位 ID（quick-*，网关发给上游的 model）→ 底层模型（上游 turn_usage 实测返回的 Bedrock 模型 id）→ 对外模型名（claude-*，客户端唯一可见）。builtin 表示内置目录，fetched 表示最近一次从上游拉取。": "Three layers: upstream tier id (quick-*, the model field the gateway sends upstream) -> upstream model (Bedrock id observed in turn_usage) -> public model name (claude-*, the only id a client sees). builtin is the bundled catalog, fetched is the latest upstream pull.",
       "手动拉取": "Fetch Now",
       "拉取中...": "Fetching...",
       "模型 ID": "Model ID",
@@ -295,7 +295,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       var body = $("upstreamModelsBody");
       if (body) {
         if (!upstreamModelsCache.length) {
-          body.innerHTML = '<tr><td colspan="3" style="text-align:center;color:var(--fg-muted);padding:24px;">' +
+          body.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:24px;">' +
             esc(upstreamModelsLoaded
               ? tr("暂无上游模型数据。", "No upstream models available.")
               : tr("正在加载上游模型目录...", "Loading upstream models...")) +
@@ -305,6 +305,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
             var ctx = m.contextWindow == null ? "—" : fmt(m.contextWindow);
             return '<tr>' +
               '<td class="mono" style="font-size:12px;">' + esc(m.id || "—") + '</td>' +
+              '<td class="mono" style="font-size:12px;">' + esc(m.upstreamModel || "—") + '</td>' +
               '<td>' + esc(m.label || "—") + '</td>' +
               '<td class="num-col mono">' + ctx + '</td>' +
             '</tr>';
@@ -435,7 +436,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
             '</div>' +
           '</div>' +
           '<div class="table-wrap"><table class="upstream-table"><thead><tr>' +
-            '<th>' + esc(tr("模型 ID", "Model ID")) + '</th>' +
+            '<th>' + esc(tr("上游档位 ID", "Upstream Tier ID")) + '</th>' +
+            '<th>' + esc(tr("底层模型", "Upstream Model")) + '</th>' +
             '<th>' + esc(tr("显示名称", "Display Name")) + '</th>' +
             '<th class="num-col">' + esc(tr("上下文窗口", "Context Window")) + '</th>' +
           '</tr></thead><tbody id="upstreamModelsBody"><tr><td colspan="3" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("正在加载上游模型目录...", "Loading upstream models...")) + '</td></tr></tbody></table></div>' +
@@ -490,6 +492,16 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
           extrasOrigSwitchTab(tab);
           if (tab === "mappings") void loadModelMappings();
           if (tab === "upstream") void loadUpstreamModels();
+          if (tab === "credentials" || tab === "overview") void loadUsageCost();
+        };
+      }
+      if (typeof showConsole === "function" && !window.__extrasShowConsoleWrapped) {
+        window.__extrasShowConsoleWrapped = true;
+        var extrasOrigShowConsole = showConsole;
+        showConsole = function () {
+          var out = extrasOrigShowConsole.apply(null, arguments);
+          void loadUsageCost();
+          return out;
         };
       }
       if ($("addMappingBtn")) {
@@ -503,6 +515,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       renderModelMappings();
       renderUpstreamModels();
       ensureOverviewCostCard();
+      if ($("appShell") && $("appShell").style.display === "grid") void loadUsageCost();
     }
     injectDashboardExtras();
     ["langToggleBtn", "loginLangBtn"].forEach(function (id) {

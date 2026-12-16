@@ -1067,12 +1067,17 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     .tok-sub-muted { font-size: 10.5px; color: var(--fg-faint); line-height: 1.35; white-space: nowrap; }
     table.cred-table, table.ov-cred-table { width: 100%; }
+    table.cred-table.ov-cred-table { table-layout: fixed; }
     table.cred-table:not(.ov-cred-table) { table-layout: fixed; min-width: 1040px; }
     table.cred-table:not(.ov-cred-table) td:not(.ops-cell):not(:nth-child(1)):not(:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(4) { width: 184px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(5) { width: 216px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(6) { width: 186px; }
-    table.cred-table:not(.ov-cred-table) th:nth-child(7) { width: 140px; }
+    /* Proportional columns so a wide viewport spreads evenly instead of stretching 账号信息 alone. */
+    table.cred-table:not(.ov-cred-table) th:nth-child(1) { width: 3.5%; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(2) { width: 5%; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(3) { width: 30%; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(4) { width: 15%; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(5) { width: 19%; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(6) { width: 16%; }
+    table.cred-table:not(.ov-cred-table) th:nth-child(7) { width: 11.5%; }
     tr:last-child td { border-bottom: none; }
     tr.row-disabled td { background: color-mix(in srgb, var(--panel) 95%, var(--subtle) 5%); }
     tr.row-disabled .acct-title { opacity: 0.68; }

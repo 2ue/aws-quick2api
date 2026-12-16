@@ -78,10 +78,13 @@ export function estimateUsageCostUsd(modelId: string | undefined, usage: UsageTo
 
   const input = validCount(usage.inputTokens);
   const cacheRead = validCount(usage.cacheReadTokens);
-  const cacheWrite = Math.min(input, validCount(usage.cacheWriteTokens || 0));
-  const uncachedInput = input - cacheWrite;
+  const cacheWriteRaw = validCount(usage.cacheWriteTokens || 0);
+  // Two upstream dialects: either `input_tokens` already covers cache writes (cacheWrite <= input),
+  // or the three counters are disjoint (cacheWrite > input). Only the first needs the clamp.
+  const cacheWrite = cacheWriteRaw > input ? cacheWriteRaw : Math.min(input, cacheWriteRaw);
+  const uncachedInput = Math.max(0, input - Math.min(input, cacheWriteRaw));
   const output = validCount(usage.outputTokens);
-  const promptTokens = input + cacheRead;
+  const promptTokens = input + cacheRead + (cacheWriteRaw > input ? cacheWriteRaw : 0);
   const tier = activeTier(prices, promptTokens);
   const inputRate = getPrice(prices, "input_cost_per_token", tier);
   const outputRate = getPrice(prices, "output_cost_per_token", tier);
