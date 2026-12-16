@@ -921,17 +921,40 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     table.ck-table th:first-child, table.ck-table td:first-child { padding: 9px 4px 9px 18px; }
     table.ck-table th:nth-child(2), table.ck-table td:nth-child(2) { padding: 9px 8px; }
     table.ck-table th:last-child, table.ck-table td:last-child { padding-right: 18px; }
-    table.ck-table th:nth-child(4) { width: 184px; }
-    table.ck-table th:nth-child(5) { width: 194px; }
-    table.ck-table th:nth-child(6) { width: 170px; }
-    table.ck-table th:nth-child(7) { width: 132px; }
-    table.ck-table th:nth-child(8) { width: 192px; }
+    table.ck-table th:nth-child(1) { width: 3.5%; }
+    table.ck-table th:nth-child(2) { width: 5%; }
+    table.ck-table th:nth-child(3) { width: 16.5%; }
+    table.ck-table th:nth-child(4) { width: 16%; }
+    table.ck-table th:nth-child(5) { width: 16%; }
+    table.ck-table th:nth-child(6) { width: 13%; }
+    table.ck-table th:nth-child(7) { width: 16%; }
+    table.ck-table th:nth-child(8) { width: 14%; }
     table.models-table { width: 100%; table-layout: fixed; min-width: 980px; }
     table.models-table td:not(:nth-child(1)):not(:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; }
-    table.models-table th:nth-child(3) { width: 176px; }
-    table.models-table th:nth-child(4) { width: 246px; }
-    table.models-table th:nth-child(5) { width: 172px; }
-    table.models-table th:nth-child(7) { width: 126px; }
+    table.models-table th:nth-child(1) { width: 3.5%; }
+    table.models-table th:nth-child(2) { width: 8%; }
+    table.models-table th:nth-child(3) { width: 18%; }
+    table.models-table th:nth-child(4) { width: 23%; }
+    table.models-table th:nth-child(5) { width: 18%; }
+    table.models-table th:nth-child(6) { width: 16%; }
+    table.models-table th:nth-child(7) { width: 13.5%; }
+
+    /* Class-less auxiliary tables (alias reference, affinity slots) spread proportionally too. */
+    table.alias-table { width: 100%; table-layout: fixed; }
+    table.alias-table th:nth-child(1) { width: 20%; }
+    table.alias-table th:nth-child(2) { width: 44%; }
+    table.alias-table th:nth-child(3) { width: 36%; }
+    table.affinity-table { width: 100%; table-layout: fixed; }
+    table.affinity-table th:nth-child(1) { width: 34%; }
+    table.affinity-table th:nth-child(2) { width: 30%; }
+    table.affinity-table th:nth-child(3) { width: 18%; }
+    table.affinity-table th:nth-child(4) { width: 18%; }
+    table.upstream-table { width: 100%; table-layout: fixed; }
+    table.upstream-table th:nth-child(1) { width: 20%; }
+    table.upstream-table th:nth-child(2) { width: 34%; }
+    table.upstream-table th:nth-child(3) { width: 30%; }
+    table.upstream-table th:nth-child(4) { width: 16%; }
+    table.mapping-table { width: 100%; table-layout: fixed; }
     .ck-name-wrap {
       display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 100%;
     }
@@ -959,12 +982,13 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     table.logs-table { width: 100%; table-layout: fixed; min-width: 1040px; }
     table.logs-table th, table.logs-table td { padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; }
-    table.logs-table th:nth-child(1) { width: 118px; }
-    table.logs-table th:nth-child(2) { width: 72px; }
-    table.logs-table th:nth-child(4) { width: 210px; }
-    table.logs-table th:nth-child(5) { width: 268px; }
-    table.logs-table th:nth-child(6) { width: 92px; }
-    table.logs-table th:nth-child(7) { width: 138px; }
+    table.logs-table th:nth-child(1) { width: 9%; }
+    table.logs-table th:nth-child(2) { width: 5%; }
+    table.logs-table th:nth-child(3) { width: 21%; }
+    table.logs-table th:nth-child(4) { width: 15%; }
+    table.logs-table th:nth-child(5) { width: 21%; }
+    table.logs-table th:nth-child(6) { width: 9%; }
+    table.logs-table th:nth-child(7) { width: 20%; }
     table.logs-table td:nth-child(3) .cell-stack > div:first-child {
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
     }

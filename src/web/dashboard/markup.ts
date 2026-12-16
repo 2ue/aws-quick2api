@@ -646,12 +646,12 @@ export const DASHBOARD_MARKUP = `
             </button>
             <div class="adv-collapse-body" id="modelAliasesBody">
               <div class="table-wrap">
-                <table>
+                <table class="alias-table">
                   <thead>
                     <tr>
-                      <th style="width:170px;">目标规范模型</th>
+                      <th>目标规范模型</th>
                       <th>内置兼容别名（可直接填写）</th>
-                      <th style="width:280px;">规则说明</th>
+                      <th>规则说明</th>
                     </tr>
                   </thead>
                   <tbody id="modelAliasesBodyRows"></tbody>
@@ -779,7 +779,7 @@ export const DASHBOARD_MARKUP = `
               </div>
               <div class="aff-inspector" id="affinityInspectorBox">
                 <div class="table-wrap">
-                  <table>
+                  <table class="affinity-table">
                     <thead>
                       <tr>
                         <th>会话指纹</th>

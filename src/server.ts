@@ -254,6 +254,28 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
   const modelAccess = new ModelAccessController(config, { getTaskLaneEnabled: getRuntimeTaskLaneEnabled });
   const usageTracker = new UsageTracker();
   const usageLedger = new UsageLedger(config.usageLedgerFile, config.recordClientIp !== false);
+  // One-shot, asynchronous pricing of ledger rows written before prices were recorded. It never
+  // blocks request handling, runs in bounded batches, and disables itself from v0.1.45 onward.
+  try {
+    const costBackfill = usageLedger.startCostBackfill({
+      version: readPackageVersion(),
+      onProgress: (status) => {
+        if (status.processed > 0) console.log(JSON.stringify({ event: "ledger_cost_backfill", ...status }));
+      }
+    });
+    if (costBackfill.phase !== "idle") {
+      console.log(
+        JSON.stringify({
+          event: "ledger_cost_backfill_scheduled",
+          phase: costBackfill.phase,
+          pending: costBackfill.pending,
+          processed: costBackfill.processed
+        })
+      );
+    }
+  } catch {
+    // Maintenance only; never let it break startup.
+  }
 
   const traceFilePath = config.dataDir ? path.join(config.dataDir, "request-traces.json") : undefined;
   const traceLogger = new RequestTraceLogger(100, traceFilePath, config.recordClientIp !== false);

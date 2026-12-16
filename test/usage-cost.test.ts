@@ -115,7 +115,7 @@ describe("usage ledger account cost view", () => {
     }
   });
 
-  it("prices legacy persisted buckets that predate stored estimates", () => {
+  it("prices legacy persisted buckets that predate stored estimates via the async backfill", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "q2a-usage-cost-legacy-"));
     const file = path.join(dir, "usage-ledger.json");
     try {
@@ -137,7 +137,21 @@ describe("usage ledger account cost view", () => {
         recent: [],
       }));
 
-      const cost = new UsageLedger(file, false).costBreakdown("today");
+      const ledger = new UsageLedger(file, false);
+      // Load never blocks on pricing: the row renders with a blank cost and stays pending.
+      const before = ledger.costBreakdown("today");
+      assert.equal(before.totals.requests, 2);
+      assert.equal(ledger.pendingCostBackfillCount(), 1);
+      assert.deepEqual(before.byAccount, [{
+        account: "legacy-account",
+        costUsd: 0,
+        requests: 2,
+        pricedRequests: 0,
+      }]);
+
+      await ledger.runCostBackfill({ version: "0.1.42", batchSize: 100, batchConcurrency: 10, idleMs: 0 });
+
+      const cost = ledger.costBreakdown("today");
       const expected = estimateUsageCostUsd("claude-sonnet-5-5", {
         inputTokens: 100_000,
         cacheReadTokens: 20_000,

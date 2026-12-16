@@ -28,7 +28,14 @@ const cachedPrices = new Map<string, TokenPrices | null>();
 const validCount = (n: number): number => Number.isFinite(n) && n > 0 ? n : 0;
 
 function priceForModel(modelId: string): TokenPrices | undefined {
-  const normalized = modelId.trim().toLowerCase().replace(/^\[[^\]]+\]/, "");
+  // Drop a leading `[provider]` tag and any trailing option suffix (`[1m]`, `[thinking]`, `(high)`).
+  const normalized = modelId
+    .trim()
+    .toLowerCase()
+    .replace(/^\[[^\]]+\]/, "")
+    .replace(/\[[^\]]*\]$/, "")
+    .replace(/\([^)]*\)$/, "")
+    .trim();
   const cached = cachedPrices.get(normalized);
   if (cached !== undefined) return cached ?? undefined;
 

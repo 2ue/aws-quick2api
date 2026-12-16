@@ -361,11 +361,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
     function extrasNavMarkup() {
       return '<button class="nav-item" data-tab="mappings">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 7h11"/><path d="M15 4l3 3-3 3"/><path d="M20 17H9"/><path d="M9 14l-3 3 3 3"/></svg>' +
-        esc(tr("模型映射", "Model Mappings")) +
-        '</button>' +
-        '<button class="nav-item" data-tab="upstream">' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>' +
-        esc(tr("上游模型目录", "Upstream Models")) +
+        esc(tr("模型与映射", "Models & Mapping")) +
         '</button>';
     }
     function extrasCostPanelMarkup() {
@@ -416,16 +412,14 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
             '</div>' +
           '</div>' +
           '<div class="table-wrap"><table class="mapping-table"><thead><tr>' +
-            '<th style="width:36%;">' + esc(tr("对外模型 ID", "Public Model ID")) + '</th>' +
-            '<th style="width:36%;">' + esc(tr("上游目标模型", "Upstream Target Model")) + '</th>' +
-            '<th style="width:118px;">' + esc(tr("无缓存", "No Cache")) + '</th>' +
+            '<th style="width:34%;">' + esc(tr("对外模型 ID", "Public Model ID")) + '</th>' +
+            '<th style="width:34%;">' + esc(tr("上游目标模型", "Upstream Target Model")) + '</th>' +
+            '<th style="width:14%;">' + esc(tr("无缓存", "No Cache")) + '</th>' +
             '<th class="ops-cell">' + esc(tr("操作", "Actions")) + '</th>' +
           '</tr></thead><tbody id="mappingBody"><tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("正在加载模型映射...", "Loading model mappings...")) + '</td></tr></tbody></table></div>' +
           '<div class="alias-ref-foot" id="mappingFoot">' + esc(tr("外部模型 ID 是客户端唯一可见的模型名，建议保持 claude-* 命名；上游目标模型仅在后台展示。", "The public model ID is the only model name visible to clients; keep it in the claude-* namespace. Upstream targets are shown only in the admin console.")) + '</div>' +
         '</div>' +
-      '</div>' +
-      '<div class="view-pane" id="pane-upstream">' +
-        '<div class="panel-box">' +
+        '<div class="panel-box" style="margin-top:14px;">' +
           '<div class="panel-hdr">' +
             '<div><h2>' + esc(tr("上游模型目录", "Upstream Models")) + '</h2>' +
             '<p>' + esc(tr("三层对应关系：上游档位 ID（quick-*，网关发给上游的 model）→ 底层模型（上游 turn_usage 实测返回的 Bedrock 模型 id）→ 对外模型名（claude-*，客户端唯一可见）。builtin 表示内置目录，fetched 表示最近一次从上游拉取。", "Three layers: upstream tier id (quick-*, the model field the gateway sends upstream) -> upstream model (Bedrock id observed in turn_usage) -> public model name (claude-*, the only id a client sees). builtin is the bundled catalog, fetched is the latest upstream pull.")) + '</p></div>' +
@@ -440,7 +434,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
             '<th>' + esc(tr("底层模型", "Upstream Model")) + '</th>' +
             '<th>' + esc(tr("显示名称", "Display Name")) + '</th>' +
             '<th class="num-col">' + esc(tr("上下文窗口", "Context Window")) + '</th>' +
-          '</tr></thead><tbody id="upstreamModelsBody"><tr><td colspan="3" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("正在加载上游模型目录...", "Loading upstream models...")) + '</td></tr></tbody></table></div>' +
+          '</tr></thead><tbody id="upstreamModelsBody"><tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("正在加载上游模型目录...", "Loading upstream models...")) + '</td></tr></tbody></table></div>' +
           '<div class="alias-ref-foot" id="upstreamFoot">' + esc(tr("目录仅用于后台查看与映射配置；对外响应不会暴露真实上游模型名。", "Catalog is for admin inspection and mapping only; client responses never expose real upstream model names.")) + '</div>' +
         '</div>' +
       '</div>';
@@ -482,16 +476,17 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         routingPane.insertAdjacentHTML("beforebegin", extrasPanesMarkup());
       }
       if (typeof tabTitles !== "undefined" && tabTitles) {
-        tabTitles.mappings = function () { return tr("模型映射", "Model Mappings"); };
-        tabTitles.upstream = function () { return tr("上游模型目录", "Upstream Models"); };
+        tabTitles.mappings = function () { return tr("模型与映射", "Models & Mapping"); };
       }
       if (typeof switchTab === "function" && !window.__extrasSwitchTabWrapped) {
         window.__extrasSwitchTabWrapped = true;
         var extrasOrigSwitchTab = switchTab;
         switchTab = function (tab) {
           extrasOrigSwitchTab(tab);
-          if (tab === "mappings") void loadModelMappings();
-          if (tab === "upstream") void loadUpstreamModels();
+          if (tab === "mappings") {
+            void loadModelMappings();
+            void loadUpstreamModels();
+          }
           if (tab === "credentials" || tab === "overview") void loadUsageCost();
         };
       }

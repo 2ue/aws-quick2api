@@ -44,6 +44,8 @@ interface Bucket extends LedgerCounters {
   key: string;
   ip: string;
   account: string;
+  /** Cache-creation tokens; absent on buckets written before v0.1.42 recorded them. */
+  cacheWriteTokens?: number;
 }
 
 export interface LedgerRecord {
@@ -117,6 +119,58 @@ export interface LedgerCostBreakdown {
   totals: { costUsd: number; requests: number };
 }
 
+/**
+ * One-shot backfill of `estimatedCostUsd` for ledger buckets persisted by releases that did not
+ * record prices. It runs once per install line, in bounded asynchronous batches, and is scheduled
+ * for removal three releases after 0.1.42 — hence the sunset version below.
+ */
+export const COST_BACKFILL_SUNSET_VERSION = "0.1.45";
+export const COST_BACKFILL_BATCH_SIZE = 1000;
+export const COST_BACKFILL_BATCH_CONCURRENCY = 100;
+export const COST_BACKFILL_IDLE_MS = 10_000;
+export const COST_BACKFILL_INITIAL_DELAY_MS = 30_000;
+
+/** Persisted marker proving the one-shot backfill already ran on this ledger. */
+export interface LedgerCostBackfillState {
+  version: string;
+  completedAt: number;
+  processed: number;
+}
+
+export type CostBackfillPhase = "idle" | "scheduled" | "running" | "done" | "disabled";
+
+export interface CostBackfillStatus {
+  phase: CostBackfillPhase;
+  /** Buckets that still carry no price (unpriced models stay pending forever). */
+  pending: number;
+  processed: number;
+  batches: number;
+}
+
+export interface CostBackfillOptions {
+  /** Running release version; equal to or above the sunset version disables the job. */
+  version: string;
+  batchSize?: number;
+  batchConcurrency?: number;
+  idleMs?: number;
+  initialDelayMs?: number;
+  now?: () => number;
+  onProgress?: (status: CostBackfillStatus) => void;
+}
+
+/** `true` when `a` is the same as or newer than `b` for dotted numeric versions. */
+export function versionAtLeast(a: string, b: string): boolean {
+  const parse = (v: string): number[] => v.trim().split(/[.+-]/).slice(0, 3).map((p) => Number.parseInt(p, 10) || 0);
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    const left = x[i] ?? 0;
+    const right = y[i] ?? 0;
+    if (left !== right) return left > right;
+  }
+  return true;
+}
+
 const HOUR = 3_600_000;
 const RETENTION_HOURS = 24 * 30;
 const MAX_BUCKETS = 15_000;
@@ -148,6 +202,10 @@ export class UsageLedger {
   private writeEpoch = 0;
   private tmpSeq = 0;
   private asyncFlushInFlight = false;
+  private costBackfill: LedgerCostBackfillState | null = null;
+  private backfillStatus: CostBackfillStatus = { phase: "idle", pending: 0, processed: 0, batches: 0 };
+  private backfillTimer: NodeJS.Timeout | null = null;
+  private backfillCancelled = false;
 
   constructor(
     private readonly filePath: string | undefined,
@@ -196,6 +254,7 @@ export class UsageLedger {
     b.inputTokens += rec.inputTokens;
     b.cacheReadTokens += rec.cacheReadTokens;
     b.outputTokens += rec.outputTokens;
+    if (rec.cacheWriteTokens) b.cacheWriteTokens = (b.cacheWriteTokens || 0) + rec.cacheWriteTokens;
     if (estimatedCostUsd !== undefined && rec.inputTokens + rec.cacheReadTokens + rec.outputTokens > 0) {
       b.estimatedCostUsd += estimatedCostUsd;
       b.pricedRequests += 1;
@@ -312,6 +371,137 @@ export class UsageLedger {
     };
   }
 
+  /** Buckets (and recent rows) that still show no price even though they carry token counts. */
+  pendingCostBackfillCount(): number {
+    let pending = 0;
+    for (const b of this.buckets.values()) if (this.needsCostBackfill(b)) pending += 1;
+    for (const r of this.recent) {
+      if (!Number.isFinite(r.estimatedCostUsd) && r.inputTokens + r.cacheReadTokens + (r.cacheWriteTokens || 0) + r.outputTokens > 0) {
+        pending += 1;
+      }
+    }
+    return pending;
+  }
+
+  costBackfillStatus(): CostBackfillStatus {
+    return { ...this.backfillStatus, pending: this.pendingCostBackfillCount() };
+  }
+
+  /**
+   * Schedules the one-shot legacy cost backfill. Returns immediately: the work happens in bounded
+   * batches so request handling is never blocked. No-op when the ledger already ran it, when the
+   * running release is at or past the sunset version, or when nothing is missing.
+   */
+  startCostBackfill(opts: CostBackfillOptions): CostBackfillStatus {
+    const finished = (): CostBackfillStatus => ({ ...this.backfillStatus, pending: this.pendingCostBackfillCount() });
+    if (this.backfillTimer || this.backfillStatus.phase === "running" || this.backfillStatus.phase === "done") return finished();
+    if (versionAtLeast(opts.version, COST_BACKFILL_SUNSET_VERSION)) {
+      this.backfillStatus = { phase: "disabled", pending: 0, processed: 0, batches: 0 };
+      return finished();
+    }
+    if (this.costBackfill) {
+      this.backfillStatus = { phase: "done", pending: 0, processed: this.costBackfill.processed, batches: 0 };
+      return finished();
+    }
+    const pending = this.pendingCostBackfillCount();
+    if (pending === 0) {
+      this.costBackfill = { version: opts.version, completedAt: (opts.now ?? Date.now)(), processed: 0 };
+      this.backfillStatus = { phase: "done", pending: 0, processed: 0, batches: 0 };
+      this.markDirty();
+      return finished();
+    }
+    this.backfillStatus = { phase: "scheduled", pending, processed: 0, batches: 0 };
+    const delay = Math.max(0, opts.initialDelayMs ?? COST_BACKFILL_INITIAL_DELAY_MS);
+    this.backfillTimer = setTimeout(() => {
+      this.backfillTimer = null;
+      void this.runCostBackfill(opts).catch(() => { });
+    }, delay);
+    this.backfillTimer.unref?.();
+    return finished();
+  }
+
+  /** Stops a scheduled or running backfill (used on shutdown and by tests). */
+  stopCostBackfill(): void {
+    this.backfillCancelled = true;
+    if (this.backfillTimer) {
+      clearTimeout(this.backfillTimer);
+      this.backfillTimer = null;
+    }
+  }
+
+  /** Runs the backfill to completion. Exposed separately so tests can await it without timers. */
+  async runCostBackfill(opts: CostBackfillOptions): Promise<CostBackfillStatus> {
+    if (this.backfillCancelled) return this.costBackfillStatus();
+    if (this.costBackfill) {
+      this.backfillStatus = { phase: "done", pending: 0, processed: this.costBackfill.processed, batches: 0 };
+      return this.costBackfillStatus();
+    }
+    const batchSize = Math.max(1, Math.floor(opts.batchSize ?? COST_BACKFILL_BATCH_SIZE));
+    const chunk = Math.max(1, Math.floor(opts.batchConcurrency ?? COST_BACKFILL_BATCH_CONCURRENCY));
+    const idleMs = Math.max(0, Math.floor(opts.idleMs ?? COST_BACKFILL_IDLE_MS));
+    const snapshot = [...this.buckets.values()];
+    let processed = 0;
+    let batches = 0;
+    this.backfillStatus = { phase: "running", pending: this.pendingCostBackfillCount(), processed, batches };
+    for (const record of this.recent) {
+      if (Number.isFinite(record.estimatedCostUsd)) continue;
+      const usd = estimateUsageCostUsd(pricingModelId(record.pricingModel || record.routedModel || record.model), record);
+      if (usd !== undefined) {
+        record.estimatedCostUsd = usd;
+        processed += 1;
+      }
+    }
+    for (let offset = 0; offset < snapshot.length; offset += batchSize) {
+      if (this.backfillCancelled) break;
+      const batch = snapshot.slice(offset, offset + batchSize);
+      for (let i = 0; i < batch.length; i += chunk) {
+        for (const bucket of batch.slice(i, i + chunk)) {
+          if (this.fillBucketCost(bucket)) processed += 1;
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      batches += 1;
+      this.backfillStatus = { phase: "running", pending: this.pendingCostBackfillCount(), processed, batches };
+      opts.onProgress?.(this.costBackfillStatus());
+      if (processed > 0) this.markDirty();
+      const more = offset + batchSize < snapshot.length;
+      if (more && idleMs > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, idleMs);
+          timer.unref?.();
+        });
+      }
+    }
+    if (this.backfillCancelled) return this.costBackfillStatus();
+    this.costBackfill = { version: opts.version, completedAt: (opts.now ?? Date.now)(), processed };
+    this.backfillStatus = { phase: "done", pending: this.pendingCostBackfillCount(), processed, batches };
+    this.markDirty();
+    await this.flushAsync();
+    return this.costBackfillStatus();
+  }
+
+  private needsCostBackfill(b: Bucket): boolean {
+    if (b.pricedRequests > 0) return false;
+    if (!(b.requests > 0)) return false;
+    return b.inputTokens + b.cacheReadTokens + b.outputTokens + (b.cacheWriteTokens || 0) > 0;
+  }
+
+  /** Prices one bucket in place; returns true when it produced an amount. */
+  private fillBucketCost(b: Bucket): boolean {
+    if (b.pricedRequests > 0) return false;
+    const model = pricingModelId(b.pricingModel || b.routedModel || b.model);
+    const usd = estimateUsageCostUsd(model, {
+      inputTokens: b.inputTokens,
+      cacheReadTokens: b.cacheReadTokens,
+      cacheWriteTokens: b.cacheWriteTokens,
+      outputTokens: b.outputTokens
+    });
+    if (usd === undefined) return false;
+    b.estimatedCostUsd = Number.isFinite(b.estimatedCostUsd) ? b.estimatedCostUsd + usd : usd;
+    b.pricedRequests = b.requests;
+    return true;
+  }
+
   private windowFor(range: LedgerRange, now: number): { since: number; nowHour: number; bucketHours: number } {
     const nowHour = Math.floor(now / HOUR);
     if (range === "today") {
@@ -332,7 +522,12 @@ export class UsageLedger {
     const filePath = this.filePath;
     const syncEpoch = ++this.writeEpoch;
     const targetVersion = this.dirtyVersion;
-    const payload = JSON.stringify({ v: 1, buckets: [...this.buckets.values()], recent: this.recent.slice(0, 30) });
+    const payload = JSON.stringify({
+      v: 1,
+      buckets: [...this.buckets.values()],
+      recent: this.recent.slice(0, 30),
+      ...(this.costBackfill ? { costBackfill: this.costBackfill } : {})
+    });
     try {
       mkdirSync(path.dirname(filePath), { recursive: true });
       const tmp = `${filePath}.${process.pid}.${++this.tmpSeq}.tmp`;
@@ -381,7 +576,12 @@ export class UsageLedger {
     const filePath = this.filePath;
     const epoch = ++this.writeEpoch;
     const targetVersion = this.dirtyVersion;
-    const payload = JSON.stringify({ v: 1, buckets: [...this.buckets.values()], recent: this.recent.slice(0, 30) });
+    const payload = JSON.stringify({
+      v: 1,
+      buckets: [...this.buckets.values()],
+      recent: this.recent.slice(0, 30),
+      ...(this.costBackfill ? { costBackfill: this.costBackfill } : {})
+    });
     this.writeChain = this.writeChain
       .then(async () => {
         if (epoch !== this.writeEpoch) return;
@@ -429,7 +629,18 @@ export class UsageLedger {
   private load(): void {
     if (!this.filePath || !existsSync(this.filePath)) return;
     try {
-      const data = JSON.parse(readFileSync(this.filePath, "utf8")) as { buckets?: Bucket[]; recent?: LedgerRecord[] };
+      const data = JSON.parse(readFileSync(this.filePath, "utf8")) as {
+        buckets?: Bucket[];
+        recent?: LedgerRecord[];
+        costBackfill?: LedgerCostBackfillState;
+      };
+      if (data.costBackfill && Number.isFinite(data.costBackfill.completedAt)) {
+        this.costBackfill = {
+          version: String(data.costBackfill.version || ""),
+          completedAt: Number(data.costBackfill.completedAt),
+          processed: Number.isFinite(data.costBackfill.processed) ? Number(data.costBackfill.processed) : 0
+        };
+      }
       const cutoff = Math.floor(Date.now() / HOUR) - RETENTION_HOURS;
       let scrubbedIpOnLoad = false;
       for (const b of data.buckets ?? []) {
@@ -448,18 +659,10 @@ export class UsageLedger {
           outputTokens: Number.isFinite(b.outputTokens) ? b.outputTokens : 0,
           estimatedCostUsd: Number.isFinite(b.estimatedCostUsd) ? b.estimatedCostUsd : 0,
           pricedRequests: Number.isFinite(b.pricedRequests) ? b.pricedRequests : 0,
+          ...(Number.isFinite(b.cacheWriteTokens) && (b.cacheWriteTokens as number) > 0
+            ? { cacheWriteTokens: b.cacheWriteTokens as number }
+            : {}),
         };
-        if (!Number.isFinite(b.estimatedCostUsd)) {
-          const legacyEstimate = estimateUsageCostUsd(pricingModelId(b.pricingModel || b.routedModel || b.model), {
-            inputTokens: normalized.inputTokens,
-            cacheReadTokens: normalized.cacheReadTokens,
-            outputTokens: normalized.outputTokens,
-          });
-          if (legacyEstimate !== undefined && normalized.inputTokens + normalized.cacheReadTokens + normalized.outputTokens > 0) {
-            normalized.estimatedCostUsd = legacyEstimate;
-            normalized.pricedRequests = normalized.requests;
-          }
-        }
         const key = `${b.hour}|${b.model}|${b.routedModel || ""}|${b.pricingModel || ""}|${b.key}|${ip}|${b.account}`;
         const existing = this.buckets.get(key);
         if (existing) {
@@ -472,14 +675,11 @@ export class UsageLedger {
         const rawIp = r.ip || UNKNOWN;
         if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
         const pricingModel = pricingModelId(r.pricingModel || r.routedModel || r.model);
-        const estimatedCostUsd = Number.isFinite(r.estimatedCostUsd)
-          ? r.estimatedCostUsd
-          : estimateUsageCostUsd(pricingModel, r);
         return {
           ...r,
           ip: this.recordIp ? rawIp : UNKNOWN,
           ...(pricingModel ? { pricingModel } : {}),
-          ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+          ...(Number.isFinite(r.estimatedCostUsd) ? { estimatedCostUsd: r.estimatedCostUsd } : {}),
         };
       });
       if (this.buckets.size > MAX_BUCKETS) {
