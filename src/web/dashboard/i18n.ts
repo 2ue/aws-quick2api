@@ -810,7 +810,7 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
         updateVersionPill(cachedVersionInfo);
         if ($("updateModal") && $("updateModal").classList.contains("open")) renderUpdateModal(cachedVersionInfo);
       }
-      if ($("appShell").style.display !== "none") showConsole();
+      if ($("appShell").style.display === "grid") showConsole();
     }
 `;
 }

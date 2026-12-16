@@ -165,6 +165,11 @@ export const DASHBOARD_MARKUP = `
               <div class="metric-s" id="ovTokSub">入 0 · 缓 0 · 出 0</div>
             </div>
             <div class="metric-cell">
+              <div class="metric-k"><span>预计费用（USD）</span></div>
+              <div class="metric-v" id="ovCost">—</div>
+              <div class="metric-s" id="ovCostSub">按实际路由模型与公开单价估算</div>
+            </div>
+            <div class="metric-cell">
               <div class="metric-k"><span>缓存命中率</span></div>
               <div class="metric-v" id="ovCache">0%</div>
               <div class="metric-s" id="ovCacheSub">缓存读取占输入侧比例</div>
