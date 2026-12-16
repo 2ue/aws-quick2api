@@ -79,6 +79,22 @@ import { AdminAuthManager, AuthFailureThrottle, clientIpOf, isDirectLoopbackRequ
 import { localizeAdminError, resolveAdminLang } from "./web/admin-i18n.js";
 import { tryHandleWebAdminRoute } from "./web/admin-routes.js";
 
+/**
+ * Request-level no-cache isolation.
+ *
+ * A turn flagged by `x-no-cache: 1` or the `[nocache]` model suffix must never read or write
+ * any reusable state: clearing `conversationKey` skips sticky session-affinity lookup/bind,
+ * clearing `incrementalUserText` blocks `warmPool.lookup()`, and clearing
+ * `currentInputPrefixHash` blocks `warmPool.park()` in the stream finalizer (which gates on it).
+ * Task-lane reuse is separately bypassed via `ParsedProtocolTurn.noCache` in `TaskLaneStrategy`.
+ */
+export function applyNoCacheRequestIsolation(turn: ParsedProtocolTurn): void {
+  if (!turn.noCache) return;
+  turn.conversationKey = undefined;
+  turn.incrementalUserText = undefined;
+  turn.currentInputPrefixHash = undefined;
+}
+
 export interface GatewayServerOptions {
   config: GatewayConfig;
   modelListFetcher?: (apiKey: string) => Promise<SDKModel[]>;
@@ -459,7 +475,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         res.writeHead(204, SECURITY_HEADERS);
       } else {
         const staticCorsHeaders =
-          "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access, openai-beta, openai-organization, openai-project, x-session-id, session-id, x-conversation-id, openai-conversation-id, x-session-affinity, x-stainless-lang, x-stainless-package-version, x-stainless-os, x-stainless-arch, x-stainless-runtime, x-stainless-runtime-version, x-stainless-retry-count, x-stainless-timeout, x-stainless-helper-method, http-referer, x-title, x-request-id";
+          "authorization, content-type, x-api-key, anthropic-version, anthropic-beta, anthropic-dangerous-direct-browser-access, openai-beta, openai-organization, openai-project, x-session-id, session-id, x-conversation-id, openai-conversation-id, x-session-affinity, x-no-cache, x-stainless-lang, x-stainless-package-version, x-stainless-os, x-stainless-arch, x-stainless-runtime, x-stainless-runtime-version, x-stainless-retry-count, x-stainless-timeout, x-stainless-helper-method, http-referer, x-title, x-request-id";
         const reqCorsHdrRaw = Array.isArray(req.headers["access-control-request-headers"])
           ? req.headers["access-control-request-headers"].join(", ")
           : String(req.headers["access-control-request-headers"] || "");
@@ -668,6 +684,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         const clientAuth = authenticateProtocolClient(req, { checkQuotaCap: true });
         const body = await readJsonBody(req, res, config.maxBodyBytes);
         const turn = protocolAdapter.parse(body, req.headers, abortController.signal);
+        applyNoCacheRequestIsolation(turn);
         const clientKeyId = clientAuth.kind === "gateway_key" ? clientAuth.keyId : undefined;
 
         const reqClientIp = clientIpOf(req, config.trustProxy) || "unknown";

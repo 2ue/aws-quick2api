@@ -80,6 +80,28 @@ export function resolveGatewayDataDir(
   return undefined;
 }
 
+/** File name of the persistent model-mapping table inside `config.dataDir`. */
+export const MODEL_MAPPINGS_FILE_NAME = "model-mappings.json";
+
+/**
+ * Resolves the model-mapping table path. `MODEL_MAPPINGS_FILE` overrides the location; otherwise it
+ * lives in `config.dataDir` (falling back to `<cwd>/data` for headless runs without `DATA_DIR`).
+ */
+export function resolveModelMappingsFilePath(
+  dataDir?: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const explicit = env.MODEL_MAPPINGS_FILE?.trim();
+  if (explicit) return path.resolve(explicit);
+  const dir = dataDir?.trim() ? path.resolve(dataDir.trim()) : resolveGatewayDataDir(env);
+  return path.join(dir ?? path.resolve(process.cwd(), "data"), MODEL_MAPPINGS_FILE_NAME);
+}
+
+/** `MODEL_MAPPINGS_DEFAULTS=false` drops the builtin baseline mappings (hardcoded aliases still apply). */
+export function modelMappingDefaultsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return parseBoolEnv(env.MODEL_MAPPINGS_DEFAULTS, true);
+}
+
 function parseIntEnv(val: string | undefined, fallback: number): number {
   if (val === undefined || val === "") return fallback;
   const n = Number.parseInt(val, 10);

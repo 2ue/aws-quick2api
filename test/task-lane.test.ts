@@ -6,7 +6,10 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { loadConfigFromEnv } from "../src/core/config.js";
 import { ExecutionLaneRegistry } from "../src/core/execution-lanes.js";
-import { createGatewayServer } from "../src/server.js";
+import { applyNoCacheRequestIsolation, createGatewayServer } from "../src/server.js";
+import { parseAnthropicMessagesRequest } from "../src/protocols/anthropic.js";
+import { parseChatCompletionsRequest } from "../src/protocols/openai-chat.js";
+import { parseResponsesRequest } from "../src/protocols/openai-responses.js";
 import {
   TaskLaneRegistry,
   TaskLaneStrategy,
@@ -1104,5 +1107,132 @@ describe("task lane thread derivation", () => {
       await gw.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("request-level no-cache routing", () => {
+  it("allocates a one-shot task-lane thread without retiring or mutating the existing warm thread", () => {
+    const retired: RetiredTaskThread[] = [];
+    const reg = new TaskLaneRegistry(2048, (item) => retired.push(item));
+    const first = reg.plan({
+      anchorAgentId: ANCHOR,
+      conversationKey: "anc_nocache_isolation",
+      scope: "master",
+      priorAssistantTurns: 0,
+      incognito: false,
+    });
+    assert.equal(
+      reg.markCompleted(first.key, first.threadId, 0, ["hash_nocache_turn1"], first.generation),
+      true,
+    );
+    reg.releaseInflight(first.key, first.threadId);
+    assert.equal(reg.hasThreadId(first.threadId), true);
+
+    const bypass = reg.plan({
+      anchorAgentId: ANCHOR,
+      conversationKey: "anc_nocache_isolation",
+      scope: "master",
+      priorAssistantTurns: 1,
+      priorPrefixHash: "hash_nocache_turn1",
+      incognito: false,
+      noCache: true,
+    });
+    assert.equal(bypass.ephemeral, true);
+    assert.equal(bypass.incremental, false);
+    assert.notEqual(bypass.threadId, first.threadId);
+    assert.equal(reg.hasThreadId(bypass.threadId), false, "one-shot no-cache thread must never enter the registry");
+    assert.equal(reg.hasThreadId(first.threadId), true, "existing warm thread must survive the no-cache request");
+    assert.equal(retired.some((item) => item.threadId === first.threadId), false);
+    assert.equal(reg.size, 1);
+
+    const reused = reg.plan({
+      anchorAgentId: ANCHOR,
+      conversationKey: "anc_nocache_isolation",
+      scope: "master",
+      priorAssistantTurns: 1,
+      priorPrefixHash: "hash_nocache_turn1",
+      incognito: false,
+    });
+    assert.equal(reused.ephemeral, false);
+    assert.equal(reused.incremental, true);
+    assert.equal(reused.threadId, first.threadId, "requests without the switch keep reusing the warm thread");
+    reg.releaseInflight(reused.key, reused.threadId);
+  });
+
+  it("parses both no-cache entry points on Anthropic, OpenAI Chat, and OpenAI Responses", () => {
+    const anthropicBody = {
+      model: "claude-sonnet-4-6",
+      max_tokens: 64,
+      messages: [{ role: "user", content: "hello" }],
+    };
+    const anthropicHeader = parseAnthropicMessagesRequest(anthropicBody, { "x-no-cache": "1" });
+    assert.equal(anthropicHeader.noCache, true);
+    assert.equal(anthropicHeader.requestedModel, "claude-sonnet-4-6");
+
+    const anthropicSuffix = parseAnthropicMessagesRequest(
+      { ...anthropicBody, model: "claude-sonnet-4-6[nocache]" },
+      {},
+    );
+    assert.equal(anthropicSuffix.noCache, true);
+    assert.equal(anthropicSuffix.requestedModel, "claude-sonnet-4-6");
+
+    const anthropicPlain = parseAnthropicMessagesRequest(anthropicBody, {});
+    assert.equal(anthropicPlain.noCache, undefined);
+    assert.equal(anthropicPlain.requestedModel, "claude-sonnet-4-6");
+
+    const chatSuffix = parseChatCompletionsRequest(
+      { model: "claude-sonnet-4-6[nocache]", messages: [{ role: "user", content: "hello" }] },
+      {},
+    );
+    assert.equal(chatSuffix.noCache, true);
+    assert.equal(chatSuffix.requestedModel, "claude-sonnet-4-6");
+
+    const chatHeader = parseChatCompletionsRequest(
+      { model: "claude-sonnet-4-6", messages: [{ role: "user", content: "hello" }] },
+      { "x-no-cache": "1" },
+    );
+    assert.equal(chatHeader.noCache, true);
+
+    const responsesHeader = parseResponsesRequest(
+      { model: "claude-sonnet-4-6", input: "hello" },
+      { "x-no-cache": "1" },
+    );
+    assert.equal(responsesHeader.noCache, true);
+
+    const responsesSuffix = parseResponsesRequest(
+      { model: "claude-sonnet-4-6[nocache]", input: "hello" },
+      {},
+    );
+    assert.equal(responsesSuffix.noCache, true);
+    assert.equal(responsesSuffix.requestedModel, "claude-sonnet-4-6");
+  });
+
+  it("server isolation clears affinity and warm-session state before execution", () => {
+    const body = {
+      model: "claude-sonnet-4-6",
+      max_tokens: 64,
+      messages: [
+        { role: "user", content: "same prompt" },
+        { role: "assistant", content: "prior answer" },
+        { role: "user", content: "same prompt" },
+      ],
+    };
+    const turn = parseAnthropicMessagesRequest(body, {
+      "x-session-id": "session-abcdefghijklmnop",
+      "x-no-cache": "1",
+    });
+    assert.equal(turn.noCache, true);
+    assert.ok(turn.conversationKey);
+    assert.ok(turn.currentInputPrefixHash);
+
+    applyNoCacheRequestIsolation(turn);
+    assert.equal(turn.conversationKey, undefined);
+    assert.equal(turn.incrementalUserText, undefined);
+    assert.equal(turn.currentInputPrefixHash, undefined);
+
+    const plain = parseAnthropicMessagesRequest(body, { "x-session-id": "session-abcdefghijklmnop" });
+    applyNoCacheRequestIsolation(plain);
+    assert.ok(plain.conversationKey, "cacheable requests keep their affinity key");
+    assert.ok(plain.currentInputPrefixHash, "cacheable requests keep their park hash");
   });
 });

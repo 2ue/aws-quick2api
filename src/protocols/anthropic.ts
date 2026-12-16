@@ -23,7 +23,7 @@ import { deriveConversationAffinityKey } from "../core/session-affinity.js";
 import { parseStopSequences } from "../core/stop-sequence-matcher.js";
 import { formatHistoryToolCall } from "../core/tool-bridge.js";
 import { resolveKnownModelId, resolveModelSelection } from "../services/model-catalog.js";
-import { buildStructuredOutputBridgePrompt, dedupeSupersededMidSystemNotices, officialErrorType, requireModelField, collectTurnEvents, toolRecoverySetsForTurn, estimateImageTokens, isRecord, parseDataUrlOrRemoteImage, type ProtocolAdapter } from "./common.js";
+import { buildStructuredOutputBridgePrompt, dedupeSupersededMidSystemNotices, officialErrorType, requireModelField, resolveNoCacheRequest, collectTurnEvents, toolRecoverySetsForTurn, estimateImageTokens, isRecord, parseDataUrlOrRemoteImage, type ProtocolAdapter } from "./common.js";
 
 function flattenAnthropicSystem(system: unknown): string | undefined {
   if (typeof system === "string") return system.trim() || undefined;
@@ -496,7 +496,7 @@ export function parseAnthropicMessagesRequest(
     : null;
   const stopSequences = parseStopSequences(body.stop_sequences, "stop_sequences", { allowSingleString: false });
 
-  const requestedModel = requireModelField(body);
+  const { requestedModel, noCache } = resolveNoCacheRequest(headers, requireModelField(body));
   const rawSystemPrompt = flattenAnthropicSystem(body.system);
   const leadingSystemParts: string[] = rawSystemPrompt ? [rawSystemPrompt] : [];
   const midConversationSystemParts: string[] = [];
@@ -787,6 +787,7 @@ export function parseAnthropicMessagesRequest(
 
   return {
     requestedModel,
+    ...(noCache ? { noCache: true } : {}),
     rawBody: slimRawBody,
     messageCount,
     ...(conversationKey ? { conversationKey } : {}),

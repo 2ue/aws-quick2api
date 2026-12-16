@@ -73,7 +73,7 @@ export interface TaskLanePlan {
   threadId: string;
   /** True => send only the newest user turn (history already upstream and prefix-hash verified). */
   incremental: boolean;
-  /** True => one-shot thread (incognito or concurrent collision); never stored in registry, retire on finish. */
+  /** True => one-shot thread (incognito, request-level no-cache, or concurrent collision); never stored in registry, retire on finish. */
   ephemeral: boolean;
   /** True => active tool list matches the previous turn on this thread (skip resending full customPrompt). */
   toolSignatureUnchanged: boolean;
@@ -126,6 +126,8 @@ export interface TaskLanePlanParams {
   toolSchemaSignature?: string;
   /** Incognito/stateless mode: never reuse a thread, never send incremental. */
   incognito: boolean;
+  /** Request-level no-cache (`x-no-cache: 1` / `[nocache]`): one-shot thread, never reuse or mutate cached state. */
+  noCache?: boolean;
   /** Force a fresh thread & cold replay (e.g. hijack/refusal retry). */
   forceColdReplay?: boolean;
   /** Account identifier (e.g. `wsHost::clientId`) for bulk invalidation on clear-cloud-sessions. */
@@ -298,7 +300,7 @@ export class TaskLaneRegistry {
    * Decides the thread for this request. Never throws; always returns a usable plan.
    *
    * Incremental is ONLY allowed when:
-   * - not incognito / not `forceColdReplay`
+   * - not incognito / not request-level no-cache / not `forceColdReplay`
    * - no concurrent request is currently in-flight for this key
    * - `priorAssistantTurns` matches `expectedNextPriorTurns` and is under `MAX_TURNS_PER_THREAD`
    * - `priorPrefixHash` is present and matches `expectedPrefixHashes` (cryptographic history check)
@@ -318,10 +320,11 @@ export class TaskLaneRegistry {
     const gen = this.generation;
     const acctGen = this.getAccountGeneration(params.accountKey);
 
-    // Incognito, missing conversationKey (e.g. image/file-only turns with no text anchor), OR
+    // Incognito, request-level no-cache, missing conversationKey (e.g. image/file-only turns with no text anchor), OR
     // concurrent collision on the same key: allocate a one-shot ephemeral thread so two callers
-    // can never share or clobber an `"anon"` or in-flight thread state.
-    if (params.incognito || !params.conversationKey?.trim() || this.inflightKeys.has(key)) {
+    // can never share or clobber an `"anon"` or in-flight thread state. None of these paths touch
+    // `states`, so an existing warm thread is left untouched for later cacheable requests.
+    if (params.incognito || params.noCache === true || !params.conversationKey?.trim() || this.inflightKeys.has(key)) {
       const threadId = buildThreadId(params.anchorAgentId, randomSuffix());
       return {
         key,
@@ -881,6 +884,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
         toolSignature,
         toolSchemaSignature,
         incognito: stateless,
+        noCache: input.turn.noCache === true,
         forceColdReplay: Boolean(input.forceColdReplay),
         accountKey: `${oauthCred.wsHost}::${oauthCred.clientId}`,
         retireMeta: { cred: oauthCred, proxyUrl: input.effectiveProxy },

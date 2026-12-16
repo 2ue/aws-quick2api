@@ -152,6 +152,8 @@ export interface ParsedProtocolTurn {
   fullTranscriptText: string;
   priorPrefixHash?: string;
   currentInputPrefixHash?: string;
+  /** Request-level no-cache routing (`x-no-cache: 1` header or `[nocache]` model suffix): never reuse warm threads, session affinity, or task-lane state, and never seed cache state for later requests. */
+  noCache?: boolean;
   /** Number of completed assistant turns preceding the current user/tool input group. */
   priorAssistantTurns?: number;
   incrementalUserText?: string;

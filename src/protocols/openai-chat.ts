@@ -21,6 +21,7 @@ import {
   estimateImageTokens,
   isRecord,
   requireModelField,
+  resolveNoCacheRequest,
   toolRecoverySetsForTurn,
   type ProtocolAdapter,
 } from "./common.js";
@@ -124,7 +125,7 @@ export function parseChatCompletionsRequest(
   const structuredPrompt = resolveStructuredOptionsAndValidate(body);
   const stopSequences = parseStopSequences(body.stop, "stop");
 
-  const requestedModel = requireModelField(body);
+  const { requestedModel, noCache } = resolveNoCacheRequest(headers, requireModelField(body));
   const { customTools: parsedCustomTools, nativeSdkTools } = parseOpenAiTools(body.tools);
   if (body.web_search_options && typeof body.web_search_options === "object") {
     if (!nativeSdkTools.includes("webSearch")) nativeSdkTools.push("webSearch");
@@ -318,6 +319,7 @@ export function parseChatCompletionsRequest(
 
   return {
     requestedModel,
+    ...(noCache ? { noCache: true } : {}),
     rawBody: buildSlimRawBody(body),
     messageCount: Array.isArray(body.messages) ? body.messages.length : 0,
     ...(conversationKey ? { conversationKey } : {}),

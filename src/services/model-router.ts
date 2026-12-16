@@ -1,6 +1,16 @@
 import { BUILTIN_MODEL_CONFIG, REGEX_MODEL_ALIASES, type ModelDefinition } from "./model-config.js";
 import type { ModelSelection, QuickAgentMode, QuickThinkingEffort, GatewayLane, SDKModel } from "../aws-quick/types.js";
+import { modelMappingDefaultsEnabled, resolveModelMappingsFilePath } from "../core/config.js";
 import { GatewayError } from "../core/types.js";
+import {
+  _resetModelMappingStoresForTest,
+  activeModelMappingLookup,
+  DEFAULT_MODEL_MAPPINGS,
+  getModelMappingStore,
+  hasActiveModelMappingStore,
+  installModelMappingStore,
+  registerModelMappingTargetValidator,
+} from "./model-mapping-store.js";
 
 export interface ModelRoute {
   requestedModel: string;
@@ -26,6 +36,8 @@ export interface ModelRoute {
    * when the `-think` variant is disabled instead of answering 403.
    */
   implicitAdaptive?: boolean;
+  /** Request-level cache bypass: `x-no-cache: 1` header or the `[nocache]` model suffix. */
+  noCache?: boolean;
   normalizations: string[];
 }
 
@@ -72,6 +84,35 @@ aliases.set("quick-opus55-think", { definition: byId.get("quick-opus55")!, effor
 const OPUS_55_CONDITIONAL_ALIAS_RE =
   /^(?:(?:us|eu|ap|global)\.)?(?:anthropic\.)?(?:claude[-_. ]?)?opus[-_. ]?5[-_. ]?5(?:-\d{8})?$/i;
 
+/**
+ * Operator model-mapping table (`<dataDir>/model-mappings.json`, see model-mapping-store.ts).
+ * The router consults it before the hardcoded aliases. The builtin baseline mirrors today's
+ * alias resolution, so an unconfigured gateway behaves exactly as before.
+ */
+function ensureActiveModelMappingStore(): void {
+  if (hasActiveModelMappingStore()) return;
+  const defaults = modelMappingDefaultsEnabled(process.env) ? DEFAULT_MODEL_MAPPINGS : [];
+  installModelMappingStore(getModelMappingStore(resolveModelMappingsFilePath(undefined, process.env), { defaults }));
+}
+
+function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { hit: AliasHit; noCache: boolean } | undefined {
+  ensureActiveModelMappingStore();
+  const lookup = activeModelMappingLookup(baseId);
+  if (!lookup) return undefined;
+  // The experimental task lane owns the bare Opus 5.5 aliases, so the builtin baseline defers to
+  // its conditional redirect. An operator mapping for the same id is explicit and wins.
+  if (lookup.source === "default" && opts?.taskLaneEnabled && OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId)) return undefined;
+  const hit = matchDefinition(modelBase(lookup.mapping.target));
+  return hit ? { hit, noCache: lookup.mapping.noCache } : undefined;
+}
+
+registerModelMappingTargetValidator((target) => {
+  const hit = matchDefinition(modelBase(target));
+  if (!hit) return "unknown model";
+  if (hit.definition.mode === "advanced") return "target requires Quick Advanced, which is disabled by default";
+  return null;
+});
+
 function modelBase(raw: string): string {
   // Strip aggregator/provider prefixes (`[aws]-`, `quick/`, `amazon-quick/`, …) BEFORE any
   // bracket handling so a leading `[aws]-` is never mistaken for an option bracket.
@@ -91,6 +132,8 @@ function modelBase(raw: string): string {
 
 export function canonicalModelId(raw: string): string {
   const base = modelBase(raw || "quick-balanced");
+  const mapped = matchMapping(base);
+  if (mapped) return mapped.hit.definition.id;
   return aliases.get(base)?.definition.id ?? base;
 }
 
@@ -227,12 +270,16 @@ export function resolveModelRoute(
     throw new GatewayError(`Model '${raw}' was not found.`, 404, "model_not_found", "model");
   }
   if (!/^[^\[\]]+(?:\[[^\[\]]+\])?$/.test(preStripped)) throw new GatewayError("Invalid model option syntax.", 400, "invalid_model_option", "model");
-  const found = matchDefinition(modelBase(raw), { taskLaneEnabled });
+  const baseId = modelBase(raw);
+  const mapped = matchMapping(baseId, { taskLaneEnabled });
+  const found = mapped?.hit ?? matchDefinition(baseId, { taskLaneEnabled });
   if (!found) throw new GatewayError(`Model '${raw}' was not found.`, 404, "model_not_found", "model");
   if (found.definition.mode === "advanced" && !allowAdvanced) {
     throw new GatewayError("Quick Advanced is not enabled by this gateway.", 403, "model_not_available", "model");
   }
+  let noCache = mapped?.noCache === true;
   const normalizations: string[] = found.normalized ? [found.normalized] : [];
+  if (mapped) normalizations.push("mapping:applied");
   let effort = found.effort;
   let effortExplicit = Boolean(found.explicitSuffix);
   // `quick-smart-off` pins thinking OFF: request-body enablement must never flip or 403 it.
@@ -254,7 +301,15 @@ export function resolveModelRoute(
       // (the catalog already advertises a 1M window for Quick-native models).
       if (option === "1m" || option === "1M") continue;
       if (key === "context" && (value === "1m" || value === "1M")) continue;
-      if (key.toLowerCase() !== "effort" && key.toLowerCase() !== "thinking_effort") throw new GatewayError(`Unknown model option '${key}'.`, 400, "invalid_model_option", "model");
+      const optionKey = key.toLowerCase();
+      if (optionKey === "nocache" || optionKey === "no_cache" || optionKey === "no-cache") {
+        if (value !== undefined && value !== "" && !["1", "true", "yes", "on"].includes(value.toLowerCase())) {
+          throw new GatewayError("nocache accepts 1, true, yes or on.", 400, "invalid_model_option", "model");
+        }
+        noCache = true;
+        continue;
+      }
+      if (optionKey !== "effort" && optionKey !== "thinking_effort") throw new GatewayError(`Unknown model option '${key}'.`, 400, "invalid_model_option", "model");
       effort = parseEffort(value, "model.effort", normalizations);
       hasEffortOption = true;
     }
@@ -352,12 +407,30 @@ export function resolveModelRoute(
     ...(found.definition.observed ? { observedModel: found.definition.observed } : {}),
     ...(effortExplicit ? { explicitEffort: true } : {}),
     ...(implicitAdaptive ? { implicitAdaptive: true } : {}),
+    ...(noCache ? { noCache: true } : {}),
     normalizations,
   };
 }
 
 export function routeSelection(route: ModelRoute): ModelSelection {
   return { model: route.quickId, agentMode: route.agentMode, thinkingEffort: route.thinkingEffort };
+}
+
+/**
+ * Request-level cache bypass (`x-no-cache: 1`). Kept next to the `[nocache]` model suffix so both
+ * paths share one definition; the HTTP layer ORs this with `route.noCache`.
+ */
+export function noCacheRequested(headers: Record<string, string | string[] | undefined> | undefined): boolean {
+  const raw = headers?.["x-no-cache"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
+}
+
+/** Test hook: drop the installed mapping store so the builtin baseline applies again. */
+export function _resetModelMappingRuntimeForTest(): void {
+  _resetModelMappingStoresForTest();
 }
 
 /** Directory projection of the builtin model configuration (used by the v1/models catalog). */

@@ -12,6 +12,7 @@ import {
   tryHandleAdminLogsRoutes,
   tryHandlePublicTelemetryRoutes,
 } from "./admin/logs-routes.js";
+import { tryHandleAdminModelMappingRoutes } from "./admin/model-mapping-routes.js";
 import { tryHandleAdminOAuthImportRoutes } from "./admin/oauth-import-routes.js";
 import type { WebAdminContext } from "./admin/route-helpers.js";
 import { tryHandleAdminSettingsRoutes } from "./admin/settings-routes.js";
@@ -55,6 +56,9 @@ export async function tryHandleWebAdminRoute(
     return true;
   }
   if (await tryHandleAdminLogsRoutes(req, res, route, ctx)) {
+    return true;
+  }
+  if (await tryHandleAdminModelMappingRoutes(req, res, route, ctx)) {
     return true;
   }
   if (await tryHandleAdminSettingsRoutes(req, res, route, abortSignal, ctx)) {

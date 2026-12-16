@@ -27,6 +27,7 @@ import {
   estimateImageTokens,
   isRecord,
   requireModelField,
+  resolveNoCacheRequest,
   toolRecoverySetsForTurn,
   type ProtocolAdapter,
 } from "./common.js";
@@ -136,7 +137,7 @@ export function parseResponsesRequest(
     );
   }
 
-  const requestedModel = requireModelField(body);
+  const { requestedModel, noCache } = resolveNoCacheRequest(headers, requireModelField(body));
   const { customTools: parsedCustomTools, nativeSdkTools } = parseOpenAiTools(body.tools);
   const toolChoice = parseOpenAiToolChoice(body.tool_choice, parsedCustomTools);
   const tools = filterOpenAiToolsByAllowedTools(parsedCustomTools, body.tool_choice);
@@ -450,6 +451,7 @@ export function parseResponsesRequest(
   });
   return {
     requestedModel,
+    ...(noCache ? { noCache: true } : {}),
     rawBody: buildSlimRawBody(body),
     messageCount: Array.isArray(body.input) ? body.input.length : typeof body.input === "string" ? 1 : 0,
     ...(conversationKey ? { conversationKey } : {}),

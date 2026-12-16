@@ -458,3 +458,30 @@ export function requireModelField(body: Record<string, unknown>): string {
   }
   return model;
 }
+
+export const NO_CACHE_HEADER = "x-no-cache";
+export const NO_CACHE_MODEL_SUFFIX = "[nocache]";
+
+/**
+ * Parses the two request-level no-cache entry points into one intent:
+ * - header `x-no-cache: 1` (also accepts true/yes/on, case-insensitive)
+ * - model suffix `[nocache]` (stripped before model routing so the public id still resolves)
+ */
+export function resolveNoCacheRequest(
+  headers: Record<string, string | string[] | undefined>,
+  requestedModel: string,
+): { requestedModel: string; noCache: boolean } {
+  const rawHeader = headers[NO_CACHE_HEADER];
+  const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  const headerFlag =
+    typeof headerValue === "string" && /^(?:1|true|yes|on)$/i.test(headerValue.trim());
+  const modelFlag = requestedModel.toLowerCase().endsWith(NO_CACHE_MODEL_SUFFIX);
+  if (!modelFlag) {
+    return { requestedModel, noCache: headerFlag };
+  }
+  const stripped = requestedModel.slice(0, -NO_CACHE_MODEL_SUFFIX.length).trim();
+  if (!stripped) {
+    throw new GatewayError("`model` is required.", 400, "invalid_request_error", "model");
+  }
+  return { requestedModel: stripped, noCache: true };
+}
