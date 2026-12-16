@@ -4869,7 +4869,7 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
           }),
         });
         assert.equal(resp.status, 200);
-        assert.equal(resp.headers.get("x-quick-effort"), "off", "disabled quick-smart-think fallback MUST lock x-quick-effort=off even with SMART_TOOLS_DEFAULT_LOW_EFFORT=true");
+        assert.equal(resp.headers.get("x-gateway-effort"), "off", "disabled quick-smart-think fallback MUST lock x-gateway-effort=off even with SMART_TOOLS_DEFAULT_LOW_EFFORT=true");
         assert.equal(observedThinkingEffort, "off", "outbound WS thinking_effort MUST stay off when quick-smart-think is disabled");
       } finally {
         await gwR4.close();
@@ -5323,7 +5323,7 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
           }),
         });
         assert.equal(rNoThinkField.status, 200);
-        assert.equal(rNoThinkField.headers.get("x-quick-effort"), "off");
+        assert.equal(rNoThinkField.headers.get("x-gateway-effort"), "off");
         assert.equal(observedEfforts[0], "off", "disabled quick-smart-think MUST prevent SMART_TOOLS_DEFAULT_LOW_EFFORT bypass when thinking field is omitted");
 
         // (b) explicit quick-smart-off + thinking:enabled -> MUST return 200 (never spurious 403) and keep effort=off!
@@ -5339,7 +5339,7 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
           }),
         });
         assert.equal(rSmartOff.status, 200, "explicit quick-smart-off with thinking:enabled must NOT be falsely rejected with 403");
-        assert.equal(rSmartOff.headers.get("x-quick-effort"), "off");
+        assert.equal(rSmartOff.headers.get("x-gateway-effort"), "off");
         assert.equal(observedEfforts[1], "off");
       } finally {
         await gwR5.close();

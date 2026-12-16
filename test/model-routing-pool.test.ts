@@ -256,8 +256,8 @@ describe("HTTP protocol routing contracts", () => {
           for (const stream of [false, true]) {
             const response = await fetch(`${base}/v1/${route}`, { method: "POST", headers: { Authorization: "Bearer test-key", "Content-Type": "application/json" }, body: JSON.stringify({ model: "claude-sonnet-5-5-thinking", ...payload, stream }) });
             assert.equal(response.status, 200);
-            assert.equal(response.headers.get("x-quick-thinking-effort"), "high");
-            assert.equal(response.headers.get("x-quick-thinking-visible"), String(visible));
+            assert.equal(response.headers.get("x-gateway-thinking-effort"), "high");
+            assert.equal(response.headers.get("x-gateway-thinking-visible"), String(visible));
             const text = await response.text();
             assert.equal(text.includes("TEST_UPSTREAM_THINKING"), visible);
             assert.ok(text.includes("PONG"));
@@ -293,7 +293,7 @@ describe("HTTP protocol routing contracts", () => {
           for (const stream of [false, true]) {
             const response = await fetch(`${base}/v1/${route}`, { method: "POST", headers: { Authorization: "Bearer test-key", "Content-Type": "application/json" }, body: JSON.stringify({ ...body, model, stream }) });
             assert.equal(response.status, 200);
-            assert.equal(response.headers.get("x-quick-agent-mode"), resolveModelRoute(model).agentMode);
+            assert.equal(response.headers.get("x-gateway-agent-mode"), resolveModelRoute(model).agentMode);
             const text = await response.text();
             assert.ok(text.includes("PONG"));
             if (stream) assert.match(text, /data:/);

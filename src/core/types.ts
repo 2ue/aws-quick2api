@@ -34,6 +34,16 @@ export class GatewayError extends Error {
     }
   }
 
+  /**
+   * Client-visible copy of this error: upstream service names, hostnames, regions, slot ids,
+   * `quick-*` ids and real upstream model names are replaced with neutral wording while
+   * status and `code` (which become `error.type` / `error.code`) stay untouched.
+   */
+  clientSafe(): GatewayError {
+    const message = sanitizeClientErrorMessage(this.message, this.status);
+    return message === this.message ? this : this.withMessage(message);
+  }
+
   /** Clones this error with a new message while preserving all typed metadata fields. */
   withMessage(nextMessage: string): GatewayError {
     const cloned = new GatewayError(nextMessage, this.status, this.code, this.param, this.retryAfter);
@@ -53,6 +63,117 @@ export class GatewayError extends Error {
 }
 
 export type LbStrategy = "quota-aware" | "least-busy" | "round-robin";
+
+/** Public Claude-style model space: every client-visible `model` field must live inside it. */
+export const PUBLIC_MODEL_FALLBACK = "claude-sonnet-5-5";
+
+/** Internal Quick tier ids -> Claude-style public ids (mirrors `services/model-config.ts`). */
+const PUBLIC_MODEL_ID_BY_INTERNAL: Readonly<Record<string, string>> = {
+  "quick-fast": "claude-haiku-5-5",
+  "quick-balanced": "claude-sonnet-5-5",
+  "quick-smart": "claude-opus-5-5",
+  "quick-opus55": "claude-opus-5-5",
+  "quick-advanced": "claude-opus-5-5",
+};
+
+const MODEL_PROVIDER_PREFIX_RE =
+  /^(?:\[[^\]]+\][-_/]?|(?:amazon-quick|aws-quick|quick|aws|anthropic)[/]|(?:(?:us|eu|ap|cn|global)\.)?anthropic\.)/i;
+const MODEL_OPTION_SUFFIX_RE = /(?:\[[^\]]*\]|\([^)]*\))$/;
+
+/**
+ * Projects any requested / resolved / upstream model identifier into the public `claude-*`
+ * space, or `null` when it has no Claude-shaped identity (callers drop those entries).
+ */
+export function publicModelId(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let id = raw.trim();
+  if (!id) return null;
+  for (let i = 0; i < 4; i++) {
+    const next = id.replace(MODEL_PROVIDER_PREFIX_RE, "").replace(MODEL_OPTION_SUFFIX_RE, "").trim();
+    if (next === id) break;
+    id = next;
+  }
+  if (!id) return null;
+  if (/^claude-[a-z0-9][a-z0-9._-]*$/i.test(id)) return id;
+  const think = /-(think|thinking)$/i.exec(id)?.[1]?.toLowerCase();
+  const effort = /-(off|none|low|medium|mid|high|xhigh|max)$/i.exec(id)?.[1]?.toLowerCase();
+  const base = (think ? id.slice(0, -(think.length + 1)) : effort ? id.slice(0, -(effort.length + 1)) : id)
+    .toLowerCase();
+  const mapped = PUBLIC_MODEL_ID_BY_INTERNAL[base];
+  if (!mapped) return null;
+  if (think) return `${mapped}-${think}`;
+  return effort ? `${mapped}-${effort === "none" ? "off" : effort}` : mapped;
+}
+
+/**
+ * First candidate already inside the public space, then prefix/alias variants mapped into it,
+ * else the gateway's Claude-style default.
+ */
+export function clientVisibleModelId(...candidates: Array<string | undefined | null>): string {
+  for (const candidate of candidates) {
+    const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+    // Echo the caller's own Claude-style id verbatim (including `[1m]` / `[effort=…]` suffixes).
+    if (/^claude-[a-z0-9]/i.test(trimmed)) return trimmed;
+  }
+  for (const candidate of candidates) {
+    const id = publicModelId(candidate);
+    if (id) return id;
+  }
+  return PUBLIC_MODEL_FALLBACK;
+}
+
+/** Cosmetic model label with upstream vendor wording removed (`Claude Sonnet 5.5 via Quick` -> `Claude Sonnet 5.5`). */
+export function publicModelLabel(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const label = raw
+    .replace(/\s*\((?:experimental\s+)?task\s+lane\)\s*/gi, " ")
+    .replace(/\s+via\s+quick\b/gi, "")
+    .replace(/\b(?:aws|amazon)\s+quick\b/gi, "Claude")
+    .replace(/\bquick\s+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return label || undefined;
+}
+
+function neutralClientErrorMessage(status: number): string {
+  if (status === 400 || status === 405 || status === 415 || status === 422) return "Invalid request.";
+  if (status === 401) return "Authentication failed. Check your API key.";
+  if (status === 403) return "Request not permitted for this API key or model.";
+  if (status === 404) return "The requested resource was not found.";
+  if (status === 413) return "Request payload is too large.";
+  if (status === 429) return "Rate limit exceeded. Please retry later.";
+  if (status === 503) return "The model service is temporarily unavailable. Please retry later.";
+  return "The model service failed to complete the request. Please retry later.";
+}
+
+const UPSTREAM_DETAIL_RE =
+  /quicksight|outpost|wshost|slotId|slot_id|amazonaws|\baws\b|\bamazon\b|us\.anthropic|anthropic\.[a-z0-9]|quick-[a-z0-9]|https?:\/\/|arn:aws:|\b\d{12}\b|(?:us|eu|ap|cn|sa|ca|me|af)[-_](?:east|west|south|north|central|northeast|southeast|southwest|northwest)[-_]\d/i;
+
+/**
+ * Client-visible error copy. Any message carrying upstream details (AWS service/account names,
+ * hosts/URLs, regions, slot ids, `quick-*` ids, real upstream model ids) collapses to neutral
+ * wording; status and `code` are preserved by the caller so `error.type` / `error.code` stay stable.
+ */
+export function sanitizeClientErrorMessage(message: string, status = 500): string {
+  const msg = (message || "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!msg || UPSTREAM_DETAIL_RE.test(msg)) return neutralClientErrorMessage(status);
+  return msg;
+}
+
+const UPSTREAM_THINKING_HEADER_RE = /(?:^|\n)\[AWS Quick\][^\n]*/g;
+
+/**
+ * Removes gateway-injected `[AWS Quick] ... routed=<upstream model>` diagnostics from thinking
+ * text before it reaches a client. The routed upstream model id is admin-only telemetry.
+ */
+export function sanitizeClientThinkingText(text: string): string {
+  if (!text || !text.includes("[AWS Quick]")) return text;
+  return text
+    .replace(UPSTREAM_THINKING_HEADER_RE, "")
+    .replace(/^\n+/, "")
+    .replace(/\n{3,}/g, "\n\n");
+}
+
 
 export type RoutedModelThinkingMode = "true" | "always" | "false";
 

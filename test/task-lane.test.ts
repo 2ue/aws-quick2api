@@ -433,7 +433,10 @@ describe("task lane thread derivation", () => {
       gw.keyPool.updateSettings({ taskLaneEnabled: true });
       const mResOn = await fetch(`${base}/v1/models`, { headers: authHdr });
       const mJsonOn = (await mResOn.json()) as { data: Array<{ id: string }> };
-      assert.ok(mJsonOn.data.some((m) => m.id === "quick-opus55"));
+      // The catalog stays inside the public `claude-*` space (no `quick-*` ids), while the
+      // hot-enabled task-lane model is still advertised under its Claude identity.
+      assert.ok(mJsonOn.data.some((m) => m.id === "claude-opus-5-5"));
+      assert.ok(!mJsonOn.data.some((m) => /^quick-/.test(m.id)), `catalog leaked quick ids: ${JSON.stringify(mJsonOn.data)}`);
       const dResOn = await fetch(`${base}/v1/models/quick-opus55`, { headers: authHdr });
       assert.equal(dResOn.status, 200);
       const cntOn = await fetch(`${base}/v1/messages/count_tokens`, {

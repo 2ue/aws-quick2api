@@ -5,6 +5,8 @@ import {
 } from "../core/stream/stream-error-classifier.js";
 import {
   GatewayError,
+  clientVisibleModelId,
+  sanitizeClientErrorMessage,
   type NormalizedFile,
   type NormalizedImage,
   type NormalizedTool,
@@ -823,7 +825,9 @@ export function formatAnthropicError(err: GatewayError): Record<string, unknown>
     error: {
       type: officialErrorType(err, "anthropic"),
       code: err.code,
-      message: clientSafe ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE : err.message,
+      message: clientSafe
+        ? CLEAN_CLIENT_CONTENT_FILTER_MESSAGE
+        : sanitizeClientErrorMessage(err.message, err.status),
       ...(err.param ? { param: err.param } : {})
     }
   };
@@ -943,18 +947,31 @@ function resolveAnthropicThinkingPolicy(
   return "header_only";
 }
 
+/**
+ * `header_only`: non-`-think` model without explicit thinking enabled — keep ONLY `[AWS Quick] ...`
+ * routed header lines (when `SHOW_ROUTED_MODEL_IN_THINKING=always`) and filter spontaneous adaptive `thinking_delta`.
+ * Upstream identity is scrubbed at the server boundary (`sanitizeClientStreamEvents`) before this adapter
+ * runs, so production clients never see these diagnostics.
+ */
 function filterAnthropicThinkingChunk(
   chunk: string,
   policy: "allow_all" | "header_only" | "drop_all",
 ): string {
   if (!chunk || policy === "drop_all") return "";
   if (policy === "allow_all") return chunk;
-  // `header_only`: non-`-think` model without explicit thinking enabled — keep ONLY `[AWS Quick] ...`
-  // routed header lines (when `SHOW_ROUTED_MODEL_IN_THINKING=always`) and filter spontaneous adaptive `thinking_delta`.
   const headerLines = chunk
     .split("\n")
     .filter((line) => line.startsWith("[AWS Quick] "));
   return headerLines.length > 0 ? `${headerLines.join("\n")}\n` : "";
+}
+
+/** Client-visible `model` value: the canonical Claude id, else the caller's Claude-shaped id. */
+function publicTurnModelId(turn: ParsedProtocolTurn): string {
+  return clientVisibleModelId(
+    turn.requestedModel,
+    turn.modelRoute?.canonicalModel,
+    turn.modelRoute?.internalId,
+  );
 }
 
 export const anthropicMessagesAdapter: ProtocolAdapter = {
@@ -981,7 +998,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
 
     const content: Array<Record<string, unknown>> = [];
     if (thinking) {
-      content.push({ type: "thinking", thinking, signature: "aws-quick-thinking" });
+      content.push({ type: "thinking", thinking, signature: "gateway-thinking-signature" });
     }
     if (text || toolCalls.length === 0) {
       const effectiveText = !text && rawStop === "content_filter" && refusalText ? refusalText : text;
@@ -995,7 +1012,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
       id,
       type: "message",
       role: "assistant",
-      model: turn.requestedModel,
+      model: publicTurnModelId(turn),
       content,
       stop_reason: stopReason,
       stop_sequence: stopReason === "stop_sequence" ? (stopSequence ?? null) : null,
@@ -1031,7 +1048,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
         yield sse("content_block_delta", {
           type: "content_block_delta",
           index: blockIndex,
-          delta: { type: "signature_delta", signature: "aws-quick-thinking" }
+          delta: { type: "signature_delta", signature: "gateway-thinking-signature" }
         });
       }
       if (openBlockKind !== null) {
@@ -1059,7 +1076,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
           id,
           type: "message",
           role: "assistant",
-          model: turn.requestedModel,
+          model: publicTurnModelId(turn),
           content: [],
           stop_reason: null,
           stop_sequence: null,

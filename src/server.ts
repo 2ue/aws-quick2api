@@ -20,7 +20,15 @@ import {
 } from "./core/config.js";
 import { QuickExecutionEngine, mapSdkError } from "./core/engine.js";
 import { UpstreamKeyPool } from "./core/key-pool.js";
-import { GatewayError, type GatewayConfig, type GatewayStreamEvent } from "./core/types.js";
+import {
+  GatewayError,
+  clientVisibleModelId,
+  publicModelId,
+  publicModelLabel,
+  sanitizeClientThinkingText,
+  type GatewayConfig,
+  type GatewayStreamEvent,
+} from "./core/types.js";
 import {
   anthropicModelEntry,
   extractClientCredential,
@@ -139,6 +147,58 @@ const PROTOCOL_ROUTES: Record<string, { adapter: ProtocolAdapter; tag: RequestPr
   "/v1/messages": { adapter: anthropicMessagesAdapter, tag: "anthropic-messages" },
   "/messages": { adapter: anthropicMessagesAdapter, tag: "anthropic-messages" }
 };
+
+/**
+ * Client-facing routing diagnostics. Header names and values are gateway-branded only: they
+ * never carry an upstream model id, host, region, slot id or account identity.
+ */
+const CLIENT_HEADER_MODE = "x-gateway-mode";
+const CLIENT_HEADER_EFFORT = "x-gateway-effort";
+const CLIENT_HEADER_ROUTED_MODEL = "x-gateway-routed-model";
+const CLIENT_HEADER_AGENT_MODE = "x-gateway-agent-mode";
+const CLIENT_HEADER_THINKING_EFFORT = "x-gateway-thinking-effort";
+const CLIENT_HEADER_THINKING_VISIBLE = "x-gateway-thinking-visible";
+const CLIENT_HEADER_NORMALIZED = "x-gateway-normalized";
+const CLIENT_CORS_EXPOSE_HEADERS =
+  `x-gateway-ignored-params, retry-after, ${CLIENT_HEADER_MODE}, ${CLIENT_HEADER_EFFORT}, ${CLIENT_HEADER_ROUTED_MODEL}`;
+
+/** Drops gateway-injected upstream routing diagnostics from thinking deltas before they reach a client. */
+async function* sanitizeClientStreamEvents(
+  events: AsyncGenerator<GatewayStreamEvent, void, unknown>,
+): AsyncGenerator<GatewayStreamEvent, void, unknown> {
+  for await (const ev of events) {
+    if (ev.type === "thinking") {
+      const text = sanitizeClientThinkingText(ev.text);
+      if (!text && ev.lateRoutingCorrection) continue;
+      if (!ev.actualRoutedModel && text === ev.text) {
+        yield ev;
+      } else {
+        const { actualRoutedModel: _actualRoutedModel, ...rest } = ev;
+        yield { ...rest, text };
+      }
+      continue;
+    }
+    yield ev;
+  }
+}
+
+/** Projects one formatted `/v1/models` entry into the public `claude-*` space, or drops it. */
+function toPublicModelEntry(
+  entry: ReturnType<typeof formatOpenAiModelList>[number],
+): ReturnType<typeof formatOpenAiModelList>[number] | null {
+  const id = publicModelId(entry.id);
+  if (!id) return null;
+  const name = publicModelLabel(entry.name);
+  return {
+    id,
+    object: "model",
+    created: entry.created,
+    owned_by: "anthropic",
+    ...(name ? { name } : {}),
+    context_length: entry.context_length,
+    max_input_tokens: entry.max_input_tokens,
+  };
+}
 
 export function createGatewayServer(options: GatewayServerOptions): GatewayServerInstance {
   const { config } = options;
@@ -493,7 +553,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           .slice(0, 1024);
         res.writeHead(204, {
           "access-control-allow-origin": "*",
-          "access-control-expose-headers": "x-gateway-ignored-params, retry-after, x-quick-mode, x-quick-effort, x-quick-routed-model",
+          "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS,
           "access-control-allow-methods": "GET, POST, OPTIONS",
           "access-control-allow-headers": sanitizedReqHdrs || staticCorsHeaders,
           "access-control-max-age": "86400",
@@ -598,17 +658,28 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           formatOpenAiModelList(filterTaskLaneModels(models, keyPool.getSettings().taskLaneEnabled))
         );
         const permittedForKey = clientKeys.filterModelsForClient(clientAuth, globallyEnabled);
+        // Client catalog is pinned to the public `claude-*` space: `quick-*` ids, real upstream
+        // model names and vendor labels are projected away (and duplicates collapsed).
+        const publicModels: ReturnType<typeof formatOpenAiModelList> = [];
+        const seenPublicIds = new Set<string>();
+        for (const entry of permittedForKey) {
+          const projected = toPublicModelEntry(entry);
+          if (!projected || seenPublicIds.has(projected.id)) continue;
+          seenPublicIds.add(projected.id);
+          publicModels.push(projected);
+        }
+        const modelCorsHeaders = { "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS };
         if (isAnthropicCaller(req)) {
-          const data = permittedForKey.map(anthropicModelEntry);
+          const data = publicModels.map(anthropicModelEntry);
           sendJson(
             res,
             200,
             { data, has_more: false, first_id: data[0]?.id ?? null, last_id: data[data.length - 1]?.id ?? null },
-            { allowCors: true }
+            { allowCors: true, extraHeaders: modelCorsHeaders }
           );
           return;
         }
-        sendJson(res, 200, { object: "list", data: permittedForKey }, { allowCors: true });
+        sendJson(res, 200, { object: "list", data: publicModels }, { allowCors: true, extraHeaders: modelCorsHeaders });
         return;
       }
 
@@ -634,12 +705,13 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         const models = formatOpenAiModelList(filterTaskLaneModels(rawModels, taskLaneEnabled));
         // The catalog advertises Claude-style ids while `canonicalId` is the internal `quick-*`
         // identity, so alias/variant lookups match on the public projection too.
-        const publicModelId = resolveModelRoute(targetId, {}, { taskLaneEnabled }).canonicalModel;
+        const canonicalPublicId = resolveModelRoute(targetId, {}, { taskLaneEnabled }).canonicalModel;
+        const publicTargetId = publicModelId(targetId) ?? publicModelId(canonicalPublicId) ?? publicModelId(canonicalId);
         // Variant/alias ids such as `quick-balanced[effort=high]` or `quick/claude-opus-4-6-high` are accepted by POST; accept them here too.
         const found =
           models.find((m) => m.id === targetId) ??
           (() => {
-            const base = models.find((m) => m.id === publicModelId) ?? models.find((m) => m.id === canonicalId);
+            const base = models.find((m) => m.id === canonicalPublicId) ?? models.find((m) => m.id === canonicalId);
             return base ? { ...base, id: targetId } : undefined;
           })();
         if (!found) {
@@ -653,7 +725,15 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         modelAccess.assertModelAllowed(effectiveDetailId);
         clientKeys.assertModelPermitted(clientAuth, canonicalId);
         clientKeys.assertModelPermitted(clientAuth, effectiveDetailId);
-        sendJson(res, 200, anthropicModels ? anthropicModelEntry(found) : found, { allowCors: true });
+        const projected = toPublicModelEntry(found);
+        if (!projected) {
+          throw new GatewayError(`Model '${targetId}' not found.`, 404, "model_not_found", "model");
+        }
+        const publicEntry = publicTargetId ? { ...projected, id: publicTargetId } : projected;
+        sendJson(res, 200, anthropicModels ? anthropicModelEntry(publicEntry) : publicEntry, {
+          allowCors: true,
+          extraHeaders: { "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS },
+        });
         return;
       }
 
@@ -682,7 +762,10 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           });
           enforceModelAccessWithAdaptiveFallback(clientAuth, canonicalModelId, countSelection);
         }
-        sendJson(res, 200, { input_tokens: estimateAnthropicTokens(body) }, { allowCors: true });
+        sendJson(res, 200, { input_tokens: estimateAnthropicTokens(body) }, {
+          allowCors: true,
+          extraHeaders: { "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS },
+        });
         return;
       }
 
@@ -838,18 +921,21 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           const buildProtocolResponseHeaders = (): Record<string, string> => {
             const mode = sanitizeHeaderVal(routingHeadersState.mode);
             const effort = sanitizeHeaderVal(routingHeadersState.effort);
-            const routedModel = sanitizeHeaderVal(routingHeadersState.routedModel);
+            // Clients only ever see their own Claude-shaped routing target; the observed upstream
+            // model (which may differ) stays in admin telemetry.
+            const routedModel = publicModelId(turn.modelRoute?.canonicalModel);
             const routeMeta = turn.modelRoute;
             const visibleThinking = config.showThinkingContent === true;
             return {
               ...ignoredParamsHeader(turn.rawBody),
-              ...(mode ? { "x-quick-mode": mode } : {}),
-              ...(effort ? { "x-quick-effort": effort } : {}),
-              ...(routedModel ? { "x-quick-routed-model": routedModel } : {}),
-              ...(routeMeta?.agentMode ? { "x-quick-agent-mode": sanitizeHeaderVal(routeMeta.agentMode) } : {}),
-              ...(routeMeta ? { "x-quick-thinking-effort": sanitizeHeaderVal(String(routeMeta.thinkingEffort)) } : {}),
-              "x-quick-thinking-visible": String(visibleThinking),
-              ...(routeMeta?.normalizations?.length ? { "x-quick-normalized": sanitizeHeaderVal(routeMeta.normalizations.join(", ")) } : {}),
+              "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS,
+              ...(mode ? { [CLIENT_HEADER_MODE]: mode } : {}),
+              ...(effort ? { [CLIENT_HEADER_EFFORT]: effort } : {}),
+              ...(routedModel ? { [CLIENT_HEADER_ROUTED_MODEL]: routedModel } : {}),
+              ...(routeMeta?.agentMode ? { [CLIENT_HEADER_AGENT_MODE]: sanitizeHeaderVal(routeMeta.agentMode) } : {}),
+              ...(routeMeta ? { [CLIENT_HEADER_THINKING_EFFORT]: sanitizeHeaderVal(String(routeMeta.thinkingEffort)) } : {}),
+              [CLIENT_HEADER_THINKING_VISIBLE]: String(visibleThinking),
+              ...(routeMeta?.normalizations?.length ? { [CLIENT_HEADER_NORMALIZED]: sanitizeHeaderVal(routeMeta.normalizations.join(", ")) } : {}),
             };
           };
           let flushEarlyArmed: boolean | undefined;
@@ -894,18 +980,22 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
             },
             { accountGroup: clientAuth.accountGroup },
             );
-          const events = tapStreamWithLedger(
-            tapStreamWithTrace(rawEvents, traceId, clientKeyId),
-            {
-              traceId,
-              model: turn.requestedModel,
-              key: clientAuth.keyName || "master",
-              ip: recordedIp,
-              ua,
-              protocol: protocolEntry.tag,
-              stream: Boolean(turn.stream),
-              meta: ledgerMeta
-            }
+          // Telemetry taps (trace + ledger) run BEFORE client sanitation so the admin console keeps
+          // the real routed model, while protocol adapters only ever see client-safe events.
+          const events = sanitizeClientStreamEvents(
+            tapStreamWithLedger(
+              tapStreamWithTrace(rawEvents, traceId, clientKeyId),
+              {
+                traceId,
+                model: turn.requestedModel,
+                key: clientAuth.keyName || "master",
+                ip: recordedIp,
+                ua,
+                protocol: protocolEntry.tag,
+                stream: Boolean(turn.stream),
+                meta: ledgerMeta
+              }
+            )
           );
 
           if (turn.stream) {
@@ -940,7 +1030,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
             await pipeSseStream(
               res,
               protocolAdapter.streamSse(events, turn),
-              (err) => protocolAdapter.formatSseErrorFrame(err),
+              (err) => protocolAdapter.formatSseErrorFrame(mapSdkError(err).clientSafe()),
 
               buildProtocolResponseHeaders,
               {
@@ -985,6 +1075,10 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
       let gwErr = mapSdkError(err);
       if (adminSurface) {
         gwErr = localizeAdminError(gwErr, resolveAdminLang(req));
+      } else {
+        // Protocol clients only ever see neutral wording: AWS service names, hosts, regions,
+        // slot ids, account ids and real upstream model ids stay admin-side.
+        gwErr = gwErr.clientSafe();
       }
       if (res.headersSent) {
         if (!res.writableEnded) res.end();
@@ -997,6 +1091,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         {
           allowCors: !adminSurface,
           extraHeaders: {
+            ...(adminSurface ? {} : { "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS }),
             ...(gwErr.status === 429
               ? { "retry-after": String(gwErr.retryAfter ?? (gwErr.code === "api_key_quota_exceeded" ? 3600 : 5)) }
               : gwErr.status === 503 && gwErr.retryAfter

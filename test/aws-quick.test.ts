@@ -11468,7 +11468,7 @@ describe("v0.1.25 P0 & P1 audit regression suite", () => {
     };
     assert.equal(forcedChoiceRes.choices[0]!.message.tool_calls, undefined, "forced tool_choice=write_file must reject bare-fenced read_file");
 
-    // 5) Streaming pure tool-call turn records ttftMs on `tool_call_start` AND reports x-quick-effort=low
+    // 5) Streaming pure tool-call turn records ttftMs on `tool_call_start` AND reports x-gateway-effort=low
     const tmpLedgerDir = mkdtempSync(path.join(os.tmpdir(), "aq25-ledger-ttft-"));
     try {
       const envPath = path.join(tmpLedgerDir, ".env");
@@ -11510,7 +11510,7 @@ describe("v0.1.25 P0 & P1 audit regression suite", () => {
           }),
         });
         assert.equal(res.status, 200);
-        assert.equal(res.headers.get("x-quick-effort"), "low");
+        assert.equal(res.headers.get("x-gateway-effort"), "low");
         await res.text();
         await new Promise((r) => setTimeout(r, 25));
         const recent = gw.usageLedger.overview("today").recent;
