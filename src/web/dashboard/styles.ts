@@ -533,7 +533,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     /* Segmented 1px Metric Strip */
     .metric-strip {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       background: var(--border);
       gap: 1px;
       border: 1px solid var(--border);
@@ -544,11 +544,9 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     @media (max-width: 1120px) {
       .metric-strip { grid-template-columns: repeat(3, 1fr); }
-      .metric-strip .metric-cell:nth-child(5) { grid-column: span 2; }
     }
     @media (max-width: 720px) {
       .metric-strip { grid-template-columns: repeat(2, 1fr); }
-      .metric-strip .metric-cell:nth-child(5) { grid-column: 1 / -1; }
     }
     .metric-cell { background: var(--panel); padding: 15px 16px; min-width: 0; }
     .metric-k { font-size: 12px; color: var(--fg-muted); margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; white-space: nowrap; }

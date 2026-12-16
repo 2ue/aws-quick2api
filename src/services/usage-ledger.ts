@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { estimateUsageCostUsd } from "./model-pricing.js";
 
 /**
  * Metadata-only request ledger behind the console overview. It stores counters per hour and dimension
@@ -14,12 +15,15 @@ export interface LedgerCounters {
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;
+  estimatedCostUsd: number;
+  pricedRequests: number;
 }
 
 interface Bucket extends LedgerCounters {
   hour: number;
   model: string;
   routedModel?: string;
+  pricingModel?: string;
   key: string;
   ip: string;
   account: string;
@@ -32,6 +36,8 @@ export interface LedgerRecord {
   model: string;
   /** Actual underlying upstream model returned by AWS Quick dynamic routing (e.g. claude-opus-5-5). */
   routedModel?: string;
+  /** Exact provider model identifier used to match regional price-list entries. */
+  pricingModel?: string;
   key: string;
   ip: string;
   account: string;
@@ -67,6 +73,7 @@ export interface LedgerRecord {
   cacheReadTokens: number;
   cacheWriteTokens?: number;
   outputTokens: number;
+  estimatedCostUsd?: number;
 }
 
 export type LedgerRange = "today" | "7d" | "30d";
@@ -78,13 +85,15 @@ const FLUSH_DEBOUNCE_MS = 60_000;
 const RECENT_LIMIT = 100;
 const UNKNOWN = "-";
 
-const zero = (): LedgerCounters => ({ requests: 0, errors: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0 });
+const zero = (): LedgerCounters => ({ requests: 0, errors: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, estimatedCostUsd: 0, pricedRequests: 0 });
 const add = (t: LedgerCounters, r: LedgerCounters): void => {
   t.requests += r.requests;
   t.errors += r.errors;
   t.inputTokens += r.inputTokens;
   t.cacheReadTokens += r.cacheReadTokens;
   t.outputTokens += r.outputTokens;
+  t.estimatedCostUsd += r.estimatedCostUsd;
+  t.pricedRequests += r.pricedRequests;
 };
 const totalTokens = (c: LedgerCounters): number => c.inputTokens + c.cacheReadTokens + c.outputTokens;
 
@@ -107,11 +116,16 @@ export class UsageLedger {
   }
 
   record(r: LedgerRecord): void {
-    const routedModel = r.routedModel ? String(r.routedModel).replace(/^us\.anthropic\./, "").trim() : undefined;
+    const rawRoutedModel = r.routedModel ? String(r.routedModel).trim() : undefined;
+    const routedModel = rawRoutedModel ? rawRoutedModel.replace(/^us\.anthropic\./, "") : undefined;
+    const pricingModel = r.pricingModel || rawRoutedModel || routedModel || r.model;
+    const estimatedCostUsd = estimateUsageCostUsd(pricingModel, r);
     const rec: LedgerRecord = {
       ...r,
       model: r.model || UNKNOWN,
       ...(routedModel ? { routedModel } : {}),
+      ...(pricingModel ? { pricingModel } : {}),
+      ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
       key: r.key || UNKNOWN,
       ip: this.recordIp ? r.ip || UNKNOWN : UNKNOWN,
       account: r.account || UNKNOWN
@@ -120,13 +134,14 @@ export class UsageLedger {
     if (this.recent.length > RECENT_LIMIT) this.recent.length = RECENT_LIMIT;
 
     const hour = Math.floor(rec.at / HOUR);
-    const id = `${hour}|${rec.model}|${routedModel || ""}|${rec.key}|${rec.ip}|${rec.account}`;
+    const id = `${hour}|${rec.model}|${routedModel || ""}|${pricingModel || ""}|${rec.key}|${rec.ip}|${rec.account}`;
     let b = this.buckets.get(id);
     if (!b) {
       b = {
         hour,
         model: rec.model,
         ...(routedModel ? { routedModel } : {}),
+        ...(pricingModel ? { pricingModel } : {}),
         key: rec.key,
         ip: rec.ip,
         account: rec.account,
@@ -140,6 +155,10 @@ export class UsageLedger {
     b.inputTokens += rec.inputTokens;
     b.cacheReadTokens += rec.cacheReadTokens;
     b.outputTokens += rec.outputTokens;
+    if (estimatedCostUsd !== undefined && rec.inputTokens + rec.cacheReadTokens + rec.outputTokens > 0) {
+      b.estimatedCostUsd += estimatedCostUsd;
+      b.pricedRequests += 1;
+    }
     this.markDirty();
   }
 
@@ -338,8 +357,21 @@ export class UsageLedger {
           inputTokens: Number.isFinite(b.inputTokens) ? b.inputTokens : 0,
           cacheReadTokens: Number.isFinite(b.cacheReadTokens) ? b.cacheReadTokens : 0,
           outputTokens: Number.isFinite(b.outputTokens) ? b.outputTokens : 0,
+          estimatedCostUsd: Number.isFinite(b.estimatedCostUsd) ? b.estimatedCostUsd : 0,
+          pricedRequests: Number.isFinite(b.pricedRequests) ? b.pricedRequests : 0,
         };
-        const key = `${b.hour}|${b.model}|${b.routedModel || ""}|${b.key}|${ip}|${b.account}`;
+        if (!Number.isFinite(b.estimatedCostUsd)) {
+          const legacyEstimate = estimateUsageCostUsd(b.pricingModel || b.routedModel || b.model, {
+            inputTokens: normalized.inputTokens,
+            cacheReadTokens: normalized.cacheReadTokens,
+            outputTokens: normalized.outputTokens,
+          });
+          if (legacyEstimate !== undefined && normalized.inputTokens + normalized.cacheReadTokens + normalized.outputTokens > 0) {
+            normalized.estimatedCostUsd = legacyEstimate;
+            normalized.pricedRequests = normalized.requests;
+          }
+        }
+        const key = `${b.hour}|${b.model}|${b.routedModel || ""}|${b.pricingModel || ""}|${b.key}|${ip}|${b.account}`;
         const existing = this.buckets.get(key);
         if (existing) {
           add(existing, normalized);
@@ -350,9 +382,15 @@ export class UsageLedger {
       this.recent = (data.recent ?? []).slice(0, RECENT_LIMIT).map((r) => {
         const rawIp = r.ip || UNKNOWN;
         if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
+        const pricingModel = r.pricingModel || r.routedModel || r.model;
+        const estimatedCostUsd = Number.isFinite(r.estimatedCostUsd)
+          ? r.estimatedCostUsd
+          : estimateUsageCostUsd(pricingModel, r);
         return {
           ...r,
           ip: this.recordIp ? rawIp : UNKNOWN,
+          ...(pricingModel ? { pricingModel } : {}),
+          ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
         };
       });
       if (this.buckets.size > MAX_BUCKETS) {

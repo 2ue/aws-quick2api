@@ -295,6 +295,11 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     }
     window.__vscrollRegistry = {};
     function fmt(n) { return Number(n || 0).toLocaleString("en-US"); }
+    function fmtUsd(n) {
+      const value = Number(n);
+      if (!Number.isFinite(value)) return "—";
+      return "$" + value.toFixed(value >= 1 ? 2 : value >= 0.01 ? 4 : value >= 0.0001 ? 6 : 8);
+    }
     // Friendly token counts: 1.2万 / 3.4亿 (zh) or 12.3K / 3.4M (en); full number stays in hover title.
     function fmtTok(n) {
       const v = Number(n || 0), a = Math.abs(v);
@@ -351,7 +356,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           '<div class="lat-sub">' + esc(tr("首包 ", "TTFT ")) + ttftText + '</div>' +
         '</div></td>';
     }
-    function renderTokenCellHtml(inputTok, cacheReadTok, cacheWriteTok, outputTok) {
+    function renderTokenCellHtml(inputTok, cacheReadTok, cacheWriteTok, outputTok, estimatedCostUsd) {
       const safeNum = (v) => { const n = Number(v || 0); return Number.isFinite(n) && n > 0 ? n : 0; };
       const inp = safeNum(inputTok);
       const cr = safeNum(cacheReadTok);
@@ -367,7 +372,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         ...(cr > 0 ? [tr("缓存命中: ", "Cache read: ") + fmt(cr)] : []),
         ...(cw > 0 ? [tr("缓存写入: ", "Cache write: ") + fmt(cw)] : []),
         tr("输出: ", "Output: ") + fmt(out),
-        tr("总计: ", "Total: ") + fmt(grandTotal)
+        tr("总计: ", "Total: ") + fmt(grandTotal),
+        ...(Number.isFinite(Number(estimatedCostUsd)) ? [tr("预计费用: ", "Estimated cost: ") + fmtUsd(estimatedCostUsd)] : [])
       ];
       let subHtml = "";
       if (cr > 0 && promptTotal > 0) {
@@ -377,6 +383,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         subHtml = '<div class="tok-sub-muted">' + esc(tr("缓写 ", "Write ")) + fmtTokCompact(cw) + '</div>';
       } else {
         subHtml = '<div class="tok-sub-muted">' + esc(tr("总计 ", "Total ")) + fmtTokCompact(grandTotal) + '</div>';
+      }
+      if (Number.isFinite(Number(estimatedCostUsd))) {
+        subHtml += '<div class="tok-sub-muted">≈ ' + fmtUsd(estimatedCostUsd) + '</div>';
       }
       return '<td class="num-col mono" title="' + esc(tipParts.join(" · ")) + '">' +
         '<div class="cell-stack align-right">' +
@@ -761,6 +770,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           showOvTip(ev,
             '<div class="ov-tip-hdr mono"><span class="ov-sw" style="display:inline-block;background:' + color + ';margin-right:6px;"></span>' + esc(r.name) + '</div>' +
             '<div class="ov-tip-row"><span class="ov-tip-k">Tokens</span><span>' + fmt(r.totalTokens) + ' (' + pct + ')</span></div>' +
+            (Number.isFinite(Number(r.estimatedCostUsd)) ? '<div class="ov-tip-row"><span class="ov-tip-k">' + tr("预计费用", "Est. cost") + '</span><span>' + fmtUsd(r.estimatedCostUsd) + '</span></div>' : '') +
             '<div class="ov-tip-row"><span class="ov-tip-k">' + tr("请求数", "Requests") + '</span><span>' + fmt(r.requests) + '</span></div>'
           );
         }
@@ -1038,7 +1048,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         '</div></td>' +
         '<td style="max-width:260px;white-space:normal;">' + ctxCellInner + '</td>' +
         renderLatencyCellHtml(row.ttftMs, row.durationMs) +
-        renderTokenCellHtml(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.outputTokens) +
+        renderTokenCellHtml(row.inputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.outputTokens, row.estimatedCostUsd) +
       '</tr>';
     }
 
@@ -1118,7 +1128,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           cacheReadTokens: Number(r.cacheReadTokens || 0),
           cacheWriteTokens: cw,
           outputTokens: Number(r.outputTokens || 0),
-          totalTokens: Number(r.inputTokens || 0) + Number(r.cacheReadTokens || 0) + Number(r.outputTokens || 0)
+          totalTokens: Number(r.inputTokens || 0) + Number(r.cacheReadTokens || 0) + Number(r.outputTokens || 0),
+          estimatedCostUsd: typeof r.estimatedCostUsd === "number" ? r.estimatedCostUsd : undefined
         });
       }).join("");
     }
@@ -1408,6 +1419,14 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         : "";
       $("ovTok").innerHTML = tokSpan(t.totalTokens);
       $("ovTokSub").textContent = tr("入 ", "In ") + fmtTok(t.inputTokens) + tr(" · 缓 ", " · Cache ") + fmtTok(t.cacheReadTokens) + tr(" · 出 ", " · Out ") + fmtTok(t.outputTokens);
+      const pricedRequests = Number(t.pricedRequests || 0);
+      const pricingDate = o.pricing && o.pricing.fetchedAt ? new Date(o.pricing.fetchedAt).toLocaleDateString() : "";
+      $("ovCost").textContent = pricedRequests > 0 ? fmtUsd(t.estimatedCostUsd) : "—";
+      $("ovCostSub").textContent = tr("已计价 ", "Priced ") + fmt(pricedRequests) + tr(" / ", " / ") + fmt(t.requests || 0) + tr(" 次请求", " requests") +
+        (pricingDate ? tr(" · 价目更新 ", " · Prices updated ") + pricingDate : "");
+      $("ovCost").title = o.pricing && o.pricing.source
+        ? tr("按实际路由模型与 AWS Bedrock 公开单价估算。", "Estimated from the routed model and published AWS Bedrock rates.") + "\\n" + o.pricing.source
+        : tr("按实际路由模型与公开单价估算。", "Estimated from the routed model and public rates.");
       $("ovCache").textContent = (t.cacheHitRatePercent || 0) + "%";
       if (o.runtime) renderWarmPoolCard(o.runtime, o.keyPool);
       renderRuntimePulse(o.runtimeMemory, lastConsoleData);

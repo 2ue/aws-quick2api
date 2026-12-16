@@ -249,6 +249,11 @@ export function reportRateLimitInPool(ctx: SlotHealthContext, rawKey: string, re
   const until = now + effectiveBackoff;
   if (until > slot.cooldownUntil) slot.cooldownUntil = until;
   ctx.affinityTable.evictAllForKey(slot.rawKey);
+  const lastProbe = ctx.quotaProbeCooldownBySlot.get(slot.slotId) || 0;
+  if (now - lastProbe > 60_000) {
+    ctx.quotaProbeCooldownBySlot.set(slot.slotId, now);
+    try { ctx.getOnQuotaExhausted()?.(slot.slotId); } catch { /* diagnostic probes are best-effort */ }
+  }
 }
 
 /**

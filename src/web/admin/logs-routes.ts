@@ -3,6 +3,7 @@ import os from "node:os";
 import type { UpstreamKeyPool } from "../../core/key-pool.js";
 import { GatewayError } from "../../core/types.js";
 import type { LedgerRange } from "../../services/usage-ledger.js";
+import { getPricingSnapshotInfo } from "../../services/model-pricing.js";
 import { getUpstreamAnomaliesSnapshot } from "../../services/upstream-anomalies.js";
 import { buildAdminSettingsPayload, type WebAdminContext } from "./route-helpers.js";
 
@@ -190,6 +191,7 @@ export async function tryHandleAdminLogsRoutes(
     sendJson(res, 200, {
       object: "gateway.overview",
       ...overview,
+      pricing: getPricingSnapshotInfo(),
       recent: enrichedRecent,
       runtime: engine.runtimeStats(),
       runtimeMemory,

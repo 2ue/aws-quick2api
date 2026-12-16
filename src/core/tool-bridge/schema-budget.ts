@@ -986,6 +986,9 @@ export function buildToolBridgePrompt(
     isWorkspaceToolset && toolChoice === "auto" && opts?.proactiveWorkspaceTools !== false
       ? "When I ask about my project, codebase, files, logs, or commands, inspect them with the matching `<tool_call>` tools first rather than asking which project or pasting full file edits inline."
       : "";
+  const deferredToolSearchLine = effectiveTools.some((tool) => tool.name === "ToolSearch")
+    ? "A missing Quick connector does not mean a client MCP tool is unavailable. For deferred tools, first invoke ToolSearch with query=\"select:<exact_tool_name>\" and max_results=5. After ToolSearch returns the schema, invoke the discovered action and continue the task; discovery alone does not complete the requested operation."
+    : "";
   const extraNoteLine = opts?.extraNote?.trim() ? opts.extraNote.trim().slice(0, 600) : "";
   const systemCorrectionLine = opts?.systemCorrectionNote?.trim() || "";
 
@@ -1021,6 +1024,7 @@ export function buildToolBridgePrompt(
     "This client tool catalog is independent of Quick's internal tools and connected sources. Use this bridge for client actions; a missing Quick connector does not mean a client MCP tool is unavailable.",
     ...(localWriteNote ? [localWriteNote] : []),
     ...(proactiveWorkspaceLine ? [proactiveWorkspaceLine] : []),
+    ...(deferredToolSearchLine ? [deferredToolSearchLine] : []),
     ...(fastPriorityLine ? [fastPriorityLine] : []),
     ...(extraNoteLine ? [extraNoteLine] : []),
     ...(systemCorrectionLine ? [systemCorrectionLine] : []),
