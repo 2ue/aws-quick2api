@@ -11,6 +11,11 @@ import {
 export const HIJACK_GUARD_MAX_BUFFER_CHARS = 600;
 export const SOFT_REFUSAL_GUARD_MAX_BUFFER_CHARS = 560;
 export const STRUCTURED_OUTPUT_PREAMBLE_MAX_BUFFER_CHARS = 600;
+export const PLAIN_CHAT_PREAMBLE_FAST_CHECK_WEIGHTED_CHARS = 36;
+export const PLAIN_CHAT_PREAMBLE_MAX_BUFFER_WEIGHTED_CHARS = 260;
+
+export const PLAIN_CHAT_TOOL_PREAMBLE_SIGNAL_RE =
+  /(?:\blet\s+(?:me|us)\b|\blet's\b|\bi(?:'ll|\s+will|\s+am\s+going\s+to|\s+can|\s+should|\s+need\s+to)\s+(?:first\s+|quickly\s+|now\s+)?(?:check|run|execute|use|try|read|inspect|locate|find|search|list|look|open|verify|compute|calculate|evaluate|write|create|fetch|query|grep|scan|explore|test|see|get|grab|pull)\b|^(?:using|running|checking|searching|reading|inspecting|locating|finding|listing|executing|calculating|computing|opening|looking\s+(?:at|up|for|into))\b|(?:让我|我先|我来|我帮你|我为你|我给你|我直接|我用|我使用|我试|我尝试|我去|我查|我读|我看|我找|我搜|我算|我运行|我执行|我检查|这里我|先用|先帮|先查|先读|先看|先找|先搜|先运行|先执行|正在(?:检查|运行|执行|查询|读取|搜索|查找|计算|查看)|思路\s*[：:]|步骤\s*[：:]|方案\s*[：:])|\b(?:run_python|python|bash|shell|terminal|command|script|file_read|file_matches|folder_list|fdfind|ripgrep|workspace|code\s+execution|sandbox)\b)/i;
 
 export const EARLY_RELEASE_GUARD_SIGNAL_RE =
   /\b(?:i\s+(?:cannot|can't|won't|am\s+unable|don't\s+have\s+access)|sorry,?\s+i\s+(?:cannot|can't|won't|don't)|apolog|refuse|prompt\s+injection|untrusted|impersonat|pretend|disclaimer|harness|workflow\s+client|running\s+in\s+the\s+cloud|cloud\s+session|aws\s+quick|amazon\s+quick|no\s+(?:local\s+|connected\s+)?devices?|unknown\s+tool|list_outposts|folder_list|file_matches|file_read|file_write|file_edit|file_search|ripgrep|shell_exec|web_search|tool_call|function_calls|outposts?)\b|<\/?(?:tool_call|invoke|antml:invoke|function_calls|antml:function_calls)\b|抱歉|我无法|我不能|我是云端助手|无法访问|无法直接|无法执行|无法使用|无法调用|无法读取|无法操作|访问不了|读取不了|调用不了|执行不了|操作不了|拒绝|安全限制|没有权限|无权限|指令注入|桌面端|本地设备|本地文件夹|本地工具|本地环境|本地命令|云端会话|云端运行|运行在云端|在云端运行|处于云端|位于云端|部署在云端|云端环境|云端模型|云端代理|云端沙盒|系统偏好/i;
@@ -54,6 +59,7 @@ export interface StreamLeadGuardOptions {
   guardFastCloudToolHijack?: boolean;
   guardSoftRefusal?: boolean;
   guardStructuredOutputToolPreamble?: boolean;
+  guardPlainChatCloudToolPreamble?: boolean;
 }
 
 /**
@@ -63,6 +69,7 @@ export interface StreamLeadGuardOptions {
  * 3. Fast-mode cloud-tool hijack lead guard (`HIJACK_GUARD_MAX_BUFFER_CHARS`)
  * 4. Soft-refusal lead guard (`SOFT_REFUSAL_GUARD_MAX_BUFFER_CHARS`)
  * 5. Structured-output (`json_schema`/`json_object`) pre-cloud-tool conversational preamble guard
+ * 6. Plain-chat short pre-cloud-tool preamble guard (`PLAIN_CHAT_PREAMBLE_MAX_BUFFER_WEIGHTED_CHARS`)
  */
 export class StreamLeadGuard {
   private usageLimitPrefixBuf = "";
@@ -76,11 +83,19 @@ export class StreamLeadGuard {
   private structuredPreambleGuardActive: boolean;
   private structuredPreambleBuf = "";
   private droppedStructuredPreamble = false;
+  private plainChatPreambleGuardActive: boolean;
+  private plainChatPreambleBuf = "";
 
   constructor(options: StreamLeadGuardOptions) {
     this.hijackGuardActive = Boolean(options.guardFastCloudToolHijack);
     this.softRefusalGuardActive = Boolean(options.guardSoftRefusal && !options.guardFastCloudToolHijack);
     this.structuredPreambleGuardActive = Boolean(options.guardStructuredOutputToolPreamble);
+    this.plainChatPreambleGuardActive = Boolean(
+      options.guardPlainChatCloudToolPreamble &&
+        !this.hijackGuardActive &&
+        !this.softRefusalGuardActive &&
+        !this.structuredPreambleGuardActive,
+    );
   }
 
   shouldDeferRoutedThinking(): boolean {
@@ -88,7 +103,8 @@ export class StreamLeadGuard {
       !this.usageLimitChecked ||
       this.hijackGuardActive ||
       this.softRefusalGuardActive ||
-      this.structuredPreambleGuardActive
+      this.structuredPreambleGuardActive ||
+      this.plainChatPreambleGuardActive
     );
   }
 
@@ -106,7 +122,8 @@ export class StreamLeadGuard {
       this.contentFilterPrefixBuf.length +
       this.hijackGuardBuf.length +
       this.softRefusalGuardBuf.length +
-      this.structuredPreambleBuf.length
+      this.structuredPreambleBuf.length +
+      this.plainChatPreambleBuf.length
     );
   }
 
@@ -116,7 +133,8 @@ export class StreamLeadGuard {
       this.contentFilterPrefixBuf.length > 0 ||
       this.hijackGuardBuf.length > 0 ||
       this.softRefusalGuardBuf.length > 0 ||
-      this.structuredPreambleBuf.length > 0
+      this.structuredPreambleBuf.length > 0 ||
+      this.plainChatPreambleBuf.length > 0
     );
   }
 
@@ -232,6 +250,39 @@ export class StreamLeadGuard {
       }
       return { kind: "buffered" };
     }
+    if (this.plainChatPreambleGuardActive) {
+      this.plainChatPreambleBuf += textPart;
+      const buf = this.plainChatPreambleBuf;
+      const trimmed = buf.trimStart();
+      if (!trimmed) return { kind: "buffered" };
+      // Immediate 0ms release for direct structured/code/heading/list answers.
+      if (
+        trimmed.startsWith("```") ||
+        trimmed.startsWith("#") ||
+        trimmed.startsWith("{") ||
+        trimmed.startsWith("[") ||
+        trimmed.startsWith("|") ||
+        /^[-*+]\s/.test(trimmed) ||
+        /^\d+\.\s/.test(trimmed)
+      ) {
+        this.plainChatPreambleGuardActive = false;
+        this.plainChatPreambleBuf = "";
+        return { kind: "emit", text: buf };
+      }
+      const wLen = weightedGuardLen(trimmed);
+      const hasToolPreambleCue = PLAIN_CHAT_TOOL_PREAMBLE_SIGNAL_RE.test(trimmed);
+      if (
+        wLen >= PLAIN_CHAT_PREAMBLE_MAX_BUFFER_WEIGHTED_CHARS ||
+        /\n\n\S/.test(trimmed) ||
+        /\n\s*```/.test(trimmed) ||
+        (!hasToolPreambleCue && wLen >= PLAIN_CHAT_PREAMBLE_FAST_CHECK_WEIGHTED_CHARS)
+      ) {
+        this.plainChatPreambleGuardActive = false;
+        this.plainChatPreambleBuf = "";
+        return { kind: "emit", text: buf };
+      }
+      return { kind: "buffered" };
+    }
     return { kind: "emit", text: textPart };
   }
 
@@ -337,6 +388,13 @@ export class StreamLeadGuard {
         this.droppedStructuredPreamble = false;
       }
     }
+    if (this.plainChatPreambleGuardActive || this.plainChatPreambleBuf) {
+      this.plainChatPreambleGuardActive = false;
+      if (this.plainChatPreambleBuf) {
+        chunks.push(this.plainChatPreambleBuf);
+        this.plainChatPreambleBuf = "";
+      }
+    }
     if (this.usageLimitPrefixBuf || this.contentFilterPrefixBuf) {
       this.usageLimitChecked = true;
       this.contentFilterPrefixChecked = true;
@@ -383,12 +441,17 @@ export class StreamLeadGuard {
         this.softRefusalGuardBuf += flushed;
         return { kind: "ok", shouldFlushRoutedThinking: false };
       }
+      if (this.plainChatPreambleGuardActive) {
+        this.plainChatPreambleBuf += flushed;
+        return { kind: "ok", shouldFlushRoutedThinking: false };
+      }
       return { kind: "ok", emitText: flushed, shouldFlushRoutedThinking: true };
     }
     this.contentFilterPrefixChecked = true;
     return {
       kind: "ok",
-      shouldFlushRoutedThinking: !this.hijackGuardActive && !this.softRefusalGuardActive,
+      shouldFlushRoutedThinking:
+        !this.hijackGuardActive && !this.softRefusalGuardActive && !this.plainChatPreambleGuardActive,
     };
   }
 
@@ -433,6 +496,13 @@ export class StreamLeadGuard {
         this.droppedStructuredPreamble = false;
       }
     }
+    if (this.plainChatPreambleGuardActive || this.plainChatPreambleBuf) {
+      this.plainChatPreambleGuardActive = false;
+      if (this.plainChatPreambleBuf) {
+        flushed.push(this.plainChatPreambleBuf);
+        this.plainChatPreambleBuf = "";
+      }
+    }
     return flushed;
   }
 
@@ -448,6 +518,8 @@ export class StreamLeadGuard {
     this.structuredPreambleGuardActive = false;
     this.structuredPreambleBuf = "";
     this.droppedStructuredPreamble = false;
+    this.plainChatPreambleGuardActive = false;
+    this.plainChatPreambleBuf = "";
     this.usageLimitPrefixBuf = "";
     this.contentFilterPrefixBuf = "";
   }

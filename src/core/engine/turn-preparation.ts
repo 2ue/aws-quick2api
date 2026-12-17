@@ -205,12 +205,12 @@ export function prepareTurnPrompts(params: {
               ? "Response preference: Please do not call run_python, shell, code execution, file, or workspace listing tools; follow the requested output format directly."
               : "Response preference: Please do not call run_python, shell, code execution, file, or workspace listing tools; answer directly in text."
       : hasTurnImagesForNote && hasTurnFilesForNote
-        ? "Response preference: I prefer direct answers without running Python/code or workspace listing tools; view attached images directly via file_read_image (not Python) and inspect only files attached to this message directly (e.g. file_read or file_read_pdf) when needed."
+        ? "Response preference: I prefer direct answers without invoking Python, code execution, shell, or workspace search tools; please view attached images directly via file_read_image (not Python) and inspect only files explicitly attached to this message (e.g. file_read or file_read_pdf), never unattached or local paths."
         : hasTurnImagesForNote
-          ? "Response preference: I prefer direct answers without running Python/code or workspace listing tools; view attached images directly via file_read_image (not Python) and inspect only files attached to this message when needed."
+          ? "Response preference: I prefer direct answers without invoking Python, code execution, shell, file, or workspace search tools; please view attached images directly via file_read_image (not Python) and answer directly in text."
           : hasTurnFilesForNote
-            ? "Response preference: I prefer direct answers without running Python/code or workspace listing tools; inspect only files attached to this message directly when needed."
-            : "Response preference: I prefer direct answers without invoking Python, code execution, or workspace tools.";
+            ? "Response preference: I prefer direct answers without invoking Python, code execution, shell, or workspace search tools; please inspect only files explicitly attached to this message (e.g. file_read or file_read_pdf) and never attempt to read unattached or local paths."
+            : "Response preference: I prefer direct plain-text answers without invoking Python, code execution, shell, file, or workspace search tools; if asked to run code or inspect local files, please respond directly in text instead of calling tools.";
     const candidate = finalCustomPrompt ? `${finalCustomPrompt}\n\n${sandboxNote}` : sandboxNote;
     if (jsonStringUtf8Bytes(candidate) <= MAX_INLINE_CUSTOM_PROMPT_BYTES) {
       finalCustomPrompt = candidate;

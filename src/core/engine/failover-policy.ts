@@ -61,6 +61,7 @@ export function shouldRunStage5WarmToColdFallback(params: {
 }): boolean {
   const { gwErr, preClass, lastExecMode, canRetryWithoutClientText, aborted, maxAttempts } = params;
   const isDeletedTaskAnchorErr = /no longer exists/i.test(gwErr.message);
+  if (/exceeded maximum interactive approval requests/i.test(gwErr.message)) return false;
   if (lastExecMode !== "warm_incremental" && !isDeletedTaskAnchorErr) return false;
   if (!canRetryWithoutClientText || aborted || gwErr.status === 504) return false;
   if (STAGE5_EXCLUDED_CODES.has(gwErr.code)) return false;
@@ -245,11 +246,13 @@ export function evaluatePostAttemptFailoverPolicy(params: {
     emptyResponseFailoverCount,
   } = params;
 
+  const isApprovalCapErr = /exceeded maximum interactive approval requests/i.test(finalErr.message || "");
   const willRetrySingleSlotTransient =
     maxAttempts === 1 &&
     !retriedTransientSameSlot &&
     canRecoverBeforeText &&
     !aborted &&
+    !isApprovalCapErr &&
     finalErr.status !== 504 &&
     (classification.isProxyOrConnErr || classification.isSessionLifecycleErr);
 
@@ -273,6 +276,7 @@ export function evaluatePostAttemptFailoverPolicy(params: {
     const canFailover =
       canRecoverBeforeText &&
       !aborted &&
+      !isApprovalCapErr &&
       finalErr.status !== 504 &&
       ((!classification.isClientOrFilterErr &&
         (classification.isQuotaErr ||

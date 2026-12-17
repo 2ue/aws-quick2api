@@ -292,7 +292,10 @@ export function handleCloudToolLifecycleEvent(
             toolName: argsDecision.toolName,
             reason: argsDecision.reason,
             reasonKind: argsDecision.reasonKind,
-            retryablePlainChat: false,
+            retryablePlainChat:
+              argsDecision.reasonKind === "path_violation" &&
+              argsDecision.retryablePlainChat &&
+              (!ctx.getHasEmittedText() || !ctx.turn.stream),
           }),
         );
         return "handled_return";

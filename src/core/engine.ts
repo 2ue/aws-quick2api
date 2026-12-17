@@ -781,6 +781,12 @@ export class QuickExecutionEngine {
       // non-attachment sandbox tools (`folder_list`, `run_python`, `fdfind`, etc.).
       const guardSandboxHijackWithAttachments =
         hasActiveClientTools && hasAnyTurnAttachment && allowRetryGuards;
+      const guardPlainChatCloudToolPreamble =
+        !hasActiveClientTools &&
+        !this.config.allowCloudSandboxTools &&
+        !turnOpts?.forceDisableCloudToolsNote &&
+        allowRetryGuards &&
+        turn.stream;
 
       const activeSlotId = isSameGeneration() ? resolveEffectiveSlotId() : dialSlotId;
       const activeApiKey = isSameGeneration() ? resolveEffectiveApiKey() : dialApiKey;
@@ -816,6 +822,7 @@ export class QuickExecutionEngine {
           allowCloudToolGuards,
         guardSandboxHijackWithAttachments,
         guardSoftRefusal: hasActiveClientTools && allowRetryGuards,
+        guardPlainChatCloudToolPreamble,
         threadId,
         effectiveRootThreadId,
         allowTaskStreamScope: Boolean(laneHandle?.allowTaskStreamScope),

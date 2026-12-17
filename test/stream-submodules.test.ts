@@ -4327,4 +4327,285 @@ describe("src/core/stream/* direct unit tests", () => {
       assert.equal(webSearchDisabled.getBlockedErr()?.reasonKind, "sandbox_tool");
     });
   });
+
+  describe("StreamLeadGuard plain-chat pre-cloud-tool preamble buffer (Issue #31 architectural fix)", () => {
+    it("buffers short tool-intent preambles, immediately releases normal/structured answers, and preserves EOF flush", () => {
+      // 1. Direct structured / code / heading / list openers release at 0ms on first chunk
+      for (const opener of [
+        "```python\nprint(2**1000)\n```",
+        "# Heading",
+        '{"ok":true}',
+        "[1, 2, 3]",
+        "- first item",
+        "1. step one",
+      ]) {
+        const g = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+        const res = g.feedText(opener);
+        assert.deepEqual(res, { kind: "emit", text: opener }, `direct opener must release immediately: ${opener}`);
+        assert.equal(g.shouldDeferRoutedThinking(), false);
+      }
+
+      // 2. Normal plain-chat prose without tool-intent cues releases right after >= 36 weighted chars
+      const normalZh = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+      assert.deepEqual(normalZh.feedText("你好！"), { kind: "buffered" });
+      assert.deepEqual(normalZh.feedText("有什么我可以帮你的吗？我可以解答。"), {
+        kind: "emit",
+        text: "你好！有什么我可以帮你的吗？我可以解答。",
+      });
+      // Subsequent chunks stream at 0ms
+      assert.deepEqual(normalZh.feedText("x"), { kind: "emit", text: "x" });
+
+      const normalEn = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+      assert.deepEqual(normalEn.feedText("The TCP three-way handshake begins with a SYN packet."), {
+        kind: "emit",
+        text: "The TCP three-way handshake begins with a SYN packet.",
+      });
+
+      // 3. Short tool-intent preambles (S3/S4/S7 + general EN/ZH) stay buffered below 260 weighted chars
+      for (const preamble of [
+        "Let me locate those files.",
+        "I'll try reading both files.",
+        "思路：用 Python 的任意精度整数直接算出 2**1000 的完整十进制展开，再取首 10 位和尾 10 位。",
+        "好的，我先帮你运行命令检查一下。",
+        "To be accurate, let me check package.json.",
+      ]) {
+        const g = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+        const res = g.feedText(preamble);
+        assert.deepEqual(res, { kind: "buffered" }, `tool-intent preamble must stay buffered: ${preamble}`);
+        assert.equal(g.hasBufferedText(), true);
+        assert.equal(g.shouldDeferRoutedThinking(), true);
+        // Reset on blocked cloud tool leaves zero flushed text
+        g.resetAll();
+        assert.equal(g.hasBufferedText(), false);
+      }
+
+      // 4. Legitimate prose starting with a preamble cue releases immediately on 2nd paragraph or code fence
+      const paraGuard = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+      assert.deepEqual(paraGuard.feedText("Let me explain how HTTP works.\n\n"), { kind: "buffered" });
+      assert.deepEqual(paraGuard.feedText("HTTP is stateless."), {
+        kind: "emit",
+        text: "Let me explain how HTTP works.\n\nHTTP is stateless.",
+      });
+
+      const codeGuard = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+      assert.deepEqual(codeGuard.feedText("好的，我来用 Python 写一段示例：\n"), { kind: "buffered" });
+      assert.deepEqual(codeGuard.feedText("```python\nprint(1)\n```"), {
+        kind: "emit",
+        text: "好的，我来用 Python 写一段示例：\n```python\nprint(1)\n```",
+      });
+
+      // 5. Ultra-short answers flush cleanly at EOF with zero lost characters
+      const shortGuard = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
+      assert.deepEqual(shortGuard.feedText("42"), { kind: "buffered" });
+      const eof = shortGuard.finalizePrefixesAtEof({ sawRealThinking: false, hasEmittedToolCall: false });
+      assert.equal(eof.kind, "ok");
+      assert.deepEqual(shortGuard.flushPostGuardBuffers(), ["42"]);
+    });
+
+    it("E2E: recovers streaming plain-chat turns across any blocked cloud sandbox tool and innocent relative file_read while keeping traversal/system paths hard-blocked", async () => {
+      const fs = await import("node:fs");
+      const os = await import("node:os");
+      const path = await import("node:path");
+      const { WebSocketServer } = await import("ws");
+      const { loadConfigFromEnv } = await import("../src/core/config.js");
+      const { createGatewayServer } = await import("../src/server.js");
+      const { serializeOAuthCredential } = await import("../src/aws-quick/oauth-client.js");
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "q2a-plain-preamble-"));
+      let scenario: "s3_run_python" | "s4_unknown_future_tool" | "s7_system_path_blocked" = "s3_run_python";
+      let attemptCount = 0;
+
+      const sendCloud = (ws: WebSocket, obj: Record<string, unknown>) => {
+        const b64 = Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+        ws.send(
+          encodeEventStream(
+            { ":event-type": "rawOutputEvent", ":content-type": "application/json", ":message-type": "event" },
+            Buffer.from(JSON.stringify({ payload: b64 }), "utf8"),
+          ),
+        );
+      };
+
+      const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+      await new Promise<void>((r) => wss.once("listening", () => r()));
+      const wsAddr = wss.address();
+      const wsPort = typeof wsAddr === "object" && wsAddr ? wsAddr.port : 0;
+      wss.on("connection", (ws) => {
+        ws.on("message", (raw) => {
+          let ev: { type?: string; payload?: Record<string, unknown> } | undefined;
+          try {
+            const outer = JSON.parse(raw.toString("utf8")) as { payload?: { payload?: string } };
+            if (outer.payload?.payload) {
+              ev = JSON.parse(Buffer.from(outer.payload.payload, "base64").toString("utf8")) as {
+                type?: string;
+                payload?: Record<string, unknown>;
+              };
+            }
+          } catch {
+            return;
+          }
+          if (!ev) return;
+          if (ev.type === "ping" || ev.type === "federate_status") return;
+          if (ev.type === "session_connect") {
+            sendCloud(ws, { type: "session_established", payload: {} });
+            return;
+          }
+          if (ev.type === "stop_generation") {
+            sendCloud(ws, { type: "turn_aborted", thread_id: ev.payload?.thread_id, payload: {} });
+            return;
+          }
+          if (ev.type !== "user_message") return;
+          attemptCount += 1;
+          const p = (ev.payload || {}) as Record<string, unknown>;
+          const tid = String(p.thread_id || "t-preamble");
+          const customPrompt = String(p.custom_prompt || "");
+          const isRetry = customPrompt.includes("workspace listing tools");
+          sendCloud(ws, { type: "message_start", thread_id: tid, message_id: `asst-${attemptCount}`, payload: {} });
+
+          if (scenario === "s3_run_python") {
+            if (!isRetry) {
+              sendCloud(ws, {
+                type: "text_delta",
+                thread_id: tid,
+                payload: { delta: "思路：用 Python 的任意精度整数直接算出 2**1000 的完整十进制展开。" },
+              });
+              sendCloud(ws, { type: "tool_start", thread_id: tid, payload: { tool_id: "t1", tool_name: "run_python" } });
+            } else {
+              sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "2**1000 的前十位是 1071508607。" } });
+              sendCloud(ws, { type: "message_complete", thread_id: tid, payload: {} });
+            }
+          } else if (scenario === "s4_unknown_future_tool") {
+            if (!isRetry) {
+              sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "Let me locate those files." } });
+              sendCloud(ws, { type: "tool_start", thread_id: tid, payload: { tool_id: "t2", tool_name: "mcp_future_sandbox_exec" } });
+            } else {
+              sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "No local workspace is attached." } });
+              sendCloud(ws, { type: "message_complete", thread_id: tid, payload: {} });
+            }
+          } else if (scenario === "s7_system_path_blocked") {
+            sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "I'll try reading /etc/hostname." } });
+            sendCloud(ws, { type: "tool_start", thread_id: tid, payload: { tool_id: "t4", tool_name: "file_read" } });
+            sendCloud(ws, { type: "tool_arguments", thread_id: tid, payload: { tool_id: "t4", tool_name: "file_read", arguments: { path: "/etc/hostname" } } });
+          }
+        });
+      });
+
+      const oauthKey = serializeOAuthCredential({
+        region: "us-east-1",
+        issuerUrl: "https://identitycenter.amazonaws.com/ssoins-pre",
+        wsHost: "qbs-pre.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev",
+        clientId: "cid_pre_test",
+        clientSecret: "csec_pre",
+        refreshToken: "aor_pre",
+        accessToken: "aoa_pre",
+        expiresAt: Date.now() + 3_600_000,
+      });
+      const cfg = loadConfigFromEnv({
+        HOST: "127.0.0.1",
+        PORT: "0",
+        DATA_DIR: tmpDir,
+        GATEWAY_TOKEN: "pre-master-token",
+        ADMIN_PASSWORD: "PreAdminPassword123!",
+        QUICK_TOKENS: oauthKey,
+        AUTO_ENSURE_CODING_AGENT: "false",
+        INCOGNITO: "true",
+        ENABLE_STANDBY_WS_POOL: "false",
+        ENABLE_STREAM_TRACE: "false",
+      });
+      const gw = createGatewayServer({ config: cfg });
+      (gw.engine as unknown as { webSocketFactory?: (url: string) => InstanceType<typeof WebSocket> }).webSocketFactory =
+        (url) => new WebSocket(`ws://127.0.0.1:${wsPort}${new URL(url).search}`);
+      await new Promise<void>((r) => gw.server.listen(0, "127.0.0.1", () => r()));
+
+      try {
+        const httpAddr = gw.server.address();
+        const httpPort = typeof httpAddr === "object" && httpAddr ? httpAddr.port : 0;
+        const base = `http://127.0.0.1:${httpPort}`;
+        const authHdr = { "content-type": "application/json", Authorization: "Bearer pre-master-token" };
+
+        // Case A: S3 Chinese preamble + run_python -> buffered -> Stage 3b retry -> clean HTTP 200 with zero preamble leak
+        scenario = "s3_run_python";
+        attemptCount = 0;
+        const rA = await fetch(`${base}/v1/chat/completions`, {
+          method: "POST",
+          headers: { ...authHdr, "x-session-id": "pre-a" },
+          body: JSON.stringify({ model: "quick-balanced", stream: true, messages: [{ role: "user", content: "算一下 2**1000" }] }),
+        });
+        const tA = await rA.text();
+        assert.equal(rA.status, 200, `expected 200 on recovered S3, got ${rA.status}: ${tA}`);
+        assert.equal(attemptCount, 2, "must transparently retry once via Stage 3b");
+        assert.ok(tA.includes("1071508607"), `expected recovered answer, got: ${tA}`);
+        assert.ok(!tA.includes("思路：用 Python"), "discarded Attempt-1 preamble must NEVER leak into recovered SSE");
+        assert.ok(!tA.includes("cloud_tool_blocked"), "recovered stream must have zero cloud_tool_blocked errors");
+
+        // Case B: S4 English preamble + unknown future cloud sandbox tool -> universally recovered via Stage 3b
+        scenario = "s4_unknown_future_tool";
+        attemptCount = 0;
+        const rB = await fetch(`${base}/v1/chat/completions`, {
+          method: "POST",
+          headers: { ...authHdr, "x-session-id": "pre-b" },
+          body: JSON.stringify({ model: "quick-balanced", stream: true, messages: [{ role: "user", content: "Locate package.json" }] }),
+        });
+        const tB = await rB.text();
+        assert.equal(rB.status, 200);
+        assert.equal(attemptCount, 2);
+        assert.ok(tB.includes("No local workspace is attached."));
+        assert.ok(!tB.includes("Let me locate those files."));
+        assert.ok(!tB.includes("cloud_tool_blocked"));
+
+        // Case C: CloudToolGuard path audit: innocent relative local repo path allows Stage 3b plain-chat recovery,
+        // while system paths, traversal, bare names, absolute paths, and file_read_image remain retryablePlainChat=false.
+        const attGuard = new CloudToolGuard({
+          allowCloudSandboxTools: false,
+          webSearchEnabled: false,
+          attachments: [{ name: "conversation_history_abc.txt", kind: "file" }],
+          getOwnThreadIds: () => ["t-att"],
+        });
+        assert.equal(attGuard.onToolStart("f1", "file_read", { canSalvageNativeTool: false }).action, "allow_pending_audit");
+        const relDec = attGuard.onToolArguments("f1", "file_read", { path: "src/main.ts" });
+        assert.equal(relDec.action, "block");
+        if (relDec.action === "block") {
+          assert.equal(relDec.reasonKind, "path_violation");
+          assert.equal(relDec.retryablePlainChat, true, "innocent relative local repo path should allow Stage 3b plain-chat recovery");
+        }
+        for (const [tool, badPath] of [
+          ["file_read", "/etc/hostname"],
+          ["file_read", "../other/secret.txt"],
+          ["file_read", "user_image_001.png"],
+          ["file_read", "/opt/workspace/project/src/main.ts"],
+          ["file_read_image", "src/diagram.png"],
+        ] as const) {
+          const g2 = new CloudToolGuard({
+            allowCloudSandboxTools: false,
+            webSearchEnabled: false,
+            attachments: [
+              { name: "conversation_history_abc.txt", kind: "file" },
+              { name: "user_image_001.png", kind: "image" },
+            ],
+            getOwnThreadIds: () => ["t-att"],
+          });
+          g2.onToolStart("b1", tool, { canSalvageNativeTool: false });
+          const badDec = g2.onToolArguments("b1", tool, { path: badPath });
+          assert.equal(badDec.action, "block");
+          if (badDec.action === "block") {
+            assert.equal(badDec.retryablePlainChat, false, `${tool}(${badPath}) MUST NOT be retryablePlainChat`);
+          }
+        }
+
+        // Case D: Uncooperative upstream still calling file_read after Stage 3b retry -> aborts cleanly with cloud_tool_blocked
+        scenario = "s7_system_path_blocked";
+        attemptCount = 0;
+        const rD = await fetch(`${base}/v1/chat/completions`, {
+          method: "POST",
+          headers: { ...authHdr, "x-session-id": "pre-d" },
+          body: JSON.stringify({ model: "quick-balanced", stream: true, messages: [{ role: "user", content: "Read /etc/hostname" }] }),
+        });
+        const tD = await rD.text();
+        assert.ok(tD.includes("cloud_tool_blocked"), `uncooperative file_read must still abort with cloud_tool_blocked, got: ${tD}`);
+      } finally {
+        await gw.close();
+        await new Promise<void>((r) => wss.close(() => r()));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+  });
 });
