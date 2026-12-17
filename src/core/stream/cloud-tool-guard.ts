@@ -1139,6 +1139,13 @@ export class CloudToolGuard {
       if (!isPathAllowedForThread(candidate, norm, this.attachments, this.dynamicRasterPaths, ownThreadIds)) {
         if (entry) entry.status = "blocked";
         const innocentLocalRepoPath = pathCandidates.every((c) => !hasMaliciousOrCloudPathIndicator(c));
+        const retryableInnocentPlainChatFilePath =
+          (norm === "file_read" || norm === "ripgrep") &&
+          innocentLocalRepoPath &&
+          pathCandidates.every((c) => {
+            const trimmed = c.trim();
+            return trimmed.includes("/") && !trimmed.startsWith("/");
+          });
         const pathShape = classifyBlockedPathShape(candidate);
         recordUpstreamAnomaly("cloud_tool_path_blocked", `${norm}:${pathShape}`);
         console.warn(
@@ -1154,7 +1161,7 @@ export class CloudToolGuard {
           toolName: norm,
           reason: `Blocked cloud file tool '${norm}' attempting to access a path outside this session's attachments. / 检测到越界访问非本会话附件路径，已安全拦截 '${norm}'。`,
           reasonKind: "path_violation",
-          retryablePlainChat: false,
+          retryablePlainChat: retryableInnocentPlainChatFilePath,
           retryableClientToolHijack: innocentLocalRepoPath,
         };
       }

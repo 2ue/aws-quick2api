@@ -143,6 +143,8 @@ export interface RunTurnStreamParams {
   guardSandboxHijackWithAttachments?: boolean;
   /** Enables a compact pre-text lead buffer on tool-bearing turns so local-device/identity soft refusals abort cleanly for a 1-shot transparent retry. */
   guardSoftRefusal?: boolean;
+  /** Enables a short pre-tool preamble buffer on Attempt-1 streaming plain-chat turns so blocked cloud sandbox tools retry seamlessly before flushing text. */
+  guardPlainChatCloudToolPreamble?: boolean;
   threadId: string;
   effectiveRootThreadId: string;
   /**
@@ -222,6 +224,7 @@ export async function* runTurnStream(
     guardCloudToolStartEarlyStop,
     guardSandboxHijackWithAttachments,
     guardSoftRefusal,
+    guardPlainChatCloudToolPreamble,
     threadId,
     chunks,
     effectiveCustomPrompt,
@@ -426,6 +429,7 @@ export async function* runTurnStream(
     guardFastCloudToolHijack,
     guardSoftRefusal,
     guardStructuredOutputToolPreamble,
+    guardPlainChatCloudToolPreamble,
   });
 
   const abortPseudo200QuotaLimit = () => {
