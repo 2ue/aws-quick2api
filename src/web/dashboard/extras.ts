@@ -14,7 +14,6 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
     var usageCostLoading = false;
     var usageCostError = "";
     var modelMappingsCache = [];
-    var modelMappingsUpdatedAt = "";
     var modelMappingsLoaded = false;
     var upstreamModelsCache = [];
     var upstreamModelsSource = "";
@@ -23,6 +22,13 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
 
     Object.assign(EN_STATIC, {
       "模型映射": "Model Mappings",
+      "上游档位": "Upstream Tier",
+      "底层模型（实测）": "Observed Model",
+      "上游可用模型": "Upstream Catalog",
+      "网关可路由到的上游档位与实测底层模型；新增映射时可直接从这里选。builtin 为内置目录，fetched 为最近一次拉取。": "Upstream tiers and observed models. Pick these when adding a mapping. builtin is the bundled catalog and fetched is the latest pull.",
+      "+ 新增对外模型": "+ Add Public Model",
+      "刷新上游目录": "Refresh Catalog",
+      "保存": "Save",
       "上游模型目录": "Upstream Models",
       "账号用量与成本": "Account Usage & Cost",
       "按网关记录的上游计价估算，金额单位为 USD 并保留 4 位小数；仅统计已计价请求。": "Estimated from upstream pricing recorded by the gateway, in USD with 4 decimals; priced requests only.",
@@ -163,6 +169,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       }
       var body = $("costByAccountBody");
       if (!body) return;
+      const sorted = usageCostError ? [] : byAccount.toSorted((a, b) => Number(b.costUsd || 0) - Number(a.costUsd || 0));
+      const costPage = pageRows("costByAccountBody", sorted, renderUsageCost, { filter: usageCostRange });
       if (usageCostError) {
         body.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:18px;">' + esc(usageCostError) + '</td></tr>';
         return;
@@ -175,7 +183,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         body.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:18px;">' + esc(tr("区间内暂无账号用量数据", "No account usage in range")) + '</td></tr>';
         return;
       }
-      body.innerHTML = byAccount.slice().sort(function (a, b) { return Number(b.costUsd || 0) - Number(a.costUsd || 0); }).map(function (r) {
+      body.innerHTML = costPage.map(function (r) {
         var req = Number(r.requests || 0);
         var priced = Number(r.pricedRequests || 0);
         return '<tr>' +
@@ -187,153 +195,182 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       }).join("");
     }
 
-    function renderModelMappings() {
-      renderUnifiedModelRows();
-      if ($("mappingUpdatedAt")) $("mappingUpdatedAt").textContent = modelMappingsUpdatedAt ? fmtLocalDateTime(modelMappingsUpdatedAt) : "—";
-      if ($("upstreamSourceBadge")) {
-        $("upstreamSourceBadge").textContent = upstreamModelsSource === "fetched"
-          ? tr("来源：已拉取", "Source: fetched")
-          : upstreamModelsSource === "builtin" ? tr("来源：内置", "Source: builtin") : "—";
-      }
+    function applyModelMappings(res) {
+      if (!Array.isArray(res?.mappings)) throw new Error(tr("模型映射接口暂不可用", "Model mappings endpoint unavailable"));
+      modelMappingsCache = res.mappings;
+      modelMappingsLoaded = true;
+      renderModelsTable();
     }
-    window.updateMappingDraft = (el) => {
-      var idx = Number(el.getAttribute("data-idx"));
-      var field = el.getAttribute("data-field");
-      var row = modelMappingsCache[idx];
-      if (!row || (field !== "external" && field !== "target")) return;
-      row[field] = el.value;
-    };
-    function bedrockForTarget(target) {
-      var hit = (upstreamModelsCache || []).find(function (m) { return m && m.id === target; });
-      return (hit && hit.upstreamModel) || "—";
-    }
-    function mappingTargetOptions(selected) {
-      var tiers = (upstreamModelsCache || []).map(function (m) { return m.id; }).filter(Boolean);
-      if (!tiers.length) tiers = ["quick-fast", "quick-balanced", "quick-smart"];
-      if (selected && tiers.indexOf(selected) === -1) tiers = tiers.concat([selected]);
-      return tiers.map(function (id) {
-        return '<option value="' + esc(id) + '"' + (id === selected ? " selected" : "") + '>' + esc(id) + '</option>';
-      }).join("");
-    }
-    window.updateMappingTarget = (el) => {
-      var idx = Number(el.getAttribute("data-idx"));
-      var row = modelMappingsCache[idx];
-      if (!row) return;
-      row.target = el.value;
-      renderModelMappings();
-    };
-    window.toggleMappingEnabled = (el) => {
-      var idx = Number(el.getAttribute("data-idx"));
-      var row = modelMappingsCache[idx];
-      if (!row) return;
-      row.enabled = Boolean(el.checked);
-    };
-    window.toggleMappingNoCache = (el) => {
-      var idx = Number(el.getAttribute("data-idx"));
-      var row = modelMappingsCache[idx];
-      if (!row) return;
-      row.noCache = Boolean(el.checked);
-    };
-    window.removeMappingRow = (idx) => {
-      var i = Number(idx);
-      if (!Number.isInteger(i) || i < 0 || i >= modelMappingsCache.length) return;
-      modelMappingsCache.splice(i, 1);
-      renderModelMappings();
-    };
-    async function loadModelMappings(showToast) {
+    async function loadModelMappings() {
       try {
-        var res = await api("/v1/admin/model-mappings");
-        modelMappingsCache = Array.isArray(res && res.mappings)
-          ? res.mappings.map(function (m) {
-              return {
-                external: m.external || "",
-                target: m.target || "",
-                noCache: Boolean(m.noCache),
-                enabled: m.enabled !== false,
-                source: m.source === "default" ? "default" : "user",
-                originalTarget: m.target || "",
-                originalNoCache: Boolean(m.noCache)
-              };
-            })
-          : [];
-        modelMappingsUpdatedAt = res && res.updatedAt ? String(res.updatedAt) : "";
-        modelMappingsLoaded = true;
-        renderModelMappings();
-        if (showToast) notify(tr("模型映射已加载。", "Model mappings loaded."));
-      } catch (e) {
-        modelMappingsCache = [];
-        modelMappingsUpdatedAt = "";
-        modelMappingsLoaded = true;
-        renderModelMappings();
-        if ($("mappingBody")) {
-          $("mappingBody").innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--fg-muted);padding:24px;">' +
-            esc((e && e.message) || tr("模型映射接口暂不可用", "Model mappings endpoint unavailable")) +
-            '</td></tr>';
-        }
-      }
-    }
-    async function saveModelMappings() {
-      var mappings = [];
-      var seen = new Set();
-      for (var i = 0; i < modelMappingsCache.length; i++) {
-        var row = modelMappingsCache[i];
-        var external = String(row.external || "").trim();
-        var target = String(row.target || "").trim();
-        if (!external && !target) continue;
-        if (!external || !target) {
-          notify(tr("每条映射都需要填写对外模型 ID 与上游目标模型。", "Each mapping needs both a public model ID and an upstream target."), true);
-          return;
-        }
-        if (seen.has(external)) {
-          notify(tr("对外模型 ID 重复：", "Duplicate public model ID: ") + external, true);
-          return;
-        }
-        seen.add(external);
-        var isBuiltin = row.source === "default";
-        var untouched = isBuiltin && row.originalTarget === target && Boolean(row.originalNoCache) === Boolean(row.noCache);
-        if (untouched) continue;
-        mappings.push({
-          external: external,
-          target: target,
-          noCache: Boolean(row.noCache),
-          ...(row.enabled === false ? { enabled: false } : {})
-        });
-      }
-      if ($("saveMappingsBtn")) {
-        $("saveMappingsBtn").disabled = true;
-        $("saveMappingsBtn").textContent = tr("保存中...", "Saving...");
-      }
-      try {
-        var res = await api("/v1/admin/model-mappings", { method: "POST", body: JSON.stringify({ mappings: mappings }) });
-        modelMappingsCache = Array.isArray(res && res.mappings)
-          ? res.mappings.map(function (m) { return { external: m.external || "", target: m.target || "", noCache: Boolean(m.noCache) }; })
-          : [];
-        modelMappingsUpdatedAt = res && res.updatedAt ? String(res.updatedAt) : "";
-        renderModelMappings();
-        notify(tr("模型映射已保存并热生效。", "Model mappings saved and applied."));
+        applyModelMappings(await api("/v1/admin/model-mappings"));
       } catch (e) {
         notify(e.message, true);
-      } finally {
-        if ($("saveMappingsBtn")) {
-          $("saveMappingsBtn").disabled = false;
-          $("saveMappingsBtn").textContent = tr("保存映射", "Save Mappings");
-        }
       }
     }
 
-    function renderUpstreamModels() {
-      var badge = $("upstreamSourceBadge");
-      if (badge) {
-        badge.textContent = upstreamModelsSource === "fetched"
-          ? tr("来源：已拉取", "Source: fetched")
-          : upstreamModelsSource === "builtin" ? tr("来源：内置", "Source: builtin") : "—";
+    function tierInfo(target) {
+      const raw = String(target || "").trim().toLowerCase();
+      const thinking = raw.endsWith("-think");
+      const base = thinking ? raw.slice(0, -6) : raw;
+      const task = base === "quick-opus55";
+      const name = task ? "quick-smart" : base;
+      const variants = [];
+      if (task) variants.push(tr("任务", "Task"));
+      if (thinking) variants.push(tr("思考", "Thinking"));
+      return { name, variant: variants.join(" · ") };
+    }
+
+    function tierMarkup(target) {
+      const { name, variant } = tierInfo(target);
+      return '<span class="tier-name mono">' + esc(name || tr("未配置", "Unconfigured")) + '</span>' +
+        (variant ? '<span class="tier-variant pill">' + esc(variant) + '</span>' : "");
+    }
+
+    function modelIdentity(entry) {
+      const measured = entry?.observedSource === "measured";
+      const source = entry?.upstreamModel ? (measured ? "measured" : "catalog") : "unknown";
+      const value = entry?.upstreamModel
+        ? '<span class="mono">' + esc(entry.upstreamModel) + '</span><span class="model-source">' +
+          esc(measured ? tr("实测", "Observed") : tr("目录参考", "Catalog")) + '</span>'
+        : '<span class="model-empty">' + esc(upstreamModelsLoaded ? tr("暂无记录", "No record") : tr("加载中…", "Loading…")) + '</span>';
+      return '<span class="model-identity" data-source="' + source + '">' + value + '</span>';
+    }
+
+    function modelRows() {
+      const aliases = new Map(modelMappingsCache.map(m => [m.external.toLowerCase(), m]));
+      const tiers = new Map(upstreamModelsCache.map(m => [m.id, m]));
+      const combine = (item, mapping) => {
+        const id = mapping?.external || item.id;
+        const target = item?.routeTarget || mapping?.target || (id.startsWith("quick-") ? id : "");
+        return { id, item, mapping, target, entry: tiers.get(target),
+          enabled: item?.enabled !== false && mapping?.enabled !== false };
+      };
+      const rows = modelsCatalogCache.map(item => {
+        const key = item.id.toLowerCase();
+        const mapping = aliases.get(key);
+        aliases.delete(key);
+        return combine(item, mapping);
+      });
+      for (const mapping of aliases.values()) rows.push(combine(null, mapping));
+      return rows;
+    }
+
+    function renderUpstreamCatalogBlock() {
+      const body = $("upstreamCatalogBody");
+      $("upstreamCatalogSource").textContent = upstreamModelsSource === "fetched"
+        ? tr("上游目录", "Fetched catalog") + (upstreamModelsFetchedAt ? " · " + fmtLocalDateTime(upstreamModelsFetchedAt) : "")
+        : upstreamModelsSource === "builtin" ? tr("内置目录", "Built-in catalog") : "";
+      body.innerHTML = pageRows("upstreamCatalogBody", upstreamModelsCache, renderUpstreamCatalogBlock).map(m => {
+        const observed = m.observedSource === "measured" && m.observedAt ? fmtLocalDateTime(m.observedAt) : "—";
+        return '<tr><td>' + tierMarkup(m.id) + '</td><td>' + modelIdentity(m) +
+          '</td><td class="model-date">' + esc(observed) + '</td><td class="num-col mono">' +
+          (m.contextWindow == null ? "—" : fmt(m.contextWindow)) + '</td></tr>';
+      }).join("") || '<tr><td colspan="4" class="model-empty">' +
+        esc(upstreamModelsLoaded ? tr("暂无上游模型数据。", "No upstream models available.") : tr("正在加载上游模型目录...", "Loading upstream models...")) + '</td></tr>';
+    }
+
+    function renderUnifiedModelRows(rows) {
+      $("addMappingBtn").disabled = !modelMappingsLoaded;
+      $("modelsManageBody").innerHTML = rows.map(({ id, item, target, enabled, entry }) => {
+        const safeId = esc(id);
+        const select = item ? '<input type="checkbox" data-change="toggleModelSelect" data-arg="' + safeId +
+          '" aria-label="' + safeId + '"' + (selectedModelIds.has(id) ? " checked" : "") + ' />' : "";
+        const status = enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled");
+        return '<tr><td>' + select + '</td>' +
+          '<td><button type="button" class="public-model-id mono" data-click="copyChipText" data-pass="1" data-copy="' +
+          safeId + '" title="' + esc(tr("复制模型 ID", "Copy model ID")) + '">' + safeId + '</button></td>' +
+          '<td><span class="model-status' + (enabled ? ' enabled' : '') + '">' + esc(status) + '</span></td>' +
+          '<td>' + tierMarkup(target) + '</td><td>' + modelIdentity(entry) + '</td>' +
+          '<td class="num-col"><button type="button" data-click="editModelMapping" data-arg="' + safeId +
+          '" class="btn-xs"' + (modelMappingsLoaded ? "" : " disabled") + '>' + esc(tr("编辑", "Edit")) + '</button></td></tr>';
+      }).join("") || '<tr><td colspan="6" class="model-empty">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
+    }
+
+    let editingModel = null;
+    let mappingSaving = false;
+    function mappingTargetValue() {
+      return $("mappingTarget").value === "__custom__" ? $("mappingCustom").value.trim() : $("mappingTarget").value;
+    }
+    function refreshMappingPreview() {
+      const custom = $("mappingTarget").value === "__custom__";
+      $("mappingCustom").hidden = !custom;
+      $("mappingCustom").required = custom;
+      const target = mappingTargetValue();
+      $("mappingPreview").innerHTML = modelIdentity(upstreamModelsCache.find(m => m.id === target));
+    }
+    window.editModelMapping = function (id) {
+      if (!modelMappingsLoaded || mappingSaving) return;
+      editingModel = id ? modelRows().find(row => row.id === id) : null;
+      if (id && !editingModel) return;
+      const row = editingModel;
+      const dialog = $("modelMappingDialog");
+      $("mappingTitle").textContent = row ? tr("编辑模型映射", "Edit mapping") : tr("新增对外模型", "Add public model");
+      $("mappingExternal").value = id || "";
+      $("mappingExternal").readOnly = Boolean(row && row.mapping?.source !== "user");
+      $("mappingEnabled").checked = row?.mapping?.enabled !== false;
+      $("mappingRemove").hidden = row?.mapping?.source !== "user";
+      $("mappingError").hidden = true;
+      const selected = row?.target || "";
+      const choices = new Set(upstreamModelsCache.map(m => m.id).filter(id => id && id !== "quick-advanced"));
+      if (!choices.size) ["quick-fast", "quick-balanced", "quick-smart"].forEach(id => choices.add(id));
+      if (selected) choices.add(selected);
+      const picker = $("mappingTarget");
+      picker.replaceChildren(new Option(tr("选择上游档位", "Choose upstream tier"), ""));
+      for (const target of choices) {
+        const { name, variant } = tierInfo(target);
+        picker.add(new Option(variant ? name + " · " + variant : name, target));
       }
-      if ($("upstreamFetchedAt")) {
-        $("upstreamFetchedAt").textContent = upstreamModelsFetchedAt
-          ? tr("拉取于 ", "Fetched ") + fmtLocalDateTime(upstreamModelsFetchedAt)
-          : "—";
+      picker.add(new Option(tr("自定义…", "Custom…"), "__custom__"));
+      picker.value = selected;
+      $("mappingCustom").value = "";
+      refreshMappingPreview();
+      dialog.showModal();
+      (row ? picker : $("mappingExternal")).focus();
+    };
+
+    async function saveMapping(remove = false) {
+      if (mappingSaving) return;
+      const row = editingModel;
+      const external = $("mappingExternal").value.trim();
+      const target = mappingTargetValue();
+      const enabled = $("mappingEnabled").checked;
+      const error = $("mappingError");
+      error.hidden = true;
+      const original = row?.mapping;
+      const unchanged = row && external === row.id && target === row.target && enabled === (original?.enabled !== false);
+      if (!remove && unchanged) return $("modelMappingDialog").close();
+      if (!remove && (!external || !target || modelRows().some(m => m.id !== row?.id && m.id.toLowerCase() === external.toLowerCase()))) {
+        error.textContent = external && target ? tr("对外模型 ID 已存在", "Public ID already exists") : tr("请填写模型 ID 并选择档位", "Enter an ID and select a tier");
+        error.hidden = false;
+        return;
+      }
+      const mappings = modelMappingsCache.filter(m => m.source === "user" && m !== original)
+        .map(m => ({ external: m.external, target: m.target, noCache: Boolean(m.noCache), enabled: m.enabled !== false }));
+      if (!remove) {
+        const savedTarget = original?.source === "user" && target === row.target ? original.target : target;
+        mappings.push({ external, target: savedTarget, noCache: Boolean(original?.noCache), enabled });
+      }
+      mappingSaving = true;
+      const dialog = $("modelMappingDialog");
+      const buttons = dialog.querySelectorAll("button");
+      buttons.forEach(b => b.disabled = true);
+      try {
+        const response = await api("/v1/admin/model-mappings", { method: "POST", body: JSON.stringify({ mappings }) });
+        applyModelMappings(response);
+        if (!row || row.id !== external) $("modelSearchInput").value = "";
+        await loadModelsCatalog();
+        dialog.close();
+        notify(tr("模型映射已更新", "Mapping updated"));
+      } catch (e) {
+        error.textContent = e.message;
+        error.hidden = false;
+      } finally {
+        mappingSaving = false;
+        buttons.forEach(b => b.disabled = false);
       }
     }
+
     async function loadUpstreamModels(force) {
       var btn = $("refreshUpstreamBtn");
       if (btn) {
@@ -346,9 +383,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         upstreamModelsSource = res && res.source ? String(res.source) : "";
         upstreamModelsFetchedAt = res && res.fetchedAt ? String(res.fetchedAt) : "";
         upstreamModelsLoaded = true;
-        renderUpstreamModels();
-        renderModelMappings();
-        ensureUpstreamCatalogBlock();
+        renderModelsTable();
         renderUpstreamCatalogBlock();
         if (force) notify(tr("上游模型目录已刷新（共 " + upstreamModelsCache.length + " 个模型）。", "Upstream catalog refreshed (" + upstreamModelsCache.length + " models)."));
       } catch (e) {
@@ -356,12 +391,13 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         upstreamModelsSource = "";
         upstreamModelsFetchedAt = "";
         upstreamModelsLoaded = true;
-        renderUpstreamModels();
+        renderModelsTable();
+        renderUpstreamCatalogBlock();
         if (force) notify(e.message, true);
       } finally {
         if (btn) {
           btn.disabled = false;
-          btn.textContent = tr("手动拉取", "Fetch Now");
+          btn.textContent = tr("刷新上游目录", "Refresh Catalog");
         }
       }
     }
@@ -401,152 +437,6 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         '</div>' +
       '</div>';
     }
-    /**
-     * One table for the whole model story: a public model id exists for the client only when it has
-     * a mapping target and is enabled. Rows come from the mapping table (builtin baseline + operator
-     * overrides) so routing, permission and usage can never disagree again.
-     */
-    /** Read-only upstream catalog: what the gateway can route to, refreshed automatically or on demand. */
-    function ensureUpstreamCatalogBlock() {
-      if (document.getElementById("upstreamCatalogBlock")) return;
-      var pane = document.getElementById("pane-models");
-      if (!pane) return;
-      pane.insertAdjacentHTML("beforeend",
-        '<div class="panel-box" id="upstreamCatalogBlock" style="margin-top:14px;">' +
-          '<div class="panel-hdr">' +
-            '<div><h2>' + esc(tr("上游可用模型", "Upstream Catalog")) + '</h2>' +
-            '<p>' + esc(tr("网关可路由到的上游档位与实测底层模型；新增映射时可直接从这里选。builtin 为内置目录，fetched 为最近一次拉取。", "Upstream tiers the gateway can route to, with the observed Bedrock model. Pick these when adding a mapping. builtin is the bundled catalog; fetched is the latest pull.")) + '</p></div>' +
-            '<div style="display:flex;gap:8px;align-items:center;">' +
-              '<span class="pill" id="upstreamCatalogSource">—</span>' +
-              '<span class="mono" id="upstreamCatalogFetchedAt" style="font-size:11.5px;color:var(--fg-muted);">—</span>' +
-            '</div>' +
-          '</div>' +
-          '<div class="table-wrap"><table class="upstream-table"><thead><tr>' +
-            '<th>' + esc(tr("上游档位", "Upstream Tier")) + '</th>' +
-            '<th>' + esc(tr("底层模型（实测）", "Upstream Model (observed)")) + '</th>' +
-            '<th>' + esc(tr("显示名称", "Display Name")) + '</th>' +
-            '<th class="num-col">' + esc(tr("上下文窗口", "Context Window")) + '</th>' +
-          '</tr></thead><tbody id="upstreamCatalogBody">' +
-            '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:18px;">' + esc(tr("正在加载上游模型目录...", "Loading upstream catalog...")) + '</td></tr>' +
-          '</tbody></table></div>' +
-        '</div>');
-      renderUpstreamCatalogBlock();
-    }
-
-    function renderUpstreamCatalogBlock() {
-      var body = $("upstreamCatalogBody");
-      if (!body) return;
-      var models = upstreamModelsCache || [];
-      body.innerHTML = models.length
-        ? models.map(function (m) {
-            var ctx = m.contextWindow == null ? "—" : fmt(m.contextWindow);
-            return '<tr>' +
-              '<td class="mono" style="font-size:12px;">' + esc(m.id || "—") + '</td>' +
-              '<td class="mono" style="font-size:11.5px;color:var(--fg-muted);">' + esc(m.upstreamModel || "—") + '</td>' +
-              '<td>' + esc(m.label || "—") + '</td>' +
-              '<td class="num-col mono">' + ctx + '</td>' +
-            '</tr>';
-          }).join("")
-        : '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:18px;">' +
-          esc(upstreamModelsLoaded ? tr("暂无上游模型数据。", "No upstream models available.") : tr("正在加载上游模型目录...", "Loading upstream catalog...")) + '</td></tr>';
-      if ($("upstreamCatalogSource")) {
-        $("upstreamCatalogSource").textContent = upstreamModelsSource === "fetched"
-          ? tr("来源：已拉取", "Source: fetched")
-          : upstreamModelsSource === "builtin" ? tr("来源：内置", "Source: builtin") : "—";
-      }
-      if ($("upstreamCatalogFetchedAt")) {
-        $("upstreamCatalogFetchedAt").textContent = upstreamModelsFetchedAt ? fmtLocalDateTime(upstreamModelsFetchedAt) : "—";
-      }
-    }
-
-    /** Add / save / refresh controls for the unified model table, rendered into the models header. */
-    function ensureModelsToolbar() {
-      if ($("unifiedModelsToolbar")) return;
-      var header = document.querySelector("#pane-models .panel-hdr");
-      if (!header) return;
-      header.insertAdjacentHTML("beforeend",
-        '<div id="unifiedModelsToolbar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto;">' +
-          '<span class="mono" id="mappingUpdatedAt" style="font-size:11.5px;color:var(--fg-muted);">—</span>' +
-          '<span class="pill" id="upstreamSourceBadge">—</span>' +
-          '<button type="button" id="refreshUpstreamBtn">' + esc(tr("刷新上游目录", "Refresh Catalog")) + '</button>' +
-          '<button type="button" id="addMappingBtn">+ ' + esc(tr("新增对外模型", "Add Public Model")) + '</button>' +
-          '<button type="button" class="btn-solid" id="saveMappingsBtn">' + esc(tr("保存", "Save")) + '</button>' +
-        '</div>');
-    }
-
-    function renderUnifiedModelRows() {
-      var body = $("modelsManageBody");
-      if (!body) return;
-      var rows = modelMappingsCache || [];
-      if (!modelMappingsLoaded) {
-        body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:24px;">' +
-          esc(tr("正在加载模型与映射...", "Loading models and mappings...")) + '</td></tr>';
-        return;
-      }
-      if (!rows.length) {
-        body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:24px;">' +
-          esc(tr("暂无对外模型，点击「新增对外模型」添加第一条。", "No public models yet — click Add Public Model.")) + '</td></tr>';
-        return;
-      }
-      var usageByName = {};
-      var byModel = (typeof lastOverviewData !== "undefined" && lastOverviewData && Array.isArray(lastOverviewData.byModel))
-        ? lastOverviewData.byModel
-        : [];
-      byModel.forEach(function (u) {
-        if (u && u.name) usageByName[String(u.name).toLowerCase()] = u;
-      });
-      body.innerHTML = rows.map(function (m, idx) {
-        var isBuiltin = m.source === "default";
-        var usage = usageByName[String(m.external || "").toLowerCase()];
-        var usageHtml = usage && (usage.requests > 0 || usage.totalTokens > 0)
-          ? '<span class="mono">' + fmt(usage.requests) + tr(" 次", " reqs") + '</span>' +
-            '<span class="mono" style="color:var(--fg-muted);margin-left:6px;">' + fmtTok(usage.totalTokens) + '</span>' +
-            (usage.costUsd != null ? '<span class="mono" style="color:var(--fg-muted);margin-left:6px;">≈ ' + esc(fmtUsd(usage.costUsd)) + '</span>' : '')
-          : '<span style="color:var(--fg-faint);">—</span>';
-        return '<tr' + (m.enabled === false ? ' class="row-disabled"' : '') + '>' +
-          '<td><label class="switch"><input type="checkbox" data-change="toggleMappingEnabled" data-pass="1" data-idx="' + idx + '"' +
-            (m.enabled === false ? "" : " checked") + ' /></label></td>' +
-          '<td>' + (isBuiltin
-            ? '<span class="mono copy-chip" style="font-weight:500;padding:2px 5px;margin-left:-5px;" data-click="copyChipText" data-pass="1">' + esc(m.external || "") + '</span>' +
-              ' <span class="pill" style="margin-left:4px;">' + esc(tr("内置", "builtin")) + '</span>'
-            : '<input type="text" class="mono" data-change="updateMappingDraft" data-pass="1" data-idx="' + idx + '" data-field="external" value="' + esc(m.external || "") + '" placeholder="claude-xxx" />') + '</td>' +
-          '<td>' + mappingTargetPicker(idx, m.target) + '</td>' +
-          '<td class="mono" style="font-size:11.5px;color:var(--fg-muted);">' + esc(bedrockForTarget(m.target)) + '</td>' +
-          '<td style="text-align:center;"><input type="checkbox" data-change="toggleMappingNoCache" data-pass="1" data-idx="' + idx + '"' + (m.noCache ? " checked" : "") + ' /></td>' +
-          '<td class="num-col">' + usageHtml + '</td>' +
-          '<td class="ops-cell">' + (isBuiltin
-            ? '<span style="color:var(--fg-faint);font-size:11px;">' + esc(tr("内置不可删", "builtin")) + '</span>'
-            : '<button type="button" class="btn-xs btn-danger" data-click="removeMappingRow" data-arg="' + idx + '">' + esc(tr("删除", "Delete")) + '</button>') + '</td>' +
-        '</tr>';
-      }).join("");
-    }
-
-    /** Tier picker: known upstream tiers plus a free-text escape hatch for anything new. */
-    function mappingTargetPicker(idx, selected) {
-      var tiers = (upstreamModelsCache || []).map(function (m) { return m.id; }).filter(Boolean);
-      if (!tiers.length) tiers = ["quick-fast", "quick-balanced", "quick-smart"];
-      if (selected && tiers.indexOf(selected) === -1) tiers = tiers.concat([selected]);
-      var options = tiers.map(function (id) {
-        return '<option value="' + esc(id) + '"' + (id === selected ? " selected" : "") + '>' + esc(id) + '</option>';
-      }).join("");
-      options += '<option value="__custom__"' + (selected && tiers.indexOf(selected) === -1 ? " selected" : "") + '>' + esc(tr("自定义…", "Custom…")) + '</option>';
-      return '<select data-change="updateMappingTargetPick" data-pass="1" data-idx="' + idx + '">' + options + '</select>' +
-        '<input type="text" class="mono" data-change="updateMappingDraft" data-pass="1" data-idx="' + idx + '" data-field="target" value="' + esc(selected || "") + '" placeholder="quick-xxx 或自定义 id" style="margin-top:4px;" />';
-    }
-
-    window.updateMappingTargetPick = (el) => {
-      var idx = Number(el.getAttribute("data-idx"));
-      var row = modelMappingsCache[idx];
-      if (!row) return;
-      if (el.value === "__custom__") {
-        var input = el.parentElement ? el.parentElement.querySelector('input[data-field="target"]') : null;
-        if (input) input.focus();
-        return;
-      }
-      row.target = el.value;
-      renderUnifiedModelRows();
-    };
-
     function extrasNoCacheMarkup() {
       return '<div class="setting-row" id="noCacheRoutingRow"><div class="setting-info">' +
         '<h3>' + esc(tr("无缓存路由（请求级开关）", "No-Cache Routing (Per-Request)")) + '</h3>' +
@@ -575,17 +465,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         var firstBox = routingPane.querySelector(".panel-box");
         if (firstBox) firstBox.insertAdjacentHTML("beforeend", extrasNoCacheMarkup());
       }
-      ensureModelsToolbar();
       if (typeof tabTitles !== "undefined" && tabTitles) {
         tabTitles.models = function () { return tr("模型与映射", "Models & Mapping"); };
-      }
-      if (typeof renderModelsCatalog === "function" && !window.__extrasModelsWrapped) {
-        window.__extrasModelsWrapped = true;
-        renderModelsCatalog = function () {
-          ensureModelsToolbar();
-          ensureUpstreamCatalogBlock();
-          renderUnifiedModelRows();
-        };
       }
       if (typeof switchTab === "function" && !window.__extrasSwitchTabWrapped) {
         window.__extrasSwitchTabWrapped = true;
@@ -608,16 +489,27 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
           return out;
         };
       }
-      if ($("addMappingBtn")) {
-        $("addMappingBtn").onclick = function () {
-          modelMappingsCache.push({ external: "", target: "", noCache: false });
-          renderModelMappings();
-        };
-      }
-      if ($("saveMappingsBtn")) $("saveMappingsBtn").onclick = function () { void saveModelMappings(); };
-      if ($("refreshUpstreamBtn")) $("refreshUpstreamBtn").onclick = function () { void loadUpstreamModels(true); };
-      renderModelMappings();
-      renderUpstreamModels();
+      const dialog = $("modelMappingDialog");
+      $("addMappingBtn").onclick = () => window.editModelMapping();
+      $("mappingTarget").onchange = refreshMappingPreview;
+      $("mappingCustom").oninput = refreshMappingPreview;
+      $("mappingCancel").onclick = $("mappingClose").onclick = () => dialog.close();
+      dialog.oncancel = e => { if (mappingSaving) e.preventDefault(); };
+      $("mappingForm").onsubmit = e => { e.preventDefault(); void saveMapping(); };
+      $("mappingRemove").onclick = async () => {
+        if (!editingModel || mappingSaving) return;
+        dialog.close();
+        const ok = await uiConfirm({
+          title: tr("删除映射", "Delete mapping"),
+          desc: tr("删除该映射后，同名内置模型将恢复默认路由。", "Any built-in model with this ID will revert to its default route.") + " " + editingModel.id,
+          okText: tr("删除", "Delete"), danger: true,
+        });
+        dialog.showModal();
+        if (ok) await saveMapping(true);
+      };
+      $("refreshUpstreamBtn").onclick = () => void loadUpstreamModels(true);
+      $("refreshModelsBtn").onclick = () => void Promise.all([loadModelsCatalog(true), loadModelMappings(), loadUpstreamModels()]);
+      renderUpstreamCatalogBlock();
       ensureOverviewCostCard();
       if ($("appShell") && $("appShell").style.display === "grid") void loadUsageCost();
     }
@@ -628,8 +520,10 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       el.addEventListener("click", function () {
         setTimeout(function () {
           renderUsageCost();
-          renderModelMappings();
-          renderUpstreamModels();
+          if (!$("refreshModelsBtn").disabled) $("refreshModelsBtn").textContent = tr("刷新目录", "Refresh Models");
+          if (!$("refreshUpstreamBtn").disabled) $("refreshUpstreamBtn").textContent = tr("刷新上游目录", "Refresh Catalog");
+          renderModelsTable();
+          renderUpstreamCatalogBlock();
         }, 0);
       });
     });

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { defaultClientProfileRegistry } from "./client-profiles.js";
 import { jsonStringUtf8Bytes } from "./media-utils.js";
 import {
+  asciiLower,
   cleanHighRiskMcpServersContent,
   deepSanitizeClientSystemPrompt,
   detachSlicedString,
@@ -211,7 +212,7 @@ export function extractCompactWorkspaceEnvironment(
   const raw = rawSystemPrompt.trim();
   if (!raw) return "";
   const scanText = raw.length > MAX_WHITELIST_SCAN_CHARS ? raw.slice(0, MAX_WHITELIST_SCAN_CHARS) : raw;
-  const scanLower = scanText.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const scanLower = asciiLower(scanText);
   const envLines: string[] = [];
   for (const line of scanText.split("\n")) {
     const t = line.trim();
@@ -354,7 +355,7 @@ export function extractWhitelistClientSystemPrompt(systemPrompt: string): {
 
   const scanText = raw.length > MAX_WHITELIST_SCAN_CHARS ? raw.slice(0, MAX_WHITELIST_SCAN_CHARS) : raw;
   // ASCII-only lowercasing guarantees 1:1 UTF-16 index parity with `scanText` (even with Turkish `İ` U+0130).
-  const scanLower = scanText.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const scanLower = asciiLower(scanText);
 
   // 1. Concise workspace environment lines & <environment_context>/<environment_details>/<user_info>/<user_information>/<workspace_context>
   const compactEnv = extractCompactWorkspaceEnvironment(scanText, 16_000);

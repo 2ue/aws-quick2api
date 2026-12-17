@@ -245,14 +245,16 @@ export class TaskLaneRegistry {
     }
   }
 
-  private keyOf(
-    anchorAgentId: string,
-    scope: string | undefined,
-    conversationKey: string | undefined,
-    systemPromptHash?: string,
-    toolSignature?: string,
-  ): string {
-    return `${anchorAgentId}|${scope || "-"}|${conversationKey || "anon"}|${systemPromptHash || "-"}|${hashToolListForKey(toolSignature)}`;
+  private keyOf(params: TaskLanePlanParams): string {
+    // Anchor IDs are scoped to an account. A pool failover must never inherit another account's thread.
+    return JSON.stringify([
+      params.accountKey,
+      params.anchorAgentId,
+      params.scope,
+      params.conversationKey,
+      params.systemPromptHash,
+      hashToolListForKey(params.toolSignature),
+    ]);
   }
 
   private acquireInflight(key: string, threadId: string, trackKey: boolean): void {
@@ -307,13 +309,7 @@ export class TaskLaneRegistry {
    * - entry has not exceeded `idleTtlMs`
    */
   plan(params: TaskLanePlanParams): TaskLanePlan {
-    const key = this.keyOf(
-      params.anchorAgentId,
-      params.scope,
-      params.conversationKey,
-      params.systemPromptHash,
-      params.toolSignature,
-    );
+    const key = this.keyOf(params);
     const priorTurns = Number.isFinite(params.priorAssistantTurns) ? Math.max(0, Math.trunc(params.priorAssistantTurns)) : 0;
     const now = params.now ?? Date.now();
     const idleTtlMs = params.idleTtlMs !== undefined ? params.idleTtlMs : getTaskLaneIdleTtlMs();
@@ -357,7 +353,6 @@ export class TaskLaneRegistry {
     ) {
       // Refresh LRU position via Map delete + set (O(1)).
       state.updatedAt = now;
-      if (params.accountKey !== undefined) state.accountKey = params.accountKey;
       if (params.retireMeta !== undefined) state.retireMeta = params.retireMeta;
       this.setState(key, state);
       this.acquireInflight(key, state.threadId, true);
@@ -886,7 +881,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
         incognito: stateless,
         noCache: input.turn.noCache === true,
         forceColdReplay: Boolean(input.forceColdReplay),
-        accountKey: `${oauthCred.wsHost}::${oauthCred.clientId}`,
+        accountKey,
         retireMeta: { cred: oauthCred, proxyUrl: input.effectiveProxy },
         ...(typeof input.runtimeConfig?.taskLaneToolSpecEvery === "number"
           ? { toolSpecEvery: input.runtimeConfig.taskLaneToolSpecEvery }

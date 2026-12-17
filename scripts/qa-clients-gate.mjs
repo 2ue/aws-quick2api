@@ -35,7 +35,9 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DIST_SRC = path.join(REPO_ROOT, "dist", "src");
 
-const ALL_TRACKS = ["claude", "codex", "desktop115", "desktop367", "opus55_tasklane_resume"];
+const DEFAULT_TRACKS = ["claude", "codex", "desktop115", "desktop367", "opus55_tasklane_resume"];
+
+const ALL_TRACKS = [...DEFAULT_TRACKS, "claude_opus55"];
 
 const CLAUDE_DESKTOP_115_TOOLS = [
   "Agent", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronList", "DesignSync", "Edit",
@@ -81,7 +83,8 @@ Usage:
   node scripts/qa-clients-gate.mjs [options]
 
 Options:
-  --tracks <list>        Comma-separated tracks: all | ${ALL_TRACKS.join(",")} (default: all)
+  --tracks <list>        Comma-separated tracks: all | ${DEFAULT_TRACKS.join(",")} (default: all)
+                         claude_opus55 runs separately: five efforts + strict served-model check
   --token-file <path>    Read QUICK_TOKENS from file (persists rotated OAuth refresh tokens)
   --env-file <path>      Read QUICK_TOKENS (and optional QUICK_PROXY) from a .env file
   --data-dir <path>      Read enabled credential(s) from an existing gateway data dir
@@ -107,7 +110,7 @@ function parseArgs(argv) {
     ? Number.parseInt(process.env.QA_MAX_RECOVERIES.trim(), 10)
     : null;
   const opts = {
-    tracks: [...ALL_TRACKS],
+    tracks: [...DEFAULT_TRACKS],
     tokenFile: "",
     envFile: "",
     dataDir: "",
@@ -129,7 +132,7 @@ function parseArgs(argv) {
     } else if (a === "--tracks" && i + 1 < argv.length) {
       const raw = argv[++i].trim().toLowerCase();
       if (raw === "all") {
-        opts.tracks = [...ALL_TRACKS];
+        opts.tracks = [...DEFAULT_TRACKS];
       } else {
         const list = raw.split(",").map((s) => s.trim()).filter(Boolean);
         for (const s of list) {
@@ -164,6 +167,9 @@ function parseArgs(argv) {
     } else {
       throw new Error(`Unknown argument '${a}'. Run with --help for usage.`);
     }
+  }
+  if (opts.tracks.includes("claude_opus55") && opts.tracks.length !== 1) {
+    throw new Error("Run --tracks claude_opus55 on its own to measure the standard Smart route.");
   }
   return opts;
 }
@@ -238,19 +244,52 @@ function resolveCredentials(opts) {
 }
 
 function resolveBinary(explicitPath, name) {
-  if (explicitPath) {
-    return fs.existsSync(explicitPath) ? explicitPath : null;
-  }
+  const lookupOpts = { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 5000 };
+  let candidates;
   try {
-    const found = execFileSync(process.platform === "win32" ? "where" : "which", [name], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .find(Boolean);
-    return found || null;
+    candidates = explicitPath
+      ? [path.resolve(explicitPath)]
+      : execFileSync(process.platform === "win32" ? "where.exe" : "which", [name], lookupOpts)
+          .split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   } catch {
+    return null;
+  }
+  if (process.platform !== "win32") return candidates.find((file) => fs.existsSync(file)) || null;
+
+  // Windows npm and Volta shims need a shell. Resolve the package's actual entry point instead.
+  const direct = candidates.find((file) => /\.(?:exe|[cm]?js)$/i.test(file) && fs.existsSync(file));
+  if (direct) return direct;
+  const dirs = new Set(candidates.filter((file) => fs.existsSync(file)).map((file) => path.dirname(file)));
+  for (const dir of dirs) {
+    const shim = path.join(dir, name + ".cmd");
+    if (fs.existsSync(shim) && /\bvolta(?:\.exe)?\s+run\b/i.test(fs.readFileSync(shim, "utf8"))) {
+      try {
+        const target = execFileSync("volta.exe", ["which", name], lookupOpts).trim();
+        if (/\.(?:exe|[cm]?js)$/i.test(target) && fs.existsSync(target)) return target;
+        if (path.isAbsolute(target)) dirs.add(path.dirname(target));
+      } catch { /* Other PATH entries may still be usable. */ }
+    }
+    const pkg = name === "claude" ? "@anthropic-ai/claude-code" : "@openai/codex";
+    const pkgDir = path.join(dir, "node_modules", pkg);
+    try {
+      const { bin } = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+      const entry = path.resolve(pkgDir, typeof bin === "string" ? bin : bin[name]);
+      if (/\.(?:exe|[cm]?js)$/i.test(entry) && fs.existsSync(entry)) return entry;
+    } catch { /* Not an npm installation. */ }
+  }
+  return null;
+}
+
+function spawnCli(bin, args, options, onError) {
+  const jsEntry = /\.[cm]?js$/i.test(bin);
+  try {
+    const child = spawn(jsEntry ? process.execPath : bin, jsEntry ? [bin, ...args] : args, {
+      ...options, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.once("error", onError);
+    return child;
+  } catch (error) {
+    onError(error);
     return null;
   }
 }
@@ -406,14 +445,22 @@ function createDemoMultiFileRepo(rootDir) {
 
 function runNpmTest(cwd) {
   try {
-    execFileSync("npm", ["test"], { cwd, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] });
+    const options = { cwd, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"], windowsHide: true };
+    if (process.platform === "win32") {
+      const npmCli = [process.env.npm_execpath, path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")]
+        .find((file) => file && path.isAbsolute(file) && path.basename(file) === "npm-cli.js" && fs.existsSync(file));
+      if (npmCli) execFileSync(process.execPath, [npmCli, "test"], options);
+      else execFileSync("cmd.exe", ["/d", "/c", "npm.cmd test"], options);
+    } else {
+      execFileSync("npm", ["test"], options);
+    }
     return true;
   } catch {
     return false;
   }
 }
 
-function runClaudeCli({ bin, claudeConfigDir, baseUrl, apiKey, model, effort, cwd, prompt, resumeSessionId = null, timeoutMs = 210_000 }) {
+function runClaudeCli({ bin, claudeConfigDir, baseUrl, apiKey, model, effort, cwd, prompt, resumeSessionId = null, textOnly = false, timeoutMs = 210_000 }) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     // Explicitly isolate from user's ~/.claude/settings.json (which may override ANTHROPIC_BASE_URL
@@ -430,9 +477,9 @@ function runClaudeCli({ bin, claudeConfigDir, baseUrl, apiKey, model, effort, cw
       "--model", model,
       ...(effort ? ["--effort", effort] : []),
       ...(resumeSessionId ? ["--resume", resumeSessionId] : []),
-      "--setting-sources", "project",
-      "--settings", inlineSettings,
-      "--permission-mode", "bypassPermissions",
+      ...(textOnly
+        ? ["--bare", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]
+        : ["--setting-sources", "project", "--settings", inlineSettings, "--permission-mode", "bypassPermissions"]),
       "--output-format", "json",
       "--max-turns", "12",
     ];
@@ -446,7 +493,11 @@ function runClaudeCli({ bin, claudeConfigDir, baseUrl, apiKey, model, effort, cw
       DISABLE_AUTOUPDATER: "1",
       DISABLE_TELEMETRY: "1",
     };
-    const child = spawn(bin, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    for (const key of ["QUICK_TOKEN", "QUICK_TOKENS", "GATEWAY_TOKEN", "ADMIN_PASSWORD"]) delete env[key];
+    const child = spawnCli(bin, args, { cwd, env }, (error) => resolve({
+      exitCode: -1, timedOut: false, durationMs: Date.now() - t0, stderr: error.message,
+    }));
+    if (!child) return;
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -487,7 +538,10 @@ function runCodexCli({ bin, codexHome, apiKey, cwd, args, timeoutMs = 180_000 })
       CODEX_HOME: codexHome,
       OPENAI_API_KEY: apiKey,
     };
-    const child = spawn(bin, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnCli(bin, args, { cwd, env }, (error) => resolve({
+      exitCode: -1, timedOut: false, durationMs: Date.now() - t0, stderr: error.message,
+    }));
+    if (!child) return;
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -981,6 +1035,7 @@ async function main() {
     INCOGNITO: "true",
     SANITIZE_CLIENT_SYSTEM_PROMPT: opts.sanitize,
     TASK_LANE_ENABLED: enableTaskLane ? "true" : "false",
+    ...(opts.tracks.includes("claude_opus55") ? { AUTO_ENSURE_CODING_AGENT: "false" } : {}),
     TASK_LANE_STATEFUL: "true",
     ...(proxy ? { QUICK_PROXY: proxy } : {}),
   });
@@ -1021,6 +1076,42 @@ async function main() {
   );
 
   try {
+    if (opts.tracks.includes("claude_opus55")) {
+      const track = "claude_opus55";
+      const bin = resolveBinary(opts.claudeBin, "claude");
+      if (!bin) throw new Error("Claude Code is required for claude_opus55. Pass --claude-bin to select it.");
+      const model = "claude-opus-5-5";
+      const claudeConfigDir = path.join(tmpRoot, "claude-config");
+      const cwd = path.join(tmpRoot, "effort");
+      fs.mkdirSync(claudeConfigDir);
+      fs.mkdirSync(cwd);
+      const observations = [];
+      for (const effort of ["low", "medium", "high", "xhigh", "max"]) {
+        const before = new Set(gw.traceLogger.listSummaries(100).map(t => t.id));
+        const marker = "OK_" + crypto.randomBytes(4).toString("hex");
+        const reply = await runClaudeCli({
+          bin, claudeConfigDir, baseUrl, apiKey: gatewayToken, cwd, model, effort, textOnly: true,
+          prompt: "Return only this exact text without quotes: " + marker,
+        });
+        const traces = gw.traceLogger.listSummaries(100).filter(t =>
+          !before.has(t.id) && t.requestedModel === model && t.status === "success");
+        const expected = effort === "xhigh" ? "max" : effort;
+        const passed = reply.exitCode === 0 && !reply.isError && reply.result?.trim() === marker &&
+          traces.length > 0 && traces.every(t => t.thinkingEffort === expected);
+        const observed = traces.map(t => t.metrics?.resolvedModel?.replace(/^(?:(?:us|eu|ap|global)\.)?anthropic\./, "") || "unknown");
+        observations.push(...observed);
+        record({
+          track, id: effort, status: passed ? "PASS" : "FAIL", durationMs: reply.durationMs,
+          detail: `effective=${traces.map(t => t.thinkingEffort).join(",") || "unknown"} served=${observed.join(",") || "unknown"} exit=${reply.exitCode}`,
+        });
+      }
+      record({
+        track, id: "served_model", durationMs: 0,
+        status: observations.length >= 5 && observations.every(id => id === model) ? "PASS" : "FAIL",
+        detail: `expected=${model} observed=${[...new Set(observations)].join(",") || "unknown"}`,
+      });
+    }
+
     // ── Track 1: Real `claude` CLI ────────────────────────────────────────────
     if (opts.tracks.includes("claude")) {
       const claudeBin = resolveBinary(opts.claudeBin, "claude");

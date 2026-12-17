@@ -624,6 +624,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
       }
       if ($("credSelectAllCb")) {
         $("credSelectAllCb").checked = filtered.length > 0 && filtered.every((s) => selectedCredIds.has(s.slotId));
+        $("credSelectAllCb").indeterminate = !$("credSelectAllCb").checked && filtered.some(s => selectedCredIds.has(s.slotId));
       }
       const emptyHtml = '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:28px;">' + esc(poolSlotsCache.length ? tr("当前筛选条件下无匹配凭证", "No matching credentials") : tr("暂无凭证，点击右上角「+ 添加凭证」导入第一个账号", "No credentials yet — click + Add Key to import your first account")) + '</td></tr>';
       credVirtualizer.setData(filtered, buildCredRowHtml, emptyHtml, opts);
@@ -1165,7 +1166,7 @@ export const DASHBOARD_CLIENT_CREDS_SCRIPT = `    const selectedCredIds = new Se
     function renderGroupsModalList() {
       const box = $("groupsModalList");
       if (!box) return;
-      const list = accountGroupsCache || [];
+      const list = pageRows("groupsModalList", accountGroupsCache || [], renderGroupsModalList);
       if (!list.length) {
         box.innerHTML = '<div style="padding:18px;text-align:center;color:var(--fg-muted);font-size:12px;border:1px dashed var(--border);border-radius:6px;">' + esc(tr("暂未创建账号分组，请在上方输入名称创建。", "No account groups yet. Create one above.")) + '</div>';
         return;

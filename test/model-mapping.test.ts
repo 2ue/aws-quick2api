@@ -86,6 +86,99 @@ describe("configurable model mappings", () => {
     assert.ok(!readFileSync(filePath, "utf8").includes("quick-nope"));
   });
 
+  it("does not fall through to built-in aliases when their external mapping is disabled", () => {
+    const { store } = tempStore();
+    store.replace([
+      { external: "Claude-Opus-5-5", target: "quick-smart", enabled: false },
+      { external: "gpt-5", target: "quick-fast", enabled: false },
+    ]);
+    for (const id of ["claude-opus-5-5", "quick/CLAUDE-OPUS-5-5[1m]", "gpt-5", "gpt-5(high)"]) {
+      assert.equal(resolveKnownModelId(id, { taskLaneEnabled: true }), null);
+      assert.throws(() => resolveModelRoute(id), { code: "model_not_found", status: 404 });
+    }
+    assert.equal(resolveKnownModelId("quick-smart"), "quick-smart");
+    assert.equal(resolveKnownModelId("claude-opus-5-5-think"), "quick-smart-think");
+  });
+
+  it("applies saved mapping switches and target permissions to the client catalog and request paths", async () => {
+    const { dir, store } = tempStore();
+    const opus = "claude-opus-5-5";
+    const mappings = [
+      { external: opus, target: "quick-smart", enabled: false },
+      { external: "studio", target: "quick-smart" },
+      { external: "small", target: "quick-fast" },
+      { external: "task-only", target: "quick-opus55" },
+    ];
+    store.replace(mappings);
+    _resetModelMappingRuntimeForTest();
+    const config = loadConfigFromEnv({
+      GATEWAY_TOKEN: "test-key", ADMIN_PASSWORD: "test-admin", QUICK_TOKENS: "test-account",
+      DATA_DIR: dir, AUTO_ENSURE_CODING_AGENT: "false", ENABLE_STANDBY_WS_POOL: "false", TASK_LANE_ENABLED: "false",
+    });
+    const seen: string[] = [];
+    const gateway = createGatewayServer({ config, turnExecutor: async function* (turn) {
+      seen.push(turn.requestedModel);
+      yield { type: "text", text: "ok" };
+      yield { type: "done", stopReason: "stop" };
+    } });
+    await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}/v1`;
+    const admin = { Authorization: "Bearer test-admin", "Content-Type": "application/json" };
+    const client = { Authorization: "Bearer test-key", "Content-Type": "application/json" };
+    const catalog = async (headers: Record<string, string>) => {
+      const response = await fetch(base + "/models", { headers });
+      assert.equal(response.status, 200);
+      const body = await response.text();
+      assert.doesNotMatch(body, /quick-|aws-quick|us\.anthropic/i);
+      return (JSON.parse(body) as { data: { id: string }[] }).data.map((m) => m.id);
+    };
+    const inference = (model: string, path = "/messages") => fetch(base + path, {
+      method: "POST", headers: client,
+      body: JSON.stringify({ model, max_tokens: 32, messages: [{ role: "user", content: "hello" }] }),
+    });
+    try {
+      const ids = await catalog(client);
+      assert.ok(!ids.includes(opus) && !ids.includes("task-only"));
+      assert.ok(ids.includes("studio") && ids.includes("small"));
+      assert.equal((await fetch(base + "/models/" + opus, { headers: client })).status, 404);
+      assert.equal((await inference(opus)).status, 404);
+      assert.equal((await inference(opus, "/messages/count_tokens")).status, 404);
+      assert.deepEqual(seen, []);
+      assert.equal((await inference("quick-smart")).status, 200);
+      const detail = await fetch(base + "/models/studio", { headers: client });
+      assert.equal(detail.status, 200);
+      assert.equal((await detail.json() as { id: string }).id, "studio");
+      const key = gateway.clientKeys.createKey({ name: "small-only", allowAllModels: false, allowedModels: ["quick-fast"] });
+      const limited = { "x-api-key": key.rawToken, "anthropic-version": "2023-06-01" };
+      assert.deepEqual(await catalog(limited), ["claude-haiku-5-5", "small"]);
+      assert.equal((await fetch(base + "/models/studio", { headers: limited })).status, 403);
+
+      const saved = await fetch(base + "/admin/model-mappings", { headers: admin });
+      const rows = (await saved.json() as { mappings: { external: string; enabled: boolean }[] }).mappings;
+      assert.equal(rows.find((m) => m.external === opus)?.enabled, false);
+      const updated = await fetch(base + "/admin/model-mappings", {
+        method: "POST", headers: admin,
+        body: JSON.stringify({ mappings: [{ external: opus, target: "quick-smart" }, ...mappings.slice(1)] }),
+      });
+      assert.equal(updated.status, 200);
+      assert.ok((await catalog(client)).includes(opus));
+      assert.ok(!(await catalog(limited)).includes(opus));
+      assert.equal((await inference(opus)).status, 200);
+      assert.deepEqual(seen, ["quick-smart", opus]);
+      const disabled = await fetch(base + "/admin/model-mappings", {
+        method: "POST", headers: admin, body: JSON.stringify({ mappings }),
+      });
+      assert.equal(disabled.status, 200);
+      assert.ok(!(await catalog(client)).includes(opus));
+      const persisted = new ModelMappingStore({ filePath: path.join(dir, "model-mappings.json") });
+      assert.equal(persisted.lookup(opus)?.mapping.enabled, false);
+      gateway.modelAccess.applyBatchUpdate({ action: "disable", models: ["quick-smart"] });
+      assert.ok(!(await catalog(client)).includes("studio"));
+    } finally {
+      await gateway.close();
+    }
+  });
+
   it("persists operator overrides and reloads them into a fresh store", () => {
     const { filePath, store } = tempStore();
     store.replace([

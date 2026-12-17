@@ -585,20 +585,18 @@ export const DASHBOARD_MARKUP = `
         <!-- TAB 4: MODEL ACCESS CONTROL -->
         <div class="view-pane" id="pane-models">
           <div class="panel-box">
-            <div class="panel-hdr" style="flex-wrap:nowrap;align-items:flex-start;">
-              <div style="min-width:0;flex:1;">
-                <h2>对外开放模型管理</h2>
-                <p>思考档位传法：① 模型名后缀如 <span class="mono">quick-balanced[effort=high]</span>；② 标准参数 <span class="mono">reasoning_effort</span> / Claude <span class="mono">thinking</span>（网关自动映射）</p>
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
+            <div class="panel-hdr">
+              <h2>对外开放模型管理</h2>
+              <div class="model-toolbar">
                 <button type="button" id="batchEnableAllBtn">全部启用</button>
-                <button type="button" id="refreshModelsBtn" style="flex-shrink:0;">刷新目录</button>
+                <button type="button" id="refreshModelsBtn">刷新目录</button>
+                <button type="button" class="btn-solid" id="addMappingBtn" disabled>+ 新增对外模型</button>
               </div>
             </div>
             <div class="batch-bar" id="modelBatchBar">
               <div class="batch-bar-row" id="modelFilterRow">
                 <div class="batch-bar-group">
-                  <input id="modelSearchInput" type="text" placeholder="搜索模型 ID 或名称..." style="width:240px;" />
+                  <input id="modelSearchInput" type="text" placeholder="搜索模型 ID、上游档位或底层模型" style="width:240px;" />
                 </div>
                 <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="modelSelSummary">已启用 0 / 0 个模型</span>
               </div>
@@ -616,25 +614,69 @@ export const DASHBOARD_MARKUP = `
               </div>
             </div>
             <div class="table-wrap">
-              <table class="models-table has-sel-toggle">
+              <table class="models-table">
                 <thead>
                   <tr>
                     <th><input type="checkbox" id="modelSelectAllCb" title="全选当前筛选列表" /></th>
-                    <th>启用</th>
                     <th>对外模型 ID</th>
+                    <th>状态</th>
                     <th>上游档位</th>
-                    <th>底层模型（实测）</th>
-                    <th>无缓存</th>
-                    <th class="num-col">今日用量</th>
-                    <th class="ops-cell">操作</th>
+                    <th>底层模型</th>
+                    <th class="num-col">操作</th>
                   </tr>
                 </thead>
                 <tbody id="modelsManageBody">
-                  <tr><td colspan="5" style="text-align:center;color:var(--fg-muted);padding:24px;">点击左侧菜单自动加载实时模型目录...</td></tr>
+                  <tr><td colspan="6" style="text-align:center;color:var(--fg-muted);padding:24px;">正在加载模型映射...</td></tr>
                 </tbody>
               </table>
             </div>
           </div>
+          <div class="panel-box" id="upstreamCatalogBlock">
+            <div class="panel-hdr">
+              <div>
+                <h2>上游可用模型</h2>
+                <p>实测取自最近请求，目录参考仅表示预设模型。</p>
+              </div>
+              <div class="model-toolbar">
+                <span class="muted" id="upstreamCatalogSource"></span>
+                <button type="button" id="refreshUpstreamBtn">刷新上游目录</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="upstream-table">
+                <thead><tr>
+                  <th>上游档位</th>
+                  <th>底层模型</th>
+                  <th>最近实测</th>
+                  <th class="num-col">上下文窗口</th>
+                </tr></thead>
+                <tbody id="upstreamCatalogBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <dialog id="modelMappingDialog" aria-labelledby="mappingTitle">
+            <form id="mappingForm">
+              <div class="panel-hdr">
+                <h2 id="mappingTitle"></h2>
+                <button type="button" id="mappingClose" class="btn-ghost" aria-label="关闭">×</button>
+              </div>
+              <div class="mapping-fields">
+                <label for="mappingExternal">对外模型 ID</label>
+                <input id="mappingExternal" class="mono" type="text" required maxlength="200" autocomplete="off" placeholder="claude-xxx" />
+                <label for="mappingTarget">上游档位</label>
+                <select id="mappingTarget" class="mono" data-no-enhance="1" required></select>
+                <input id="mappingCustom" type="text" class="mono" maxlength="200" placeholder="quick-smart" aria-label="自定义目标" hidden />
+                <div class="mapping-preview"><span>底层模型</span><div id="mappingPreview"></div></div>
+                <label class="mapping-option"><input type="checkbox" id="mappingEnabled" /> <span>启用映射</span></label>
+                <p id="mappingError" role="alert" hidden></p>
+              </div>
+              <div class="mapping-footer">
+                <button type="button" class="btn-danger" id="mappingRemove" hidden>删除映射</button>
+                <button type="button" id="mappingCancel">取消</button>
+                <button type="submit" class="btn-solid" id="mappingSave">保存</button>
+              </div>
+            </form>
+          </dialog>
         </div>
 
         <!-- TAB 5: ROUTING & AFFINITY -->
@@ -1284,7 +1326,7 @@ export const DASHBOARD_MARKUP = `
 
         <div id="ckModelsPickerWrap" style="display:none;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
           <div style="padding:9px 12px;background:var(--subtle);border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <input id="ckModelSearch" type="text" placeholder="搜索模型 ID 或名称..." style="flex:1;min-width:140px;padding:5px 9px;font-size:12px;" />
+            <input id="ckModelSearch" type="text" placeholder="搜索模型 ID、上游档位或底层模型" style="flex:1;min-width:140px;padding:5px 9px;font-size:12px;" />
             <span class="mono" style="font-size:11.5px;color:var(--fg-muted);margin:0 4px;" id="ckPickedCountLabel">已选 0 项</span>
             <button type="button" class="btn-xs" id="ckPickAllBtn">全选</button>
             <button type="button" class="btn-xs" id="ckPickNoneBtn">清空</button>

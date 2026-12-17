@@ -217,8 +217,9 @@ codex
 <summary>展开查看模型别名兼容、思考强度覆盖与观测响应头（进阶参考）</summary>
 
 - **客户端模型别名自动兼容**：可直接填写常见 Claude 模型名（`claude-sonnet-4-6`、`claude-opus-4-6`、`claude-fable-5-2` / `fable` 等）、Codex CLI 模型名（`gpt-5-codex`、`gpt-5.1/5.2/5.3-codex*`、`codex-latest` 映射 `quick-smart`；`codex-mini*` 映射 `quick-fast`）以及括号说明写法（如 `quick-balanced(Sonnet)`、`quick-smart(max)`）。
-- **按请求调节思考强度**：支持通过 `reasoning_effort`、`reasoning.effort`、`thinking.enabled`、`output_config.effort`、`enable_thinking`、`-max` 后缀或方括号语法（`quick-smart[effort=max]`）透传 `off` / `low` / `medium` / `high` / `max`。
-- **路由观测方式**：默认 `SHOW_ROUTED_MODEL_IN_THINKING=true` 时，开启思考的轮次首行显示 `routed=` / `routed≈`（纯文本 `effort=off` 不注入伪思考块）；所有请求均返回 `x-quick-mode`、`x-quick-effort` 与 `x-quick-routed-model`（已观测槽位）响应头、OpenAI `system_fingerprint` 与控制台日志，管理台支持 `true` / `always` / `false` 热切换。
+- **思考强度** 支持 `off`、`low`、`medium`、`high`、`max`，`xhigh` 映射为 `max`。可以使用 `output_config.effort`、`reasoning.effort`、`reasoning_effort`、`thinking.effort`、`thinking_effort` 或 `effort`。多个字段冲突会返回 400。模型名支持 `-max` 或 `[1m,effort=high]`。没有显式档位时，当前用户文本中的独立单词 `ultrathink` 可请求 `high`。
+- **路由核验** `x-gateway-mode`、`x-gateway-effort` 反映网关执行档位，`x-gateway-routed-model` 为对外模型名。实际模型请查看对应请求的管理台追踪 `metrics.resolvedModel` 或用量账本 `routedModel`。缺少标识时无法确认。兼容接收但未执行的参数列在 `x-gateway-ignored-params`。
+- **Claude Code 实测** 构建项目并配置测试账号后，单独执行 `npm run qa:clients -- --tracks claude_opus55`。它会在临时本地网关上通过标准 Smart 路由发送五次真实 CLI 请求，分别校验回复、执行档位及底模。缺少上游标识或未命中 Opus 5.5 时，`served_model` 检查失败，命令以非零状态退出。
 
 </details>
 

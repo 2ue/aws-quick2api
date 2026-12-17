@@ -303,7 +303,8 @@ export function normalizeCompactionBoilerplateForUpstream(input: string): string
 }
 
 /** Length-preserving ASCII lowercasing so non-ASCII chars like Turkish `İ` (`U+0130`) never shift UTF-16 slice offsets. */
-function asciiLower(input: string): string {
+export function asciiLower(input: string): string {
+  if (!/[^\x00-\x7f]/.test(input)) return input.toLowerCase();
   return input.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) | 32));
 }
 

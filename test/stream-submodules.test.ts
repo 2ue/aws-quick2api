@@ -50,6 +50,7 @@ import {
 import { GatewayError } from "../src/core/types.js";
 import type { WarmSessionPool } from "../src/core/warm-session-pool.js";
 import { isPrivateOrReservedIp } from "../src/utils/ip-safety.js";
+import { waitForBackground } from "./wait-for-background.js";
 
 class FakeWs extends EventEmitter {
   readyState: number = WebSocket.OPEN;
@@ -759,7 +760,7 @@ describe("src/core/stream/* direct unit tests", () => {
         },
       });
 
-      await fakeWs.closedPromise;
+      await waitForBackground(fakeWs.closedPromise, "non-primary WS grace close");
       assert.equal(fakeWs.closeCalls, 1);
       assert.equal(fakeWs.readyState, WebSocket.CLOSED);
       assert.equal(endedSlots.length, 0);

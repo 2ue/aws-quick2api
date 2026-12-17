@@ -177,6 +177,31 @@ describe("task lane thread derivation", () => {
     reg.releaseInflight(sA1.key, sA1.threadId);
   });
 
+  it("isolates identical anchor and conversation IDs across accounts and retires each thread with its owner", () => {
+    const retired: RetiredTaskThread[] = [];
+    const reg = new TaskLaneRegistry(undefined, (item) => retired.push(item));
+    const base = { anchorAgentId: ANCHOR, scope: "master", conversationKey: "same", incognito: false };
+    const a = reg.plan({ ...base, accountKey: "A", retireMeta: "owner-A", priorAssistantTurns: 0, now: 100 });
+    assert.ok(reg.markCompleted(a.key, a.threadId, 0, ["h1"], a.generation, undefined, 100));
+    reg.releaseInflight(a.key, a.threadId);
+
+    const b = reg.plan({ ...base, accountKey: "B", retireMeta: "owner-B", priorAssistantTurns: 1, priorPrefixHash: "h1", now: 200 });
+    assert.equal(b.incremental, false);
+    assert.notEqual(b.threadId, a.threadId);
+    assert.ok(reg.markCompleted(b.key, b.threadId, 1, ["h2"], b.generation, undefined, 200));
+    reg.releaseInflight(b.key, b.threadId);
+    assert.equal(retired.length, 0);
+
+    reg.sweepExpired(250, 150);
+    assert.deepEqual(retired, [{ key: a.key, threadId: a.threadId, accountKey: "A", retireMeta: "owner-A", reason: "expired" }]);
+    const next = reg.plan({ ...base, accountKey: "B", priorAssistantTurns: 2, priorPrefixHash: "h2", now: 300 });
+    assert.equal(next.incremental, true);
+    assert.equal(next.threadId, b.threadId);
+    reg.releaseInflight(next.key, next.threadId);
+    assert.equal(reg.retireAll(), 1);
+    assert.equal(retired[1]?.retireMeta, "owner-B");
+  });
+
   it("P1-2: concurrent request on same key gets ephemeral thread and never retires in-flight streaming thread", () => {
     const retired: RetiredTaskThread[] = [];
     const reg = new TaskLaneRegistry(undefined, (item) => retired.push(item));

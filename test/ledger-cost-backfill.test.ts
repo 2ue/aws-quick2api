@@ -9,6 +9,7 @@ import {
   versionAtLeast,
   type LedgerCostBackfillState
 } from "../src/services/usage-ledger.js";
+import { waitForBackground } from "./wait-for-background.js";
 
 const HOUR = 3_600_000;
 const dirs: string[] = [];
@@ -63,13 +64,14 @@ describe("legacy ledger cost backfill", () => {
 
     assert.equal(ledger.pendingCostBackfillCount(), 1200);
     const progress: number[] = [];
-    const status = await ledger.runCostBackfill({
+    const backfill = ledger.runCostBackfill({
       version: "0.1.42",
       batchSize: 500,
       batchConcurrency: 100,
       idleMs: 1,
       onProgress: (s) => progress.push(s.batches)
     });
+    const status = await waitForBackground(backfill, "ledger cost backfill");
 
     assert.equal(status.phase, "done");
     assert.equal(status.processed, 1200);

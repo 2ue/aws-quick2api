@@ -1,3 +1,4 @@
+import { IGNORED_REQUEST_PARAMS, requestsUltrathink } from "../core/request-params.js";
 import { parseToolCallsFromText } from "../core/tool-bridge.js";
 import { GatewayError } from "../core/types.js";
 import type {
@@ -484,4 +485,68 @@ export function resolveNoCacheRequest(
     throw new GatewayError("`model` is required.", 400, "invalid_request_error", "model");
   }
   return { requestedModel: stripped, noCache: true };
+}
+
+export function buildSlimRawBody(body: Record<string, unknown>, dialog: unknown): Record<string, unknown> {
+  const slim: Record<string, unknown> = {};
+  if (requestsUltrathink(dialog)) slim.ultrathinkRequested = true;
+  if (typeof body.model === "string") slim.model = body.model;
+  if (typeof body.stream === "boolean") slim.stream = body.stream;
+  if (typeof body.parallel_tool_calls === "boolean") slim.parallel_tool_calls = body.parallel_tool_calls;
+  if (body.tool_choice !== undefined) slim.tool_choice = body.tool_choice;
+
+  if (typeof body.thinking === "boolean") {
+    slim.thinking = body.thinking;
+  } else if (isRecord(body.thinking)) {
+    const t: Record<string, unknown> = {};
+    if (body.thinking.type !== undefined) t.type = body.thinking.type;
+    if (body.thinking.budget_tokens !== undefined) t.budget_tokens = body.thinking.budget_tokens;
+    if (body.thinking.effort !== undefined) t.effort = body.thinking.effort;
+    if (body.thinking.enabled !== undefined) t.enabled = body.thinking.enabled;
+    if (body.thinking.display !== undefined) t.display = body.thinking.display;
+    slim.thinking = t;
+  }
+
+  if (body.reasoning === false || body.reasoning === null) {
+    slim.reasoning = body.reasoning;
+  } else if (isRecord(body.reasoning)) {
+    const r: Record<string, unknown> = {};
+    if (body.reasoning.effort !== undefined) r.effort = body.reasoning.effort;
+    slim.reasoning = r;
+  }
+
+  if (isRecord(body.output_config) && body.output_config.effort !== undefined) {
+    slim.output_config = { effort: body.output_config.effort };
+  }
+
+  // Keep invalid values for the router to reject instead of silently dropping them.
+  for (const key of ["reasoning_effort", "thinking_effort", "effort", "enable_thinking"]) {
+    if (body[key] !== undefined) slim[key] = body[key];
+  }
+
+  if (Array.isArray(body.tools)) {
+    const slimTools: Array<Record<string, unknown>> = [];
+    for (const rawT of body.tools) {
+      if (!isRecord(rawT)) continue;
+      const entry: Record<string, unknown> = {};
+      if (typeof rawT.type === "string") entry.type = rawT.type;
+      if (typeof rawT.name === "string") entry.name = rawT.name;
+      if (isRecord(rawT.function) && typeof rawT.function.name === "string") {
+        entry.function = { name: rawT.function.name };
+      }
+      if (entry.type !== undefined || entry.name !== undefined || entry.function !== undefined) {
+        slimTools.push(entry);
+      }
+    }
+    if (slimTools.length > 0) slim.tools = slimTools;
+  }
+
+  for (const key of IGNORED_REQUEST_PARAMS) {
+    const val = body[key];
+    if (val != null) {
+      slim[key] = typeof val === "object" ? true : val;
+    }
+  }
+
+  return slim;
 }

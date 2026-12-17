@@ -10,11 +10,16 @@ import {
   builtinUpstreamModelSnapshot,
   currentUpstreamModelSnapshot,
   normalizeUpstreamModelSlots,
+  mergeObservationsIntoPayload,
+  observeTierModels,
   readUpstreamModelCache,
   refreshUpstreamModelCatalog,
   toUpstreamModelPayload,
   writeUpstreamModelCache,
 } from "../src/services/upstream-model-catalog.js";
+import { ModelAccessController } from "../src/services/model-access.js";
+import { _resetModelMappingStoresForTest, installModelMappingStore, ModelMappingStore } from "../src/services/model-mapping-store.js";
+import { tryHandleAdminSettingsRoutes } from "../src/web/admin/settings-routes.js";
 import { tryHandleAdminUpstreamModelRoutes } from "../src/web/admin/upstream-models-routes.js";
 import type { WebAdminContext } from "../src/web/admin/route-helpers.js";
 
@@ -99,6 +104,19 @@ describe("builtin upstream model catalog", () => {
 });
 
 describe("upstream model cache", () => {
+  it("keeps measured thinking variants when a refresh supplies only base modes", () => {
+    const payload = toUpstreamModelPayload(builtinUpstreamModelSnapshot());
+    payload.models = payload.models.filter(m => m.id === "quick-smart");
+    const report = mergeObservationsIntoPayload(payload, {
+      "quick-smart-think": { upstreamModel: "observed-sonnet", requests: 3, lastSeenAt: "2026-12-17T09:00:00Z" },
+    });
+    assert.deepEqual(report.models.map(m => [m.id, m.observedSource]), [
+      ["quick-smart", "catalog"], ["quick-smart-think", "measured"],
+    ]);
+    assert.equal(report.models[1]?.upstreamModel, "observed-sonnet");
+    assert.equal(payload.models.length, 1);
+  });
+
   it("round-trips a fetched snapshot and ignores missing, corrupt or builtin caches", () => {
     const dir = tempDir("q2a-upstream-models-");
     try {
@@ -276,6 +294,61 @@ describe("upstream model refresh", () => {
 });
 
 describe("admin upstream model routes", () => {
+  it("matches observed models to execution effort even if thinking deltas were hidden", () => {
+    const observed = observeTierModels([
+      { agentMode: "smart", thinkingEffort: "high", hasThinking: false, metrics: { resolvedModel: "smart-thinking" } },
+      { agentMode: "smart", thinkingEffort: "off", hasThinking: true, metrics: { resolvedModel: "smart-base" } },
+      { agentMode: "balanced", hasThinking: true, metrics: { resolvedModel: "legacy-thinking" } },
+      { agentMode: "balanced", hasThinking: false, metrics: { resolvedModel: "legacy-base" } },
+      { agentMode: "smart", canonicalModel: "quick-opus55", thinkingEffort: "medium", metrics: { resolvedModel: "task" } },
+    ]);
+    assert.equal(observed["quick-smart-think"].upstreamModel, "smart-thinking");
+    assert.equal(observed["quick-smart"].upstreamModel, "smart-base");
+    assert.equal(observed["quick-balanced-think"].upstreamModel, "legacy-thinking");
+    assert.equal(observed["quick-balanced"].upstreamModel, "legacy-base");
+    assert.equal(observed["quick-opus55-think"].upstreamModel, "task");
+  });
+
+  it("reports the configured tier on admin models without rewriting aliases or saved targets", async (t) => {
+    const store = new ModelMappingStore();
+    installModelMappingStore(store);
+    t.after(_resetModelMappingStoresForTest);
+    const readTargets = async (taskLaneEnabled: boolean) => {
+      const { res, captured } = fakeResponse();
+      const ctx = fakeContext({ captured });
+      ctx.keyPool = {
+        enabledKeyCount: () => 0,
+        getSettings: () => ({ taskLaneEnabled }),
+      } as unknown as WebAdminContext["keyPool"];
+      ctx.modelAccess = new ModelAccessController({ disabledModels: [] }, { getTaskLaneEnabled: () => taskLaneEnabled });
+      await tryHandleAdminSettingsRoutes({ method: "GET" } as http.IncomingMessage, res, "/v1/admin/models", new AbortController().signal, ctx);
+      assert.equal(captured.status, 200);
+      const { models } = captured.payload as { models: Array<{ id: string; routeTarget?: string }> };
+      return new Map(models.map((model) => [model.id, model.routeTarget]));
+    };
+
+    const standard = await readTargets(false);
+    assert.equal(standard.get("claude-haiku-5-5"), "quick-fast");
+    assert.equal(standard.get("claude-sonnet-5-5-think"), "quick-balanced-think");
+    assert.equal(standard.get("claude-opus-5-5"), "quick-smart");
+    assert.equal(standard.get("claude-opus-5-5-think"), "quick-smart-think");
+    assert.equal((await readTargets(true)).get("claude-opus-5-5"), "quick-opus55");
+    store.replace([
+      { external: "claude-opus-5-5", target: "quick-smart" },
+      { external: "my-task", target: "quick-opus55-think" },
+      { external: "my-strong", target: "claude-opus-5-5-high" },
+      { external: "claude-haiku-5-5", target: "quick-fast", enabled: false },
+    ]);
+    const before = store.view();
+    const custom = await readTargets(true);
+    assert.equal(custom.get("claude-opus-5-5"), "quick-smart");
+    assert.equal(custom.get("my-task"), "quick-opus55-think");
+    assert.equal(custom.get("my-strong"), "quick-smart-think");
+    assert.ok(custom.has("claude-haiku-5-5"));
+    assert.equal(custom.get("claude-haiku-5-5"), undefined);
+    assert.deepEqual(store.view(), before);
+  });
+
   it("serves GET /v1/admin/upstream-models from the cache, else the builtin snapshot", async () => {
     const dir = tempDir("q2a-upstream-route-");
     try {

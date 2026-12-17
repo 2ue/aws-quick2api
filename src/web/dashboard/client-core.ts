@@ -167,6 +167,68 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     }
     const dirtyTabs = { credentials: false, clientkeys: false, logs: false };
 
+    // Keep paging local to the view. Selection, batch actions and trace navigation use the full filtered list.
+    const pagers = new WeakMap();
+    function pageRows(id, rows, redraw, { size = 10, filter = "", reset = false } = {}) {
+      const body = $(id);
+      const wrap = body.closest(".table-wrap") || body;
+      let state = pagers.get(body);
+      if (!state) {
+        if (rows.length <= size) return rows;
+        const bar = document.createElement("nav");
+        bar.className = "list-pager";
+        bar.id = id + "Pager";
+        bar.innerHTML = '<span aria-live="polite"></span><select data-no-enhance="1"></select>' +
+          '<button type="button" class="btn-xs" data-step="first">«</button>' +
+          '<button type="button" class="btn-xs" data-step="prev">‹</button>' +
+          '<strong></strong>' +
+          '<button type="button" class="btn-xs" data-step="next">›</button>' +
+          '<button type="button" class="btn-xs" data-step="last">»</button>';
+        wrap.after(bar);
+        state = { page: 1, size, bar, select: bar.querySelector("select"), buttons: [...bar.querySelectorAll("button")] };
+        pagers.set(body, state);
+        const go = (page) => {
+          state.page = page;
+          wrap.scrollTop = 0;
+          state.redraw();
+          if (wrap.getBoundingClientRect().top < 0) wrap.scrollIntoView({ block: "start" });
+        };
+        bar.onclick = (event) => {
+          const pages = { first: 1, prev: state.page - 1, next: state.page + 1, last: state.last };
+          const step = event.target.dataset.step;
+          if (step) go(pages[step]);
+        };
+        state.select.onchange = () => { state.size = Number(state.select.value); go(1); };
+      }
+      if (state.filter !== filter || reset) state.page = 1;
+      state.filter = filter;
+      state.redraw = redraw;
+      state.last = Math.max(1, Math.ceil(rows.length / state.size));
+      if (state.page > state.last) wrap.scrollTop = 0;
+      state.page = Math.max(1, Math.min(state.page, state.last));
+      const { bar, select, buttons, page, last } = state;
+      const start = (page - 1) * state.size;
+      const end = Math.min(start + state.size, rows.length);
+      bar.hidden = rows.length <= size;
+      if (!bar.hidden) {
+        if (state.lang !== currentLang) {
+          state.lang = currentLang;
+          bar.setAttribute("aria-label", tr("分页", "Pagination"));
+          select.setAttribute("aria-label", tr("每页条数", "Rows per page"));
+          select.replaceChildren(...[5, 10, 20, 50, 100].filter(n => n >= size).map(n =>
+            new Option(tr(n + " 条/页", n + " per page"), n)));
+          select.value = String(state.size);
+          const labels = [tr("首页", "First page"), tr("上一页", "Previous page"), tr("下一页", "Next page"), tr("末页", "Last page")];
+          buttons.forEach((btn, i) => { btn.title = labels[i]; btn.setAttribute("aria-label", labels[i]); });
+        }
+        bar.firstElementChild.textContent = tr((start + 1) + "–" + end + " 条，共 " + rows.length + " 条", (start + 1) + "–" + end + " of " + rows.length);
+        bar.querySelector("strong").textContent = page + " / " + last;
+        buttons[0].disabled = buttons[1].disabled = page === 1;
+        buttons[2].disabled = buttons[3].disabled = page === last;
+      }
+      return rows.slice(start, end);
+    }
+
     function createTableVirtualizer(opts) {
       const tbodyId = opts.tbodyId;
       const wrapId = opts.wrapId;
@@ -177,6 +239,11 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       const onScrollHook = typeof opts.onScroll === "function" ? opts.onScroll : null;
 
       let items = [];
+      let filtered = [];
+      function renderPage(reset = false) {
+        items = pageRows(tbodyId, filtered, renderPage, { reset });
+        paint(true);
+      }
       let renderRowFn = null;
       let emptyHtml = "";
       let lastStart = -1;
@@ -271,14 +338,14 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
 
       return {
         setData(nextItems, nextRenderRow, nextEmptyHtml, setOpts) {
-          items = Array.isArray(nextItems) ? nextItems : [];
+          filtered = Array.isArray(nextItems) ? nextItems : [];
           renderRowFn = nextRenderRow;
           emptyHtml = nextEmptyHtml || "";
           if (setOpts && setOpts.resetScroll) {
             const wrap = $(wrapId);
             if (wrap) wrap.scrollTop = 0;
           }
-          paint(true);
+          renderPage(Boolean(setOpts?.resetScroll));
         },
         refresh(force) {
           paint(Boolean(force));
@@ -286,7 +353,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         getStats() {
           const tbody = $(tbodyId);
           return {
-            total: items.length,
+            total: filtered.length,
             rendered: tbody ? tbody.querySelectorAll("tr:not(.vscroll-spacer)").length : 0,
             estRowH
           };
@@ -519,7 +586,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       $("logAccountFilter").value = slotId;
       syncSelectUi($("logAccountFilter"));
       switchTab("logs");
-      renderLogsTable();
+      renderLogsTable({ resetScroll: true });
     };
 
     window.jumpToAnomalyLogs = (filterVal) => {
@@ -535,7 +602,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       }
       if (openTraceId && typeof window.closeTraceDrawer === "function") window.closeTraceDrawer();
       switchTab("logs");
-      renderLogsTable();
+      renderLogsTable({ resetScroll: true });
       if (typeof fetchLogs === "function") fetchLogs();
     };
 
@@ -1075,11 +1142,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     window.renderOvRecent = () => {
       const ip = $("ovFilterIp").value, key = $("ovFilterKey").value, cl = $("ovFilterClient").value;
       const matched = ovRecentCache.filter((r) => (!ip || r.ip === ip) && (!key || r.key === key) && (!cl || (r.client || "unknown") === cl));
-      const shown = matched.slice(0, 10);
+      const shown = pageRows("ovRecentBody", matched, window.renderOvRecent, { filter: JSON.stringify([ip, key, cl]) });
       if ($("ovRecentSub")) {
-        $("ovRecentSub").textContent = matched.length > 10
-          ? tr("仅元数据，当前展示前 10 条（共 " + matched.length + " 条，点击行查看复用诊断）", "Metadata only · showing latest 10 of " + matched.length + " (click a row for trace diagnostics)")
-          : tr("仅元数据，默认展示最近 10 条（点击任意行查看复用诊断）", "Metadata only · latest 10 requests (click a row for trace diagnostics)");
+        $("ovRecentSub").textContent = tr("仅元数据，点击任意行查看复用诊断", "Metadata only · click a row for trace diagnostics");
       }
       $("ovRecentBody").innerHTML = ovRecent(shown, ovRecentCache.length > 0);
     };
@@ -1908,7 +1973,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     function renderAffinityInspector(list) {
       const tbody = $("affinityInspectorBody");
       if (!tbody) return;
-      const rows = Array.isArray(list) ? list : (window.__lastAffinitiesCache || []);
+      const affinities = Array.isArray(list) ? list : (window.__lastAffinitiesCache || []);
+      const rows = pageRows("affinityInspectorBody", affinities, () => renderAffinityInspector(affinities));
       if (!rows.length) {
         tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:16px;">' + esc(tr("当前无活跃的粘性会话绑定", "No active sticky session bindings")) + '</td></tr>';
         return;
@@ -1952,8 +2018,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
         const d = urgencyScore(b) - urgencyScore(a);
         return d !== 0 ? d : ((b.addedAt || 0) - (a.addedAt || 0));
       });
-      const ovLimit = 5;
-      const sortedOvPool = onlinePool.slice(0, ovLimit);
+      const sortedOvPool = pageRows("overviewAccountsBody", onlinePool, () => renderOverviewAccounts(list), { size: 5 });
       $("overviewAccountsBody").innerHTML = sortedOvPool.length ? (sortedOvPool.map((s) => {
         const isSyncing = busySyncIds.has(s.slotId);
         const isQueued = !isSyncing && typeof queuedSyncIds !== "undefined" && queuedSyncIds.has(s.slotId);
@@ -1967,8 +2032,6 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           '<td>' + buildQuotaCellWithRefreshHtml(s, isSyncing, isQueued) + '</td>' +
           buildCredRunCellHtml(s, isClearing, isQueuedClear) +
         '</tr>';
-      }).join("") + (onlinePool.length > ovLimit
-        ? '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);font-size:11.5px;padding:10px;">' + esc(tr("仅展示前 " + ovLimit + " 个在线账号（共 " + onlinePool.length + " 个在线），点击右上角「管理凭证 →」查看全部", "Showing top " + ovLimit + " of " + onlinePool.length + " online accounts · click Manage Credentials for all")) + '</td></tr>'
-        : '')) : '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(list.length ? tr("当前无在线凭证（可在「凭证与额度池」中查看或恢复）", "No online credentials (check Credentials)") : tr("暂无凭证", "No credentials")) + '</td></tr>';
+      }).join("")) : '<tr><td colspan="4" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(list.length ? tr("当前无在线凭证（可在「凭证与额度池」中查看或恢复）", "No online credentials (check Credentials)") : tr("暂无凭证", "No credentials")) + '</td></tr>';
     }
 `;

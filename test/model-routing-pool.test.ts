@@ -55,6 +55,32 @@ describe("Unified model routing", () => {
     assert.equal(resolveModelRoute("claude-haiku-5-5", { input: "ultrathink" }).thinkingEffort, "off");
   });
 
+  it("preserves model effort and implicit adaptive fallback with context and cache modifiers", () => {
+    const adaptive = { thinking: { type: "adaptive", display: "omitted" } };
+    for (const suffix of ["[1m]", "[nocache]", "[context=1M,no_cache]"]) {
+      const implicit = resolveModelRoute("quick-smart" + suffix, adaptive);
+      assert.equal(implicit.implicitAdaptive, true);
+      assert.equal(implicit.explicitEffort, undefined);
+      for (const [modifier, effort] of [["-off", "off"], ["-max", "max"], ["(max)", "max"], ["-mid", "medium"]]) {
+        const route = resolveModelRoute("quick-smart" + modifier + suffix, { ...adaptive, input: "ultrathink" });
+        assert.equal(route.thinkingEffort, effort);
+        assert.equal(route.explicitEffort, true);
+        assert.equal(route.implicitAdaptive, undefined);
+      }
+    }
+    for (const suffix of ["-off", "(off)", "[effort=off]", "-none"]) {
+      assert.equal(resolveModelRoute("quick-smart" + suffix, { input: "ultrathink" }).thinkingEffort, "off");
+    }
+    const dated = "claude-opus-5-5-20260801";
+    for (const taskLaneEnabled of [false, true]) {
+      for (const [suffix, effort] of [["-mid", "medium"], ["-xhigh", "max"], ["-max", "max"], ["-none", "off"]]) {
+        const route = resolveModelRoute(dated + suffix, adaptive, { taskLaneEnabled });
+        assert.equal(route.thinkingEffort, effort);
+        assert.equal(route.lane, taskLaneEnabled ? "task" : undefined);
+      }
+    }
+  });
+
   it("accepts explicit aliases without accepting unknown versions", () => {
     for (const [model, mode] of [["claude-haiku-5-5", "fast"], ["claude-sonnet-5.5", "balanced"], ["us.anthropic.claude-opus-5-5", "smart"]]) {
       assert.equal(resolveModelRoute(model).agentMode, mode);
@@ -230,6 +256,57 @@ describe("20-account scheduling", () => {
 });
 
 describe("HTTP protocol routing contracts", () => {
+  it("keeps all effort inputs through protocol parsing and rejects invalid values before execution", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "quick-effort-"));
+    const config = loadConfigFromEnv({ GATEWAY_TOKEN: "test-key", QUICK_TOKENS: "test-account", DATA_DIR: dir });
+    let executions = 0;
+    const instance = createGatewayServer({ config, turnExecutor: async function* (turn) {
+      executions++;
+      assert.equal("messages" in turn.rawBody || "input" in turn.rawBody, false);
+      yield { type: "text", text: turn.modelRoute!.thinkingEffort };
+      yield { type: "done", stopReason: "stop" };
+    } });
+    await new Promise<void>((resolve) => instance.server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(instance.server.address() as { port: number }).port}`;
+    try {
+      for (const route of ["messages", "chat/completions", "responses"]) {
+        const send = (params: object, text = "hello") => fetch(`${base}/v1/${route}`, {
+          method: "POST",
+          headers: { Authorization: "Bearer test-key", "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: "claude-opus-5-5",
+            ...(route === "responses" ? { input: text } : { messages: [{ role: "user", content: text }], max_tokens: 32 }),
+            ...params,
+          }),
+        });
+        for (const [params, expected] of [
+          [{ thinking: { effort: "low" } }, "low"],
+          [{ thinking_effort: "xhigh", stream: true }, "max"],
+          [{ thinking: { type: "enabled", budget_tokens: 4096 } }, "medium"],
+          [{ output_config: { effort: "off" } }, "off"],
+          [{}, "high"],
+        ] as const) {
+          const res = await send(params, "ultrathink solve this");
+          assert.equal(res.status, 200);
+          assert.equal(res.headers.get("x-gateway-effort"), expected);
+          assert.equal(res.headers.get("x-gateway-thinking-effort"), expected);
+          assert.match(res.headers.get("access-control-expose-headers") ?? "", /x-gateway-normalized/);
+          assert.ok((await res.text()).includes(expected));
+        }
+        const before = executions;
+        for (const invalid of [
+          { thinking_effort: "extreme" }, { thinking: { effort: 1 } }, { enable_thinking: "false" },
+          { effort: 42 }, { reasoning_effort: [] }, { thinking_effort: "low", reasoning: { effort: "high" } },
+        ]) {
+          const res = await send(invalid);
+          assert.equal(res.status, 400, JSON.stringify(invalid));
+          await res.text();
+        }
+        assert.equal(executions, before);
+      }
+    } finally { await instance.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it("toggles thinking visibility for JSON and SSE in every protocol without changing upstream effort", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "quick-thinking-"));
     const envPath = path.join(dir, ".env");

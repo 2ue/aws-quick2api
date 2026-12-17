@@ -121,7 +121,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         );
       }
       const sig = sigParts.join("|");
-      if (!hasRunning && !(opts && opts.force) && sig === lastLogsRenderSig && logsVirtualizer.getStats().total === filtered.length) {
+      if (!hasRunning && !opts?.force && !opts?.resetScroll && sig === lastLogsRenderSig && logsVirtualizer.getStats().total === filtered.length) {
         return;
       }
       lastLogsRenderSig = sig;
@@ -488,33 +488,22 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     }, 3000);
 
     // ==================== MODEL ACCESS CONTROL ====================
-    function getFilteredModels() {
-      const kw = ($("modelSearchInput") ? $("modelSearchInput").value : "").trim().toLowerCase();
-      return modelsCatalogCache.filter((m) => {
-        if (kw && !(m.id.toLowerCase().includes(kw) || (m.displayName || "").toLowerCase().includes(kw))) return false;
-        return true;
-      });
-    }
-
-    function modelRoleLabel(id) {
-      if (id === "quick-fast") return tr("轻量极速 · 日常问答", "Fast · Everyday tasks");
-      if (id === "quick-balanced") return tr("均衡主力 · 代码与通用", "Balanced · Coding & general");
-      if (id === "quick-balanced-think") return tr("均衡主力 · 深度思考", "Balanced · Deep thinking");
-      if (id === "quick-smart") return tr("旗舰推理 · 复杂任务", "Flagship · Complex reasoning");
-      if (id === "quick-smart-think") return tr("旗舰推理 · 深度思考", "Flagship · Deep thinking");
-      if (id === "quick-advanced") return tr("高级工作流 · 需高阶权限", "Advanced · Paid tier");
-      if (id === "quick-opus55") return tr("旗舰任务 · Opus 5.5", "Flagship Task · Opus 5.5");
-      return "—";
+    function getFilteredModels(rows = modelRows()) {
+      const kw = $("modelSearchInput").value.trim().toLowerCase();
+      return rows.filter(m => !kw || [m.id, m.item?.displayName, m.target, tierInfo(m.target).name, m.entry?.upstreamModel]
+        .some(text => text?.toLowerCase().includes(kw)));
     }
 
     function renderModelsTable() {
-      const filtered = getFilteredModels();
-      const validIds = new Set(modelsCatalogCache.map((m) => m.id));
+      const rows = modelRows();
+      const filtered = getFilteredModels(rows);
+      const selectable = filtered.filter(m => m.item);
+      const validIds = new Set(rows.filter(m => m.item).map(m => m.id));
       for (const id of [...selectedModelIds]) { if (!validIds.has(id)) selectedModelIds.delete(id); }
-      const enabledTotal = modelsCatalogCache.filter((m) => m.enabled).length;
+      const enabledTotal = rows.filter(m => m.enabled).length;
       const kw = ($("modelSearchInput") ? $("modelSearchInput").value : "").trim();
       const hasSel = selectedModelIds.size > 0;
-      $("navModelCount").textContent = enabledTotal + "/" + modelsCatalogCache.length;
+      $("navModelCount").textContent = enabledTotal + "/" + rows.length;
       if ($("modelBatchBar")) $("modelBatchBar").classList.toggle("has-selection", hasSel);
       if ($("modelFilterRow")) $("modelFilterRow").style.display = hasSel ? "none" : "";
       if ($("modelBulkRow")) $("modelBulkRow").style.display = hasSel ? "" : "none";
@@ -523,62 +512,14 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       }
       if ($("modelSelSummary")) {
         $("modelSelSummary").textContent = kw
-          ? tr("筛选出 " + filtered.length + " / " + modelsCatalogCache.length + " 个模型（已启用 " + enabledTotal + "）", "Showing " + filtered.length + " / " + modelsCatalogCache.length + " (" + enabledTotal + " enabled)")
-          : tr("已启用 " + enabledTotal + " / " + modelsCatalogCache.length + " 个模型", enabledTotal + " / " + modelsCatalogCache.length + " enabled");
+          ? tr("筛选出 " + filtered.length + " / " + rows.length + " 个模型（已启用 " + enabledTotal + "）", "Showing " + filtered.length + " / " + rows.length + " (" + enabledTotal + " enabled)")
+          : tr("已启用 " + enabledTotal + " / " + rows.length + " 个模型", enabledTotal + " / " + rows.length + " enabled");
       }
 
-      $("modelSelectAllCb").checked = filtered.length > 0 && filtered.every((m) => selectedModelIds.has(m.id));
+      $("modelSelectAllCb").checked = selectable.length > 0 && selectable.every((m) => selectedModelIds.has(m.id));
 
-      const modelUsageMap = new Map();
-      const byModelArr = (lastOverviewData && Array.isArray(lastOverviewData.byModel)) ? lastOverviewData.byModel : [];
-      for (let i = 0; i < byModelArr.length; i++) {
-        const u = byModelArr[i];
-        if (u && u.name) modelUsageMap.set(String(u.name).toLowerCase(), u);
-      }
-
-      $("modelsManageBody").innerHTML = filtered.length ? filtered.map((m) => {
-        const checked = selectedModelIds.has(m.id) ? "checked" : "";
-        let paramsHtml = '<span style="color:var(--fg-faint);">—</span>';
-        if (Array.isArray(m.parameterSpecs) && m.parameterSpecs.length) {
-          paramsHtml = '<div class="effort-chips">' + m.parameterSpecs.map((sp) => {
-            const vals = Array.isArray(sp.values) ? sp.values : [];
-            return '<span style="font-size:10.5px;color:var(--fg-faint);margin-right:2px;">' + esc(sp.id) + ':</span>' +
-              vals.map((v) => '<span class="effort-chip mono">' + esc(v) + '</span>').join("");
-          }).join(" ") + '</div>';
-        } else if ((m.parameters || []).length) {
-          paramsHtml = '<span class="mono" style="color:var(--fg-muted);">' + esc(m.parameters.join(", ")) + '</span>';
-        }
-        const mu = modelUsageMap.get(String(m.id || "").toLowerCase());
-        const usageHtml = mu && (mu.requests > 0 || mu.totalTokens > 0)
-          ? '<span class="mono" style="color:var(--fg);">' + fmt(mu.requests) + tr(" 次", " reqs") + '</span><span class="mono" style="color:var(--fg-muted);margin-left:6px;">' + fmtTokCompact(mu.totalTokens) + '</span>'
-          : '<span style="color:var(--fg-faint);">—</span>';
-        return '<tr class="' + (!m.enabled ? 'row-disabled' : '') + '">' +
-          '<td><input type="checkbox" ' + checked + ' data-change="toggleModelSelect" data-arg="' + esc(m.id) + '" /></td>' +
-          '<td><label class="switch"><input type="checkbox" ' + (m.enabled ? 'checked' : '') + ' data-change="toggleSingleModel" data-arg="' + esc(m.id) + '" /><span class="slider"></span></label></td>' +
-          '<td><span class="mono copy-chip" style="font-weight:500;padding:2px 5px;margin-left:-5px;" data-click="copyChipText" data-pass="1" data-copy="' + esc(m.id) + '" title="' + esc(tr("点击复制模型 ID", "Click to copy model ID")) + '">' + esc(m.id) + '</span></td>' +
-          '<td title="' + esc((m.parameters || []).join(", ")) + '">' + esc(m.displayName) + '</td>' +
-          '<td class="num-col">' + usageHtml + '</td>' +
-        '</tr>';
-      }).join("") : '<tr><td colspan="5" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
-    }
-
-    /** Public (client-visible) model ids currently routed to a tier, from the live mapping table. */
-    function publicNamesForTier(tierId) {
-      var mappings = typeof modelMappingsCache !== "undefined" && Array.isArray(modelMappingsCache) ? modelMappingsCache : [];
-      var names = mappings
-        .filter(function (m) { return m && m.target === tierId && m.enabled !== false && m.external; })
-        .map(function (m) { return m.external; });
-      if (!names.length) return '<span style="color:var(--fg-faint);">—</span>';
-      return names.map(function (n) {
-        return '<span class="mono copy-chip" style="font-size:11.5px;padding:1px 5px;margin-right:4px;" data-click="copyChipText" data-pass="1" title="' + esc(n) + '">' + esc(n) + '</span>';
-      }).join("");
-    }
-
-    /** Bedrock model id observed for a tier, served by the upstream catalog loaded by the extras block. */
-    function bedrockModelFor(tierId) {
-      var catalog = typeof upstreamModelsCache !== "undefined" && Array.isArray(upstreamModelsCache) ? upstreamModelsCache : [];
-      var hit = catalog.find(function (m) { return m && m.id === tierId; });
-      return (hit && hit.upstreamModel) || "—";
+      $("modelSelectAllCb").indeterminate = !$("modelSelectAllCb").checked && selectable.some(m => selectedModelIds.has(m.id));
+      renderUnifiedModelRows(pageRows("modelsManageBody", filtered, renderModelsTable, { filter: kw }));
     }
 
 
@@ -614,7 +555,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
         notify(tr("加载模型目录失败: ", "Failed to load catalog: ") + e.message, true);
       } finally {
         $("refreshModelsBtn").disabled = false;
-        $("refreshModelsBtn").textContent = tr("刷新目录", "Refresh Catalog");
+        $("refreshModelsBtn").textContent = tr("刷新目录", "Refresh Models");
       }
     }
 
@@ -626,7 +567,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
 
     $("modelSelectAllCb").onchange = (ev) => {
       const checked = ev.target.checked;
-      getFilteredModels().forEach((m) => {
+      getFilteredModels().filter(m => m.item).forEach((m) => {
         if (checked) selectedModelIds.add(m.id);
         else selectedModelIds.delete(m.id);
       });
@@ -1082,6 +1023,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       }
       if ($("ckSelectAllCb")) {
         $("ckSelectAllCb").checked = filtered.length > 0 && filtered.every((k) => selectedCkIds.has(k.id));
+        $("ckSelectAllCb").indeterminate = !$("ckSelectAllCb").checked && filtered.some(k => selectedCkIds.has(k.id));
       }
     }
 
@@ -1252,7 +1194,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
       );
       $("ckPickedCountLabel").textContent = tr("已选 ", "Picked ") + ckPickedModels.size + " / " + modelsCatalogCache.length;
 
-      $("ckModelsChecklist").innerHTML = list.length ? list.map((m) => {
+      const page = pageRows("ckModelsChecklist", list, renderCkChecklist, { filter: kw });
+      $("ckModelsChecklist").innerHTML = page.length ? page.map((m) => {
         const isChecked = ckPickedModels.has(m.id);
         const checkedAttr = isChecked ? "checked" : "";
         return '<label class="ck-card ' + (isChecked ? 'picked' : '') + '">' +

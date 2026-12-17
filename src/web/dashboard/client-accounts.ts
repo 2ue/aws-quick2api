@@ -1188,7 +1188,8 @@ export const DASHBOARD_CLIENT_ACCOUNTS_SCRIPT = `    // ==================== COR
                 ? tr("已覆盖更新 " + updN + " 条已有凭证并同步额度。", "Updated " + updN + " existing credential(s) in place.")
                 : tr("已从 JSON 成功导入 " + addN + " 条凭证并同步额度。", "Imported " + addN + " credential(s) from JSON."));
           notify(importMsg);
-          await loadConsoleData(yuanzhang ? "" : "?force=1");
+          // Both import endpoints already sync quotas for the imported slots.
+          await loadConsoleData("");
         } catch (e) {
           notify(tr("JSON 导入失败: ", "JSON import failed: ") + e.message, true);
         } finally {

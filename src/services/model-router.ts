@@ -1,3 +1,4 @@
+import { requestsUltrathink } from "../core/request-params.js";
 import { BUILTIN_MODEL_CONFIG, REGEX_MODEL_ALIASES, type ModelDefinition } from "./model-config.js";
 import type { ModelSelection, QuickAgentMode, QuickThinkingEffort, GatewayLane, SDKModel } from "../aws-quick/types.js";
 import { modelMappingDefaultsEnabled, resolveModelMappingsFilePath } from "../core/config.js";
@@ -89,18 +90,19 @@ const OPUS_55_CONDITIONAL_ALIAS_RE =
  * The router consults it before the hardcoded aliases. The builtin baseline mirrors today's
  * alias resolution, so an unconfigured gateway behaves exactly as before.
  */
-function ensureActiveModelMappingStore(): void {
-  if (hasActiveModelMappingStore()) return;
+export function loadGatewayModelMappings(dataDir?: string): void {
   const defaults = modelMappingDefaultsEnabled(process.env) ? DEFAULT_MODEL_MAPPINGS : [];
-  installModelMappingStore(getModelMappingStore(resolveModelMappingsFilePath(undefined, process.env), { defaults }));
+  installModelMappingStore(getModelMappingStore(resolveModelMappingsFilePath(dataDir), { defaults }));
 }
 
 function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { hit: AliasHit; noCache: boolean } | undefined {
-  ensureActiveModelMappingStore();
+  if (!hasActiveModelMappingStore()) loadGatewayModelMappings();
   const lookup = activeModelMappingLookup(baseId);
   if (!lookup) return undefined;
-  // A disabled mapping must be unreachable: it stays in the table for bookkeeping but routes nothing.
-  if (lookup.mapping.enabled === false) return undefined;
+  // Returning undefined here would fall back to an identically named built-in alias.
+  if (lookup.mapping.enabled === false) {
+    throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+  }
   // The experimental task lane owns the bare Opus 5.5 aliases, so the builtin baseline defers to
   // its conditional redirect. An operator mapping for the same id is explicit and wins.
   if (lookup.source === "default" && opts?.taskLaneEnabled && OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId)) return undefined;
@@ -163,32 +165,15 @@ function parseEffort(raw: unknown, field: string, normalizations: string[]): Qui
   }
 }
 
-function latestUserText(body: Record<string, unknown>): string {
-  if (typeof body.input === "string") return body.input;
-  const messages = Array.isArray(body.input) ? body.input : Array.isArray(body.messages) ? body.messages : [];
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const msg = record(messages[index]);
-    if (!msg || msg.role !== "user") continue;
-    if (typeof msg.content === "string" && msg.content.trim()) return msg.content;
-    if (!Array.isArray(msg.content)) continue;
-    const text = msg.content.flatMap((block) => {
-      const value = record(block);
-      return value && (value.type === "text" || value.type === "input_text") && typeof value.text === "string" ? [value.text] : [];
-    }).join("\n");
-    if (text.trim()) return text;
-  }
-  return "";
-}
-
 function matchDefinition(baseId: string, opts?: { taskLaneEnabled?: boolean }): AliasHit | undefined {
   const exact = aliases.get(baseId);
   // Conditional Opus 5.5 alias (main-branch task-lane semantics): with the lane ON, a bare
   // `claude-opus-5-5` / `claude-opus-5.5-high` style alias targets the experimental task-stream
-  // model instead of the regular smart tier. The `-think` variants stay on the smart tier.
+  // model instead of the regular smart tier. Preserve the same effort as the ordinary alias.
   if (opts?.taskLaneEnabled) {
-    const bare = baseId.replace(/[-_](off|low|medium|mid|high|xhigh|max|thinking|think)$/i, "");
+    const bare = baseId.replace(/[-_](off|none|disabled|low|medium|mid|high|xhigh|max|thinking|think|ultrathink)$/i, "");
     if (OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId) || OPUS_55_CONDITIONAL_ALIAS_RE.test(bare)) {
-      const source = exact;
+      const source = exact ?? matchDefinition(baseId.replace(/_([^_]+)$/, "-$1"));
       return {
         definition: byId.get("quick-opus55")!,
         effort: source?.effort ?? "off",
@@ -199,7 +184,7 @@ function matchDefinition(baseId: string, opts?: { taskLaneEnabled?: boolean }): 
   if (exact) return exact;
   // Hyphenated modifier suffixes (`-think`, `-thinking`, `-high`, `-max`, …) are parsed here so
   // alias families keep working for arbitrary version ids (`claude-opus-4-6-think`).
-  const hyphen = /^(.+?)-(think|thinking|off|none|disabled|low|medium|mid|high|xhigh|max)$/i.exec(baseId);
+  const hyphen = /^(.+?)-(think|thinking|off|none|disabled|low|medium|mid|high|xhigh|max|ultrathink)$/i.exec(baseId);
   const strippedId = hyphen?.[1];
   const suffixWord = hyphen?.[2]?.toLowerCase();
   // `-think` selects the thinking catalog variant; `-thinking` only forces `effort: high`
@@ -212,7 +197,7 @@ function matchDefinition(baseId: string, opts?: { taskLaneEnabled?: boolean }): 
         return { definition: strippedExact.definition, effort: "high", thinkVariant: true };
       }
       if (!wantsThink) {
-        const effort = suffixWord === "thinking" ? "high" : suffixWord === "disabled" ? "off" : (suffixWord as QuickThinkingEffort);
+        const effort = suffixWord === "thinking" ? "high" : parseEffort(suffixWord, "model.effort", []);
         return { definition: strippedExact.definition, effort, explicitSuffix: true, ...(strippedExact.thinkVariant ? { thinkVariant: true } : {}) };
       }
     }
@@ -237,10 +222,8 @@ function matchDefinition(baseId: string, opts?: { taskLaneEnabled?: boolean }): 
       if (!definition) continue;
       return {
         definition,
-        effort: wantsThink && definition.thinking ? "high"
-          : suffixWord === "thinking" ? "high"
-            : suffixWord === "disabled" ? "off"
-              : (suffixWord as QuickThinkingEffort) || "off",
+        effort: wantsThink ? (definition.thinking ? "high" : "off")
+          : suffixWord === "thinking" ? "high" : parseEffort(suffixWord, "model.effort", []),
         ...(wantsThink ? { thinkVariant: true } : { explicitSuffix: true }),
       };
     }
@@ -284,19 +267,15 @@ export function resolveModelRoute(
   if (mapped) normalizations.push("mapping:applied");
   let effort = found.effort;
   let effortExplicit = Boolean(found.explicitSuffix);
-  // `quick-smart-off` pins thinking OFF: request-body enablement must never flip or 403 it.
-  const modelLocksThinkingOff = Boolean(found.explicitSuffix && found.effort === "off");
   // `quick-balanced(xhigh)` / `claude-opus-5.5(max)`: the parenthesized effort is an explicit
   // modifier on the model name (main-branch syntax).
-  const parenEffort = /\(([^)]+)\)$/.exec(raw)?.[1];
+  const parenEffort = /\(([^)]+)\)(?:\[[^\]]+\])?$/.exec(raw)?.[1];
   if (parenEffort && !found.explicitSuffix) {
     effort = parseEffort(parenEffort, "model.effort", normalizations);
     effortExplicit = true;
   }
   const bracket = /\[([^\]]*)\]$/.exec(raw)?.[1];
-  let bracketEffortExplicit = false;
   if (bracket) {
-    let hasEffortOption = false;
     for (const option of bracket.split(",")) {
       const [key, value] = option.split("=").map((s) => s.trim());
       // `[1m]` / `context=1m` is the Claude Code 1M-context suffix: accepted and ignored here
@@ -313,15 +292,13 @@ export function resolveModelRoute(
       }
       if (optionKey !== "effort" && optionKey !== "thinking_effort") throw new GatewayError(`Unknown model option '${key}'.`, 400, "invalid_model_option", "model");
       effort = parseEffort(value, "model.effort", normalizations);
-      hasEffortOption = true;
+      effortExplicit = true;
     }
-    bracketEffortExplicit = hasEffortOption;
-    if (hasEffortOption) effortExplicit = true;
-    else effortExplicit = false;
   }
   // An effort spelled in the model id (`quick-smart-max`, `quick-smart[effort=max]`, `(max)`) wins
   // over generic client enablement defaults (`thinking: { type: "adaptive" }`).
-  const modelExplicitEffort = Boolean(found.explicitSuffix || parenEffort || bracketEffortExplicit);
+  const modelExplicitEffort = effortExplicit;
+  const modelLocksThinkingOff = modelExplicitEffort && effort === "off";
   // A `-think` model ships thinking ON by default; an explicit `thinking: disabled` simply turns it
   // off instead of colliding with any effort the request also carries.
   const modelThinkDefault = Boolean(found.thinkVariant);
@@ -364,8 +341,10 @@ export function resolveModelRoute(
     body.thinking === true || thinking?.type === "enabled" || thinking?.type === "adaptive" ||
     thinking?.enabled === true || body.enable_thinking === true
   );
+  const keywordEffort = !disabled && !explicit.length && !modelExplicitEffort &&
+    (body.ultrathinkRequested === true || requestsUltrathink(body.input ?? body.messages));
   const implicitAdaptive = Boolean(
-    !disabled && !explicit.length && !found.explicitSuffix && !bracket &&
+    !keywordEffort && !disabled && !explicit.length && !modelExplicitEffort &&
     thinking?.type === "adaptive" && thinking?.display === "omitted" &&
     body.enable_thinking === undefined,
   );
@@ -382,8 +361,9 @@ export function resolveModelRoute(
     effort = "high";
     effortExplicit = !implicitAdaptive;
   }
-  if (!disabled && !explicit.length && !bracket && /\bultrathink\b/i.test(latestUserText(body))) {
+  if (keywordEffort) {
     effort = "high";
+    effortExplicit = true;
     normalizations.push("ultrathink:high");
   }
   if (found.definition.mode === "fast" && effort !== "off") {

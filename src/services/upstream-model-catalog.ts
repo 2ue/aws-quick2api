@@ -165,20 +165,24 @@ export interface ObservableView {
   agentMode?: string;
   canonicalModel?: string;
   hasThinking?: boolean;
+  thinkingEffort?: string;
   metrics?: { resolvedModel?: string };
   startedAt?: string;
 }
 
-/** Maps a routable tier id onto the trace dimensions that identify it. */
-function tierOf(entry: ObservableView): string | null {
+/** Resolve admin rows and execution traces to the same catalog key. */
+export function upstreamTierId(entry: ObservableView): string | null {
   const mode = String(entry.agentMode || "").trim().toLowerCase();
   const canonical = String(entry.canonicalModel || "").trim().toLowerCase();
+  // Some upstream routes never emit thinking deltas. Older traces only recorded hasThinking.
+  const effort = entry.thinkingEffort?.trim().toLowerCase();
+  const thinking = effort ? effort !== "off" : entry.hasThinking;
   if (canonical === "quick-opus55" || canonical === "quick-opus55-think") {
-    return entry.hasThinking ? "quick-opus55-think" : "quick-opus55";
+    return thinking ? "quick-opus55-think" : "quick-opus55";
   }
   if (mode === "fast") return "quick-fast";
-  if (mode === "balanced") return entry.hasThinking ? "quick-balanced-think" : "quick-balanced";
-  if (mode === "smart") return entry.hasThinking ? "quick-smart-think" : "quick-smart";
+  if (mode === "balanced") return thinking ? "quick-balanced-think" : "quick-balanced";
+  if (mode === "smart") return thinking ? "quick-smart-think" : "quick-smart";
   if (mode === "advanced") return "quick-advanced";
   return null;
 }
@@ -188,7 +192,7 @@ export function observeTierModels(traces: readonly ObservableView[]): Record<str
   const tally = new Map<string, Map<string, { requests: number; lastSeenAt: string }>>();
   for (const trace of traces) {
     const model = trace.metrics?.resolvedModel?.trim();
-    const tier = tierOf(trace);
+    const tier = upstreamTierId(trace);
     if (!model || !tier) continue;
     let byModel = tally.get(tier);
     if (!byModel) tally.set(tier, (byModel = new Map()));
@@ -215,9 +219,12 @@ export function mergeObservationsIntoPayload<T extends { models: UpstreamModelPa
   payload: T,
   observations: Record<string, TierModelObservation>,
 ): T {
+  // Live model_slots only lists base modes. Keep observed thinking variants visible after a refresh.
+  const missing = BUILTIN_UPSTREAM_MODELS.filter(entry =>
+    entry.id.endsWith("-think") && observations[entry.id] && !payload.models.some(m => m.id === entry.id));
   return {
     ...payload,
-    models: payload.models.map((model) => {
+    models: [...payload.models, ...missing].map((model) => {
       const seen = observations[model.id];
       if (seen) {
         return { ...model, upstreamModel: seen.upstreamModel, observedSource: "measured" as const, observedRequests: seen.requests, observedAt: seen.lastSeenAt };

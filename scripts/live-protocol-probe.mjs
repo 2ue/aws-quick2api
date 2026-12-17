@@ -934,6 +934,14 @@ async function main() {
       Authorization: `Bearer ${gwToken}`,
       "Content-Type": "application/json",
     };
+    // Public response headers identify aliases. Match the probe to its own gateway trace instead.
+    const tagRequest = (headers) => {
+      const userAgent = `quick-probe/${crypto.randomUUID()}`;
+      return {
+        headers: { ...headers, "user-agent": userAgent },
+        trace: () => gw.traceLogger.listSummaries().find((entry) => entry.userAgent === userAgent),
+      };
+    };
 
     console.log(
       `\n=== aws-quick2api Live Protocol Probe (appVersion=${QUICK_APP_VERSION}, sanitize=${opts.sanitize}, suites=${opts.suites.join(",")}) ===`,
@@ -951,9 +959,10 @@ async function main() {
       let okAll = true;
       for (const m of ["quick-smart", "quick-balanced", "quick-fast"]) {
         const t0 = Date.now();
+        const probe = tagRequest(oaiHeaders);
         const r = await fetch(`${baseUrl}/v1/chat/completions`, {
           method: "POST",
-          headers: oaiHeaders,
+          headers: probe.headers,
           body: JSON.stringify({
             model: m,
             stream: true,
@@ -961,32 +970,33 @@ async function main() {
           }),
         });
         const res = await readOaiSse(r);
-        const latestTrace = gw.traceLogger.listSummaries(5)[0];
-        const observed =
-          latestTrace?.metrics?.resolvedModel ||
-          r.headers.get("x-quick-routed-model") ||
-          "unknown";
-        const ok = res.status === 200 && !res.err && res.text.trim().length > 0;
+        const observed = probe.trace()?.metrics?.resolvedModel || "unknown";
+        const err = res.err || (observed === "unknown" ? "No upstream model in this request's trace" : null);
+        const ok = res.status === 200 && !err && res.text.trim().length > 0;
         if (!ok) okAll = false;
-        routing[m] = { ok, ms: Date.now() - t0, observedModel: observed, err: res.err };
-        console.log(`  ${m.padEnd(15)} -> ${observed.padEnd(36)} | ${Date.now() - t0}ms | ${ok ? "PASS" : "FAIL: " + res.err}`);
+        routing[m] = { ok, ms: Date.now() - t0, observedModel: observed, err };
+        console.log(`  ${m.padEnd(15)} -> ${observed.padEnd(36)} | ${Date.now() - t0}ms | ${ok ? "PASS" : "FAIL: " + err}`);
       }
 
-      // models.opus55_routing: verify `/v1/models` visibility toggle + live `quick-opus55` routing
+      const probeCatalog = async () => {
+        const list = await fetch(`${baseUrl}/v1/models`, { headers: oaiHeaders });
+        const catalog = await list.json();
+        const ids = Array.isArray(catalog?.data) ? catalog.data.map((m) => m.id) : [];
+        const publicIdsOk = list.status === 200 && ids.includes("claude-opus-5-5") &&
+          ids.every((id) => id?.startsWith("claude-")) && new Set(ids).size === ids.length;
+        const detail = await fetch(`${baseUrl}/v1/models/quick-opus55`, { headers: oaiHeaders });
+        await detail.text();
+        return { publicIdsOk, detailStatus: detail.status };
+      };
       const prevTaskLaneSetting = gw.keyPool.getSettings().taskLaneEnabled;
       let opus55Routing;
       try {
         gw.keyPool.updateSettings({ taskLaneEnabled: false });
-        const mOffRes = await fetch(`${baseUrl}/v1/models`, { headers: { Authorization: `Bearer ${gwToken}` } });
-        const mOffJson = mOffRes.ok ? await mOffRes.json() : { data: [] };
-        const hiddenWhenDisabled = mOffRes.status === 200 && !Array.isArray(mOffJson?.data)
-          ? false
-          : mOffRes.status === 200 && !mOffJson.data.some((x) => x.id === "quick-opus55");
+        const off = await probeCatalog();
 
         gw.keyPool.updateSettings({ taskLaneEnabled: true, taskLaneStateful: true });
-        const mOnRes = await fetch(`${baseUrl}/v1/models`, { headers: { Authorization: `Bearer ${gwToken}` } });
-        const mOnJson = mOnRes.ok ? await mOnRes.json() : { data: [] };
-        const visibleWhenEnabled = mOnRes.status === 200 && Array.isArray(mOnJson?.data) && mOnJson.data.some((x) => x.id === "quick-opus55");
+        const on = await probeCatalog();
+        const catalogOk = off.publicIdsOk && on.publicIdsOk && off.detailStatus === 404 && on.detailStatus === 200;
 
         let routeOk = true;
         let routeMs = 0;
@@ -994,9 +1004,10 @@ async function main() {
         let routeErr = null;
         if (oauthCred) {
           const t0 = Date.now();
+          const probe = tagRequest(oaiHeaders);
           const rOp = await fetch(`${baseUrl}/v1/chat/completions`, {
             method: "POST",
-            headers: oaiHeaders,
+            headers: probe.headers,
             body: JSON.stringify({
               model: "quick-opus55",
               stream: true,
@@ -1005,20 +1016,15 @@ async function main() {
           });
           const resOp = await readOaiSse(rOp);
           routeMs = Date.now() - t0;
-          const latestTrace = gw.traceLogger.listSummaries(5)[0];
-          observedOpus55 =
-            latestTrace?.metrics?.resolvedModel ||
-            rOp.headers.get("x-quick-routed-model") ||
-            "unknown";
-          routeErr = resOp.err;
-          routeOk = resOp.status === 200 && !resOp.err && resOp.text.trim().length > 0;
+          observedOpus55 = probe.trace()?.metrics?.resolvedModel || "unknown";
+          routeErr = resOp.err || (observedOpus55 === "unknown" ? "No upstream model in this request's trace" : null);
+          routeOk = resOp.status === 200 && !routeErr && resOp.text.trim().length > 0;
         }
-        const opus55Ok = hiddenWhenDisabled && visibleWhenEnabled && routeOk;
+        const opus55Ok = catalogOk && routeOk;
         if (!opus55Ok) okAll = false;
         opus55Routing = {
           passed: opus55Ok,
-          hiddenWhenDisabled,
-          visibleWhenEnabled,
+          catalog: { off, on },
           routed: oauthCred ? routeOk : null,
           ms: routeMs,
           observedModel: observedOpus55,
@@ -1028,12 +1034,11 @@ async function main() {
           ok: opus55Ok,
           ms: routeMs,
           observedModel: observedOpus55,
-          hiddenWhenDisabled,
-          visibleWhenEnabled,
+          catalog: { off, on },
           err: routeErr,
         };
         console.log(
-          `  ${"quick-opus55".padEnd(15)} -> ${observedOpus55.padEnd(36)} | ${routeMs}ms | vis(off=${!hiddenWhenDisabled ? "LEAK" : "hidden"},on=${visibleWhenEnabled ? "ok" : "MISSING"}) | ${opus55Ok ? "PASS" : "FAIL: " + (routeErr || "visibility mismatch")}`,
+          `  ${"quick-opus55".padEnd(15)} -> ${observedOpus55.padEnd(36)} | ${routeMs}ms | detail(off=${off.detailStatus},on=${on.detailStatus}) | ${opus55Ok ? "PASS" : "FAIL: " + (routeErr || "catalog mismatch")}`,
         );
       } finally {
         gw.keyPool.updateSettings({ taskLaneEnabled: prevTaskLaneSetting });
@@ -1753,20 +1758,18 @@ async function main() {
       let detAllOk = true;
       for (const dc of detCases) {
         const selBefore = gw.keyPool.statusSnapshot().reduce((sum, s) => sum + (s.totalSelected || 0), 0);
-        const prevTraceId = gw.traceLogger.listSummaries(1)[0]?.id;
+        const probe = tagRequest(anthHeaders);
         const td0 = Date.now();
         const rd = await fetch(`${baseUrl}/v1/messages`, {
           method: "POST",
-          headers: anthHeaders,
+          headers: probe.headers,
           body: JSON.stringify(dc.body),
         });
         const detBody = await rd.text();
         const detMs = Date.now() - td0;
         const snapDet = gw.keyPool.statusSnapshot();
         const selDelta = snapDet.reduce((sum, s) => sum + (s.totalSelected || 0), 0) - selBefore;
-        const latestDetTrace = gw.traceLogger.listSummaries(1)[0];
-        const newDetTrace = latestDetTrace && latestDetTrace.id !== prevTraceId ? latestDetTrace : null;
-        const failoverCount = newDetTrace?.accountFailoverCount ?? 0;
+        const failoverCount = probe.trace()?.accountFailoverCount ?? 0;
         const poolUnscathed = snapDet.every((s) => s.enabled && (s.cooldownRemainingMs || 0) === 0);
         const detOk = rd.status === 400 && detMs < 5_000 && selDelta === 0 && failoverCount === 0 && poolUnscathed;
         if (!detOk) detAllOk = false;
@@ -1927,9 +1930,10 @@ async function main() {
 
         const callTaskTurn = async (label, body) => {
           const t0 = Date.now();
+          const probe = tagRequest(anthHeaders);
           const r = await fetch(`${baseUrl}/v1/messages`, {
             method: "POST",
-            headers: anthHeaders,
+            headers: probe.headers,
             body: JSON.stringify({
               model: "quick-opus55",
               max_tokens: 2048,
@@ -1943,7 +1947,7 @@ async function main() {
           });
           const res = await readAnthSse(r);
           const ms = Date.now() - t0;
-          const trace = gw.traceLogger.listSummaries(5)[0];
+          const trace = probe.trace();
           const metaLeak = checkMetaLeak(res.text);
           const softRefusal = isLikelySoftRefusal(res.text);
           return {
@@ -1952,7 +1956,7 @@ async function main() {
             res,
             execMode: trace?.execMode || "unknown",
             warmFallbackToCold: Boolean(trace?.warmFallbackToCold),
-            resolvedModel: trace?.metrics?.resolvedModel || r.headers.get("x-quick-routed-model") || "unknown",
+            resolvedModel: trace?.metrics?.resolvedModel || "unknown",
             cacheReadTokens: trace?.metrics?.cacheReadTokens ?? null,
             metaLeak,
             softRefusal,

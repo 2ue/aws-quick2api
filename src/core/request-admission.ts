@@ -66,7 +66,8 @@ export class RequestAdmission {
   acquire(request: AdmissionRequest): Promise<() => void> {
     if (this.closed) return Promise.reject(new GatewayError("Gateway is shutting down.", 503, "gateway_closing"));
     if (request.signal?.aborted) return Promise.reject(new GatewayError("Request canceled.", 499, "request_canceled"));
-    if (this.canRun(request) && !this.waiting.length) return Promise.resolve(this.grant(request));
+    // drain() already granted every runnable waiter. A blocked session cannot fill a free slot.
+    if (this.canRun(request)) return Promise.resolve(this.grant(request));
     if (this.waiting.length >= this.limits.maxQueued) {
       return Promise.reject(Object.assign(new GatewayError("Gateway request queue is full.", 429, "request_queue_full"), { retryAfter: 2 }));
     }
@@ -101,12 +102,13 @@ export class RequestAdmission {
   }
 }
 
-export function explicitSessionKey(headers: Record<string, string | string[] | undefined>, body: Record<string, unknown>): string | undefined {
+export function explicitSessionKey(headers: Record<string, string | string[] | undefined>, body: unknown): string | undefined {
   for (const name of ["x-session-id", "session-id", "session_id", "x-session-affinity", "x-conversation-id", "x-thread-id", "openai-conversation-id"]) {
     const value = headers[name];
     const text = Array.isArray(value) ? value[0] : value;
     if (text?.trim()) return text.trim();
   }
+  if (!body || typeof body !== "object" || !("metadata" in body)) return undefined;
   if (body.metadata && typeof body.metadata === "object" && !Array.isArray(body.metadata)) {
     const metadata = body.metadata as Record<string, unknown>;
     for (const name of ["session_id", "conversation_id"]) {

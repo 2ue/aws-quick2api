@@ -5,7 +5,7 @@
  * Sweeps all 6 Dashboard views, 11 modals/tab panes, slide-over Trace Drawer, floating dropdowns,
  * 5-per-batch progressive sync + Stop cancellation, abnormal recheck filters, BaseHash update diff,
  * One-Click Share / Playground dynamic model sync, scoped JSON import, and dynamic-fence "Copy All for AI" export across:
- *   - Viewports: 1440x900 (Desktop), 1024x820 (Compact Laptop), 768x920 (Tablet / Narrow)
+ *   - Viewports: 2360x1280 (Models), 1440x900 (Desktop), 1024x820 (Compact Laptop), 768x920 (Tablet / Narrow)
  *   - Languages: zh-CN & English (zero untranslated CJK leaks in EN mode)
  *   - Themes:    Light & Dark
  *
@@ -21,6 +21,7 @@
  *
  * Optional flags:
  *   --shots-dir <dir>   Save @2x Retina PNG screenshots of key views/modals into <dir>
+ *   --models-only-shots Capture only the models tabs and edit dialog. Runs all checks.
  *   --dump-ai-md <file> Write the live "Copy All for AI" exported Markdown to <file>
  */
 import assert from "node:assert/strict";
@@ -34,6 +35,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { renderDashboardHtml } from "../dist/src/web/dashboard-ui.js";
+import { ModelMappingStore } from "../dist/src/services/model-mapping-store.js";
 import {
   buildFastClientToolPromptReminder,
   buildToolBridgePrompt,
@@ -54,6 +56,7 @@ function readArgValue(flag) {
 }
 
 const SHOTS_DIR = readArgValue("--shots-dir");
+const MODELS_ONLY_SHOTS = process.argv.includes("--models-only-shots");
 const DUMP_AI_MD_FILE = readArgValue("--dump-ai-md");
 if (SHOTS_DIR) fs.mkdirSync(SHOTS_DIR, { recursive: true });
 
@@ -82,6 +85,11 @@ function resolveChromeBinary() {
     }
   }
   const candidates = [
+    ...[process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA]
+      .filter(Boolean).flatMap((dir) => [
+        path.join(dir, "Google", "Chrome", "Application", "chrome.exe"),
+        path.join(dir, "Microsoft", "Edge", "Application", "msedge.exe"),
+      ]),
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
@@ -133,6 +141,26 @@ const mockGroups = [
   { name: "prod-us", defined: true, totalAccounts: 2, enabledAccounts: 2, healthyAccounts: 2, boundKeys: 1 },
 ];
 const disabledModelIds = new Set();
+const mappings = new ModelMappingStore();
+let mappingPosts = 0;
+const mockUpstream = [
+  { id: "quick-fast", label: "Claude Haiku 5.5", upstreamModel: "us.anthropic.claude-haiku-5-5", observedSource: "catalog" },
+  { id: "quick-balanced", label: "Claude Sonnet 5.5", upstreamModel: "us.anthropic.claude-sonnet-5-5", observedSource: "catalog" },
+  { id: "quick-balanced-think", label: "Claude Sonnet 5.5 (Thinking)", upstreamModel: "us.anthropic.claude-sonnet-5-5", observedSource: "measured", observedRequests: 42 },
+  { id: "quick-smart", label: "Claude Opus 5.5", upstreamModel: "us.anthropic.claude-sonnet-5-5", observedSource: "measured", observedRequests: 16 },
+  { id: "quick-smart-think", label: "Claude Opus 5.5 (Thinking)", upstreamModel: "us.anthropic.claude-opus-5-5", observedSource: "measured", observedRequests: 21 },
+  { id: "quick-opus55", label: "Quick Opus 5.5", upstreamModel: "us.anthropic.claude-opus-5-5", observedSource: "measured", observedRequests: 12 },
+  { id: "quick-advanced", label: "Quick Advanced" },
+].map((model) => ({ ...model, contextWindow: 1_000_000, ...(model.observedRequests ? { observedAt: new Date(now).toISOString() } : {}) }));
+function mockAdminModels() {
+  return [
+    ...mappings.view().mappings.map((m) => ({ id: m.external, routeTarget: m.target })),
+    { id: "claude-sonnet-5-5-think", routeTarget: "quick-balanced-think" },
+    { id: "claude-opus-5-5-think", routeTarget: "quick-smart-think" },
+    ...(stateSettings.taskLaneEnabled ? [{ id: "quick-opus55", routeTarget: "quick-opus55" }] : []),
+    { id: "quick-advanced", routeTarget: "quick-advanced" },
+  ].map((model) => ({ ...model, displayName: model.id, enabled: !disabledModelIds.has(model.id), parameters: ["effort"] }));
+}
 const quotaCalls = [];
 const batchCalls = [];
 const syncAgentCalls = [];
@@ -365,21 +393,21 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
-  if (p === "/v1/admin/models") {
-    const baseModels = [
-      { id: "quick-balanced", displayName: "Quick Balanced", description: "Balanced Sonnet", parameters: ["effort"] },
-      { id: "quick-balanced-think", displayName: "Quick Balanced Think", description: "Extended Thinking", parameters: ["effort"] },
-      ...(stateSettings.taskLaneEnabled
-        ? [{ id: "quick-opus55", displayName: "Quick Opus 5.5", description: "Flagship Opus 5.5", parameters: ["effort"] }]
-        : []),
-    ];
-    return sendJson({
-      models: baseModels.map((m) => ({ ...m, enabled: !disabledModelIds.has(m.id) })),
-      disabledModels: [...disabledModelIds],
-      aliases: [
-        { target: "quick-balanced", aliases: ["claude-sonnet-4-6", "gpt-4o"], note: "Default balanced alias" },
-      ],
+  if (p === "/v1/admin/model-mappings") {
+    if (req.method === "GET") return sendJson(mappings.view());
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      mappingPosts++;
+      sendJson(mappings.replace(JSON.parse(body).mappings));
     });
+    return;
+  }
+  if (p === "/v1/admin/upstream-models" || p === "/v1/admin/upstream-models/refresh") {
+    return sendJson({ source: "builtin", fetchedAt: new Date(now).toISOString(), models: mockUpstream });
+  }
+  if (p === "/v1/admin/models") {
+    return sendJson({ models: mockAdminModels(), disabledModels: [...disabledModelIds] });
   }
   if (p === "/v1/admin/models/batch" && req.method === "POST") {
     let body = "";
@@ -470,7 +498,8 @@ const server = http.createServer((req, res) => {
         added: items.length,
         updated: 0,
         skipped: 0,
-        slotIds: ["slot-01"],
+        groups: mockGroups,
+        keyPool: pool,
       });
     });
     return;
@@ -510,7 +539,7 @@ const server = http.createServer((req, res) => {
   if (p === "/v1/admin/overview" || p === "/v1/usage") {
     return sendJson({
       totals: { requests: 42, errors: 0, totalTokens: 128400, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, cacheHitRatePercent: 72.7 },
-      byModel: [{ name: "quick-balanced-think", model: "quick-balanced-think", requests: 42, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, totalTokens: 128400 }],
+      byModel: [{ name: "claude-sonnet-5-5-think", model: "claude-sonnet-5-5-think", requests: 42, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, totalTokens: 128400 }],
       byRoutedModel: [{ name: "claude-sonnet-4-6", model: "claude-sonnet-4-6", requests: 42, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, totalTokens: 128400 }],
       byAccount: [{ name: "acct-1@example.com", slotId: "slot-01", label: "acct-1@example.com", requests: 42, totalTokens: 128400 }],
       byKey: [{ name: "team-dev", keyName: "team-dev", requests: 42, totalTokens: 128400 }],
@@ -599,25 +628,52 @@ const chrome = spawn(CHROME_BIN, [
   "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe"] });
 
-const wsUrl = await new Promise((resolve, reject) => {
-  let stderr = "";
-  const timer = setTimeout(() => reject(new Error("Chrome launch timeout: " + stderr)), 12_000);
-  chrome.stderr.on("data", (chunk) => {
-    stderr += chunk.toString();
-    const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-    if (m) {
-      clearTimeout(timer);
-      resolve(m[1]);
-    }
+function waitForDevTools() {
+  return new Promise((resolve, reject) => {
+    let stderr = "";
+    const finish = (error, url) => {
+      clearTimeout(deadline);
+      clearInterval(poll);
+      chrome.stderr.off("data", onData);
+      chrome.off("exit", onExit);
+      chrome.off("error", onError);
+      if (error) reject(error);
+      else resolve(url);
+    };
+    const onError = (error) => finish(new Error("Chrome launch failed: " + error.message));
+    const onExit = (code, signal) => {
+      // Windows may hand off to a new browser process before the debugger starts.
+      if (process.platform === "win32" && code === 0) return;
+      finish(new Error(`Chrome exited before DevTools startup (${code ?? signal}): ${stderr}`));
+    };
+    const onData = (chunk) => {
+      stderr += chunk.toString();
+      const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (match) finish(null, match[1]);
+    };
+    const deadline = setTimeout(() => finish(new Error("Chrome launch timeout: " + stderr)), 12_000);
+    // Windows Chrome can publish the debugger endpoint without writing to stderr.
+    const poll = setInterval(() => {
+      try {
+        const [port, endpoint] = fs.readFileSync(path.join(userDataDir, "DevToolsActivePort"), "utf8").split(/\r?\n/);
+        if (/^\d+$/.test(port) && +port > 0 && +port <= 65535 && /^\/devtools\/browser\/[\w-]+$/.test(endpoint)) {
+          finish(null, `ws://127.0.0.1:${port}${endpoint}`);
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT" && error.code !== "EBUSY") finish(error);
+      }
+    }, 100);
+    chrome.stderr.on("data", onData);
+    chrome.once("error", onError);
+    chrome.once("exit", onExit);
   });
-});
+}
 
-const browserWs = new WebSocket(wsUrl);
-await new Promise((r) => browserWs.once("open", r));
+let browserWs;
 let msgId = 0;
 const pendingCdp = new Map();
 const consoleErrors = [];
-browserWs.on("message", (raw) => {
+const onCdpMessage = (raw) => {
   const msg = JSON.parse(raw.toString());
   if (msg.method === "Runtime.exceptionThrown") {
     consoleErrors.push("Exception: " + JSON.stringify(msg.params?.exceptionDetails?.text || msg.params?.exceptionDetails));
@@ -631,8 +687,9 @@ browserWs.on("message", (raw) => {
     if (msg.error) reject(new Error(JSON.stringify(msg.error)));
     else resolve(msg.result);
   }
-});
+};
 const cdp = (method, params = {}, sessionId = undefined) => new Promise((resolve, reject) => {
+  if (browserWs.readyState !== WebSocket.OPEN) return reject(new Error("Chrome DevTools disconnected"));
   const id = ++msgId;
   pendingCdp.set(id, { resolve, reject });
   browserWs.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
@@ -643,6 +700,16 @@ const issues = [];
 let statesChecked = 0;
 
 try {
+  browserWs = new WebSocket(await waitForDevTools(), { handshakeTimeout: 5000 });
+  browserWs.on("message", onCdpMessage);
+  browserWs.on("close", () => {
+    for (const { reject } of pendingCdp.values()) reject(new Error("Chrome DevTools disconnected"));
+    pendingCdp.clear();
+  });
+  await new Promise((resolve, reject) => {
+    browserWs.once("open", resolve);
+    browserWs.once("error", reject);
+  });
   const { targetInfos } = await cdp("Target.getTargets");
   const pageTarget = targetInfos.find((t) => t.type === "page");
   const { sessionId } = await cdp("Target.attachToTarget", { targetId: pageTarget.targetId, flatten: true });
@@ -663,7 +730,7 @@ try {
   };
 
   const maybeShoot = async (filename) => {
-    if (!SHOTS_DIR) return;
+    if (!SHOTS_DIR || (MODELS_ONLY_SHOTS && !filename.includes("-models"))) return;
     const { data } = await cdp("Page.captureScreenshot", { format: "png" }, sessionId);
     fs.writeFileSync(path.join(SHOTS_DIR, filename), Buffer.from(data, "base64"));
   };
@@ -878,6 +945,87 @@ try {
     if (res.length) issues.push({ label, problems: res });
   };
 
+  const waitForUi = async (expression, description) => {
+    const deadline = Date.now() + 3000;
+    while (!await evalJs(expression)) {
+      if (Date.now() >= deadline) throw new Error("Timed out waiting for " + description);
+      await sleep(40);
+    }
+  };
+  const dialogOpen = 'Boolean(document.getElementById("modelMappingDialog")?.getClientRects().length)';
+  const openModelEditor = async (external) => {
+    const selector = '#modelsManageBody button[data-click="editModelMapping"][data-arg="' + external + '"]';
+    await evalJs(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await waitForUi(dialogOpen, "Edit Model dialog for " + external);
+    assert.equal(await evalJs('document.getElementById("mappingExternal").value'), external);
+    assert.ok(await evalJs(`document.querySelector("#mappingForm select#mappingTarget") !== null`));
+    assert.ok(await evalJs(`(() => {
+      const card = document.getElementById("modelMappingDialog");
+      const rect = card.getBoundingClientRect();
+      return rect.left >= 0 && rect.top >= 0 && rect.bottom <= innerHeight + 1 && rect.right <= innerWidth + 1 && card.scrollWidth <= card.clientWidth + 1;
+    })()`), "Model editor must fit the viewport");
+  };
+  const checkModelTables = async (width) => {
+    assert.equal(await evalJs("window.innerWidth"), width, "Model table viewport was not applied");
+    await waitForUi(`document.querySelector("#modelsManageBody .tier-name") && document.querySelector("#upstreamCatalogBody .tier-name") !== null`, "model tables");
+    const result = await evalJs(`(() => {
+      const read = (name, tierCol, modelCol) => {
+        const body = document.getElementById(name);
+        const wrap = body.closest(".table-wrap") || body.closest("table").parentElement;
+        const rows = [...body.rows].map(row => {
+          const identity = row.cells[modelCol]?.querySelector(".model-identity");
+          return {
+            count: row.cells.length,
+            checkbox: Boolean(row.cells[0]?.querySelector('input[type="checkbox"]')),
+            status: row.cells[2]?.textContent.trim(),
+            id: row.cells[1]?.textContent.trim(),
+            tier: row.cells[tierCol]?.querySelector(".tier-name")?.textContent.trim(),
+            detail: row.cells[tierCol]?.textContent.trim(),
+            model: identity?.textContent.trim(),
+            source: identity?.dataset.source,
+            edit: row.cells[5]?.querySelector('button[data-click="editModelMapping"]')?.dataset.arg,
+          };
+        });
+        return { rows, overflow: wrap.scrollWidth - wrap.clientWidth,
+          inlineEditors: body.querySelectorAll("select, textarea, input:not([type=checkbox])").length };
+      };
+      return { managed: read("modelsManageBody", 3, 4), upstream: read("upstreamCatalogBody", 0, 1) };
+    })()`);
+    const { managed, upstream } = result;
+    for (const [name, table] of Object.entries(result)) {
+      assert.ok(table.overflow <= 1, `${width}px ${name} table overflows by ${table.overflow}px`);
+      assert.equal(table.inlineEditors, 0, `${name} must not have permanent form controls`);
+    }
+    const expectedTier = (id) => id.replace(/-think$/, "").replace(/^quick-opus55$/, "quick-smart");
+    const assertIdentity = (row, model, context) => {
+      assert.equal(row.tier, expectedTier(model.id), context + " tier");
+      if (model.id.endsWith("-think")) assert.match(row.detail, /思考|think/i, context + " thinking badge");
+      if (model.id.startsWith("quick-opus55")) assert.match(row.detail, /任务|task/i, context + " task badge");
+      assert.equal(row.source, model.observedSource || "unknown", context + " source");
+      if (!model.upstreamModel) assert.ok(row.model, context + " missing model must have a placeholder");
+      else assert.ok(row.model?.includes(model.upstreamModel), context + " should show " + model.upstreamModel);
+    };
+    assert.equal(upstream.rows.length, mockUpstream.length);
+    const unmatched = [...upstream.rows];
+    for (const model of mockUpstream) {
+      const idx = unmatched.findIndex((row) => row.tier === expectedTier(model.id)
+        && /思考|think/i.test(row.detail) === model.id.endsWith("-think")
+        && /任务|task/i.test(row.detail) === model.id.startsWith("quick-opus55"));
+      assert.ok(idx >= 0, "No distinct upstream row for " + model.id);
+      assertIdentity(unmatched.splice(idx, 1)[0], model, model.id);
+    }
+    assert.equal(managed.rows.length, mockAdminModels().length, "One row per catalog ID");
+    for (const model of mockAdminModels()) {
+      const row = managed.rows.find((item) => item.edit === model.id);
+      assert.ok(row, "Missing Edit button for " + model.id);
+      assert.equal(row.count, 6, "Six columns for " + model.id);
+      assert.ok(row.checkbox, "Selection must be in column 1");
+      assert.ok(row.id.includes(model.id), "Public model ID must be in column 2");
+      assert.ok(row.status, "Model status must be in column 3");
+      assertIdentity(row, mockUpstream.find((m) => m.id === model.routeTarget), model.id);
+    }
+  };
+
   // ==================== 1. 1440x900 Desktop Functional + Regressions (a)-(f) + Batching + Copy-for-AI Gate ====================
   await setViewport(1440, 900);
   await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/dashboard` }, sessionId);
@@ -1021,11 +1169,7 @@ try {
   await sleep(220);
   assert.equal(importJsonCalls.length, 1, "JSON import must POST to /v1/admin/keys/import-json");
   assert.equal(await evalJs(`document.getElementById("addModal").classList.contains("open")`), false, "#addModal must close after JSON import");
-  assert.equal(
-    quotaCalls.slice(quotaCountBeforeImport).filter((c) => c.slotIds.length === 0).length,
-    0,
-    "JSON import must NEVER issue unscoped /v1/quota requests",
-  );
+  assert.equal(quotaCalls.length, quotaCountBeforeImport, "JSON import must not repeat the server-side quota sync");
   await evalJs(`localStorage.removeItem("aq_add_modal_mode")`);
 
   // --- Regression (c): One-Click Share / Playground dynamic model sync ---
@@ -1052,26 +1196,26 @@ try {
   assert.ok(!shareWithTaskLaneOff.includes("quick-opus55"), "One-Click Share must remove quick-opus55 when taskLaneEnabled=false");
   assert.ok(!pgModelsWithTaskLaneOff.includes("quick-opus55"), "Playground #pgModel must remove quick-opus55 when taskLaneEnabled=false");
 
-  // Disable quick-balanced-think on Models tab -> Share & Playground must drop it dynamically
+  // Disable claude-sonnet-5-5-think on Models tab -> Share & Playground must drop it dynamically
   await evalJs(`document.querySelector('[data-tab="models"]').click()`);
   await sleep(100);
-  await evalJs(`window.toggleSingleModel("quick-balanced-think", false)`);
+  await evalJs(`window.toggleSingleModel("claude-sonnet-5-5-think", false)`);
   await sleep(200);
   await evalJs(`document.querySelector('[data-tab="clientkeys"]').click()`);
   await sleep(120);
   const shareAfterDisableModel = await evalJs(`document.getElementById("snippetShare").textContent`);
   const pgModelsAfterDisableModel = await evalJs(`Array.from(document.getElementById("pgModel").options).map((o) => o.value)`);
-  assert.ok(!shareAfterDisableModel.includes("quick-balanced-think"), "One-Click Share must omit disabled models");
-  assert.ok(shareAfterDisableModel.includes("quick-balanced"), "One-Click Share must retain enabled models");
-  assert.ok(!pgModelsAfterDisableModel.includes("quick-balanced-think"), "Playground #pgModel must omit disabled models");
+  assert.ok(!shareAfterDisableModel.includes("claude-sonnet-5-5-think"), "One-Click Share must omit disabled models");
+  assert.ok(shareAfterDisableModel.includes("claude-sonnet-5-5"), "One-Click Share must retain enabled models");
+  assert.ok(!pgModelsAfterDisableModel.includes("claude-sonnet-5-5-think"), "Playground #pgModel must omit disabled models");
   await evalJs(`window.setCkConnectTab("test")`);
   await sleep(80);
   await auditCurrentView("1440-zh-light-clientkeys-playground");
   await evalJs(`window.setCkConnectTab("share")`);
-  // Restore quick-balanced-think & taskLaneEnabled=true
+  // Restore claude-sonnet-5-5-think & taskLaneEnabled=true
   await evalJs(`document.querySelector('[data-tab="models"]').click()`);
   await sleep(80);
-  await evalJs(`window.toggleSingleModel("quick-balanced-think", true)`);
+  await evalJs(`window.toggleSingleModel("claude-sonnet-5-5-think", true)`);
   await sleep(160);
   await evalJs(`document.querySelector('[data-tab="routing"]').click()`);
   await sleep(100);
@@ -1189,7 +1333,8 @@ try {
   await sleep(180);
   await evalJs(`document.getElementById("copyAllPromptsForAiBtn").click()`);
   await sleep(80);
-  const fencedMd = await evalJs(`navigator.clipboard.readText()`);
+  // The Windows clipboard can convert LF to CRLF.
+  const fencedMd = (await evalJs(`navigator.clipboard.readText()`)).replace(/\r\n/g, "\n");
   const extraCardIdx = fencedMd.indexOf("[TOOL_BRIDGE_EXTRA_NOTE");
   assert.ok(extraCardIdx !== -1, "Exported Markdown must include [TOOL_BRIDGE_EXTRA_NOTE card header");
   const extraCardSection = fencedMd.slice(extraCardIdx, extraCardIdx + 420);
@@ -1280,6 +1425,22 @@ try {
   await sleep(220);
   assert.equal(syncAgentCalls.length, 1, "Stop on agent sync must halt Batch 2");
 
+  // The model editor is a dialog. Opening a blank draft and cancelling must not touch the stored overrides.
+  await setViewport(2360, 1280);
+  await evalJs('document.getElementById("toastStack")?.replaceChildren()');
+  await evalJs(`document.querySelector('[data-tab="models"]').click()`);
+  await sleep(140);
+  await checkModelTables(2360);
+  await auditCurrentView("2360-zh-light-models");
+  await maybeShoot("2360-zh-light-models.png");
+  await evalJs('document.getElementById("addMappingBtn").click()');
+  await waitForUi(dialogOpen, "Add Model dialog");
+  assert.equal(await evalJs('document.getElementById("mappingExternal").value'), "");
+  await evalJs(`document.getElementById("mappingExternal").value = "claude-custom-qa"; document.getElementById("mappingCancel").click()`);
+  await waitForUi("!" + dialogOpen, "cancelled Add Model dialog to close");
+  assert.equal(mappingPosts, 0);
+  assert.deepEqual(mappings.userSnapshot, []);
+
   // ==================== 2. Multi-Viewport (1440 / 1024 / 768) x Bilingual (ZH / EN) x Theme (Light / Dark) ====================
   const tabs = ["overview", "credentials", "clientkeys", "models", "routing", "logs"];
   const viewports = [
@@ -1316,12 +1477,16 @@ try {
         for (const tab of tabList) {
           await evalJs(`document.querySelector('[data-tab="${tab}"]').click()`);
           await sleep(100);
-          if (tab === "models") {
-            await evalJs(`if (!document.getElementById("modelAliasesBox").classList.contains("open")) document.getElementById("modelAliasesToggleBtn").click()`);
-            await sleep(70);
-          }
+          if (tab === "models") await checkModelTables(vp.w);
           await auditCurrentView(`${vp.tag}-${lang}-${theme}-${tab}`, { checkEnglishNoCjk: checkEn });
           await maybeShoot(`${vp.tag}-${lang}-${theme}-${tab}.png`);
+          if (tab === "models" && vp.tag === "1440" && lang === "zh" && theme === "light") {
+            await openModelEditor("claude-opus-5-5");
+            await auditCurrentView("1440-zh-light-models-edit");
+            await maybeShoot("1440-zh-light-models-edit.png");
+            await evalJs('document.getElementById("mappingCancel").click()');
+            await waitForUi("!" + dialogOpen, "cancelled Edit Model dialog to close");
+          }
           if (tab === "clientkeys" && checkEn && theme === "light" && vp.tag === "1440") {
             // Regression (c): Verify One-Click Share & Playground (#pgOutput + #pgPrompt) have zero CJK in EN mode
             const shareTextEn = await evalJs(`document.getElementById("snippetShare").textContent`);
@@ -1444,7 +1609,6 @@ try {
             for (const [tabName, tbodyId] of [
               ["credentials", "credTableBody"],
               ["clientkeys", "clientKeysBody"],
-              ["models", "modelsManageBody"],
             ]) {
               await evalJs(`document.querySelector('[data-tab="${tabName}"]').click()`);
               await sleep(90);
@@ -1531,6 +1695,135 @@ try {
     }
   }
 
+  // A second detail save must preserve the first override and avoid copying untouched defaults.
+  await evalJs(`document.querySelector('[data-tab="models"]').click()`);
+  await sleep(140);
+  await openModelEditor("claude-opus-5-5");
+  await evalJs(`document.getElementById("mappingEnabled").click(); document.getElementById("mappingSave").click()`);
+  await waitForUi("!" + dialogOpen, "first mapping save");
+  assert.equal(mappingPosts, 1);
+  assert.deepEqual(mappings.userSnapshot, [
+    { external: "claude-opus-5-5", target: "quick-smart", noCache: false, enabled: false },
+  ]);
+  await openModelEditor("claude-sonnet-5-5");
+  await evalJs(`(() => {
+    const picker = document.getElementById("mappingTarget");
+    picker.value = "quick-fast";
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    document.getElementById("mappingSave").click();
+  })()`);
+  await waitForUi("!" + dialogOpen, "second mapping save");
+  assert.equal(mappingPosts, 2);
+  assert.deepEqual(mappings.userSnapshot.toSorted((a, b) => a.external.localeCompare(b.external)), [
+    { external: "claude-opus-5-5", target: "quick-smart", noCache: false, enabled: false },
+    { external: "claude-sonnet-5-5", target: "quick-fast", noCache: false },
+  ]);
+  await sleep(100);
+  await checkModelTables(768);
+  await auditCurrentView("768-en-dark-models-after-save", { checkEnglishNoCjk: true });
+
+  // Hidden cache policy belongs to the mapping and must survive a target change.
+  mappings.replace([...mappings.userSnapshot, { external: "qa-cache-policy", target: "quick-balanced", noCache: true }]);
+  await evalJs("Promise.all([loadModelMappings(), loadModelsCatalog()])");
+  await openModelEditor("qa-cache-policy");
+  await evalJs(`(() => {
+    document.getElementById("mappingTarget").value = "quick-smart";
+    document.getElementById("mappingSave").click();
+  })()`);
+  await waitForUi("!" + dialogOpen, "cache policy preservation");
+  assert.deepEqual(mappings.userSnapshot.find(m => m.external === "qa-cache-policy"), {
+    external: "qa-cache-policy", target: "quick-smart", noCache: true,
+  });
+
+  // Exercise real page controls on all list renderers, independently of the small API fixtures.
+  await setViewport(1440, 900);
+  await evalJs(`document.getElementById("langToggleBtn").click(); document.getElementById("themeToggleBtn").click()`);
+  await sleep(120);
+  const pagination = await evalJs(`(() => {
+    const sample = (make) => Array.from({ length: 31 }, (_, i) => make(String(i + 1).padStart(2, "0")));
+    const read = (id) => document.querySelector("#" + id + "Pager strong")?.textContent;
+    const step = (id, dir) => document.querySelector("#" + id + "Pager [data-step=" + dir + "]").click();
+    const paged = {};
+    const verify = (id) => {
+      const first = document.getElementById(id).innerHTML;
+      step(id, "next");
+      paged[id] = first !== document.getElementById(id).innerHTML && read(id).startsWith("2 / ");
+    };
+    const smallHidden = !document.querySelector("#modelsManageBodyPager:not([hidden])");
+    poolSlotsCache = sample(n => ({ ...poolSlotsCache[0], slotId: "slot-" + n, label: "QA " + n, enabled: true }));
+    logsCache = sample(n => ({ ...logsCache[0], id: "trace-" + n, requestedModel: "model-" + n }));
+    clientKeysCache = sample(n => ({ ...clientKeysCache[0], id: "ck-" + n, name: "Client " + n }));
+    accountGroupsCache = sample(n => ({ name: "Group " + n, totalAccounts: 1, enabledAccounts: 1, healthyAccounts: 1 }));
+    ovRecentCache = sample(n => ({ ...ovRecentCache[0], model: "recent-" + n }));
+    usageCostCache = { byAccount: sample(n => ({ account: "slot-" + n, costUsd: Number(n) })) };
+    renderCredTable({ resetScroll: true });
+    renderClientKeysTable();
+    renderLogsTable({ force: true });
+    renderGroupsModalList();
+    renderOverviewAccounts();
+    renderOvRecent();
+    renderAffinityInspector(sample(n => ({ conversationKey: "conv-" + n, slotId: "slot-" + n })));
+    renderUsageCost();
+    for (const id of ["credTableBody", "clientKeysBody", "logsTableBody", "groupsModalList", "overviewAccountsBody", "ovRecentBody", "affinityInspectorBody", "costByAccountBody"]) verify(id);
+
+    modelMappingsCache = [];
+    modelsCatalogCache = sample(n => ({ id: "claude-opus-5-5-team-" + n, displayName: "Team " + n, enabled: true, routeTarget: "quick-smart" }));
+    upstreamModelsCache = [...upstreamModelsCache, ...sample(n => ({ id: "quick-tier-" + n, label: "QA " + n }))];
+    renderModelsTable();
+    renderUpstreamCatalogBlock();
+    renderCkChecklist();
+    verify("ckModelsChecklist");
+    verify("upstreamCatalogBody");
+    verify("modelsManageBody");
+    const bodyId = "modelsManageBody";
+    const checkbox = () => document.querySelector("#modelsManageBody tr:first-child td input");
+    checkbox().click();
+    step(bodyId, "first");
+    checkbox().click();
+    step(bodyId, "next");
+    const crossPage = checkbox().checked && selectedModelIds.size === 2;
+    document.getElementById("modelSelectAllCb").click();
+    const selected = selectedModelIds.size;
+    document.getElementById("modelClearSelBtn").click();
+    step(bodyId, "last");
+    modelsCatalogCache.pop();
+    renderModelsTable();
+    const afterDeletion = read(bodyId);
+    const search = document.getElementById("modelSearchInput");
+    search.value = "team-1";
+    search.dispatchEvent(new Event("input"));
+    const filtered = document.getElementById(bodyId + "Pager").hidden && checkbox().dataset.arg.endsWith("10");
+    document.getElementById("modelSelectAllCb").click();
+    const filteredSelected = selectedModelIds.size;
+    document.getElementById("modelClearSelBtn").click();
+    search.value = "";
+    search.dispatchEvent(new Event("input"));
+    const afterReset = read(bodyId);
+    const size = document.querySelector("#modelsManageBodyPager select");
+    size.value = "20";
+    size.dispatchEvent(new Event("change"));
+    const resized = read(bodyId);
+    size.value = "10";
+    size.dispatchEvent(new Event("change"));
+    step(bodyId, "next");
+    document.getElementById("toastStack")?.replaceChildren();
+    return { smallHidden, paged, crossPage, selected, afterDeletion, filtered, filteredSelected, afterReset, resized };
+  })()`);
+  for (const [id, ok] of Object.entries(pagination.paged)) assert.ok(ok, "Page 2 must display new rows for " + id);
+  assert.ok(pagination.smallHidden && pagination.filtered && pagination.crossPage, JSON.stringify(pagination));
+  assert.equal(pagination.selected, 31, "Select all must span every page of the filtered results");
+  assert.equal(pagination.afterDeletion, "3 / 3");
+  assert.equal(pagination.filteredSelected, 10, "Select all must exclude unrelated rows after filtering");
+  assert.equal(pagination.afterReset, "1 / 3");
+  assert.equal(pagination.resized, "1 / 2");
+  await auditCurrentView("1440-zh-light-models-pagination");
+  await maybeShoot("1440-zh-light-models-pagination.png");
+  await setViewport(768, 920);
+  await sleep(90);
+  await auditCurrentView("768-zh-light-models-pagination");
+  await evalJs('document.getElementById("modelsManageBodyPager").scrollIntoView({ block: "end" })');
+  await maybeShoot("768-zh-light-models-pagination.png");
+
   const unscopedQuotaCalls = quotaCalls.filter((c) => c.slotIds.length === 0).length;
   assert.equal(unscopedQuotaCalls, 0, "Expected 0 unscoped /v1/quota calls across entire QA run, got " + unscopedQuotaCalls);
 
@@ -1540,9 +1833,10 @@ try {
       {
         verdict: issues.length === 0 && consoleErrors.length === 0 && unscopedQuotaCalls === 0 ? "PASS" : "FAIL",
         statesChecked,
-        regressionsVerified: 8,
+        regressionsVerified: 11,
+        paginatedLists: Object.keys(pagination.paged).length,
         unscopedQuotaCalls,
-        viewports: ["1440x900", "1024x820", "768x920"],
+        viewports: ["2360x1280", "1440x900", "1024x820", "768x920"],
         languages: ["zh-CN", "en"],
         themes: ["light", "dark"],
         copiedAiMarkdownBytes: Buffer.byteLength(copiedZhMd, "utf8"),
@@ -1558,13 +1852,21 @@ try {
   assert.equal(consoleErrors.length, 0, "Console/runtime errors detected: " + JSON.stringify(consoleErrors));
   assert.equal(issues.length, 0, "UI geometry/overflow/i18n regressions detected: " + JSON.stringify(issues, null, 2));
 } finally {
-  browserWs.close();
-  chrome.kill("SIGKILL");
-  await new Promise((r) => chrome.once("exit", r));
+  if (browserWs?.readyState === WebSocket.OPEN) {
+    const closed = new Promise((resolve) => browserWs.once("close", resolve));
+    browserWs.send(JSON.stringify({ id: ++msgId, method: "Browser.close" }));
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 2_000).unref())]);
+  }
+  browserWs?.terminate();
   server.close();
+  server.closeAllConnections();
+  if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = new Promise((resolve) => chrome.once("exit", resolve));
+    if (chrome.kill("SIGKILL")) await exited;
+  }
   try {
-    fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 80 });
-  } catch {
-    // ignore cleanup race
+    await fs.promises.rm(userDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  } catch (error) {
+    console.warn("Failed to remove Chrome test profile:", error.message);
   }
 }

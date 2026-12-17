@@ -6,6 +6,8 @@ import {
 import { DEFAULT_CODING_AGENT_INSTRUCTIONS } from "../../core/engine.js";
 import { persistThinkingDisplayToEnvFile } from "../../core/config.js";
 import { getActiveModelMappingStore } from "../../services/model-mapping-store.js";
+import { resolveModelRoute } from "../../services/model-router.js";
+import { upstreamTierId } from "../../services/upstream-model-catalog.js";
 import type { PoolRoutingSettings } from "../../core/key-pool.js";
 import { buildOutOfBandContextPrompt } from "../../core/media-utils.js";
 import {
@@ -477,7 +479,17 @@ export async function tryHandleAdminSettingsRoutes(
       } as (typeof adminModels)[number]);
     }
     sendJson(res, 200, {
-      models: adminModels,
+      models: adminModels.map((model) => {
+        try {
+          const resolved = resolveModelRoute(model.id, {}, { taskLaneEnabled, allowAdvanced: true });
+          const routeTarget = upstreamTierId(resolved);
+          return routeTarget ? { ...model, routeTarget } : model;
+        } catch (error) {
+          // Disabled aliases and unrecognized provider IDs must remain manageable.
+          if (error instanceof GatewayError && [400, 404].includes(error.status)) return model;
+          throw error;
+        }
+      }),
       disabledModels: modelAccess.disabledSnapshot()
     });
     return true;

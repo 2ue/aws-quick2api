@@ -1697,13 +1697,19 @@ async function main() {
           body: JSON.stringify({ action: "enable_all" }),
         });
 
-        // (a) taskLaneEnabled=false hides quick-opus55 from /v1/models and 404s /v1/models/quick-opus55
-        const listOff = await getJson("/v1/models");
-        if (listOff.status !== 200) throw new Error(`GET /v1/models (off) HTTP ${listOff.status}`);
-        const idsOff = (listOff.json?.data || []).map((m) => m.id);
-        if (idsOff.includes("quick-opus55")) {
-          throw new Error(`quick-opus55 must be hidden when taskLaneEnabled=false: ${JSON.stringify(idsOff)}`);
-        }
+        const assertPublicCatalog = async (expectOpus) => {
+          const list = await getJson("/v1/models");
+          if (list.status !== 200 || !Array.isArray(list.json?.data)) {
+            throw new Error(`Invalid GET /v1/models response, HTTP ${list.status}`);
+          }
+          const ids = list.json.data.map((m) => m.id);
+          if (!ids.length || ids.some((id) => !id?.startsWith("claude-")) ||
+            new Set(ids).size !== ids.length || ids.includes("claude-opus-5-5") !== expectOpus) {
+            throw new Error(`Unexpected public catalog (expectOpus=${expectOpus}): ${JSON.stringify(ids)}`);
+          }
+        };
+        // (a) The public Opus alias resolves to Smart when the task lane is off.
+        await assertPublicCatalog(true);
         const opusDetailOff = await getJson("/v1/models/quick-opus55");
         if (opusDetailOff.status !== 404) {
           throw new Error(`GET /v1/models/quick-opus55 while taskLaneEnabled=false expected 404, got ${opusDetailOff.status}`);
@@ -1727,24 +1733,21 @@ async function main() {
         const aliasPrefixed = await getJson("/v1/models/openai%2Fgpt-max");
         const aliasLow = await getJson("/v1/models/gpt-max-low");
         const unknownModel = await getJson("/v1/models/gpt-4o-totally-unknown");
-        if (aliasPlain.status !== 200 || aliasPrefixed.status !== 200 || aliasLow.status !== 200 || unknownModel.status !== 404) {
+        if ([aliasPlain, aliasPrefixed, aliasLow].some((r) => r.status !== 403 || r.json?.error?.code !== "model_not_available") ||
+          unknownModel.status !== 404) {
           throw new Error(
             `Unexpected alias HTTP statuses: gpt-max=${aliasPlain.status} openai/gpt-max=${aliasPrefixed.status} gpt-max-low=${aliasLow.status} unknown=${unknownModel.status}`,
           );
         }
 
-        // (c) taskLaneEnabled=true exposes quick-opus55 in /v1/models & /v1/admin/models
+        // (c) The internal ID is addressable by its detail endpoint and stays out of the public list.
         const enLane = await fetch(`${baseUrl}/v1/admin/settings`, {
           method: "POST",
           headers: adminHdr,
           body: JSON.stringify({ taskLaneEnabled: true }),
         });
         if (enLane.status !== 200) throw new Error(`Enable taskLaneEnabled failed: HTTP ${enLane.status}`);
-        const listOn = await getJson("/v1/models");
-        const idsOn = (listOn.json?.data || []).map((m) => m.id);
-        if (!idsOn.includes("quick-opus55")) {
-          throw new Error(`quick-opus55 missing from /v1/models when taskLaneEnabled=true: ${JSON.stringify(idsOn)}`);
-        }
+        await assertPublicCatalog(true);
         const opusDetailOn = await getJson("/v1/models/quick-opus55");
         const opusAliasOn = await getJson("/v1/models/claude-opus-5-5");
         if (opusDetailOn.status !== 200 || opusAliasOn.status !== 200) {
@@ -1794,13 +1797,16 @@ async function main() {
           body: JSON.stringify({ taskLaneEnabled: true }),
         });
         const adminBackOn = await getJson("/v1/admin/models", adminHdr);
-        const opusAdminEntry = (adminBackOn.json?.models || []).find((m) => m.id === "quick-opus55");
+        const opusAdminEntry = (adminBackOn.json?.models || []).find(
+          (m) => resolveKnownModelId(m.id, { taskLaneEnabled: true }) === "quick-opus55",
+        );
         if (!opusAdminEntry || opusAdminEntry.enabled !== false) {
           throw new Error(`quick-opus55 did not preserve disabled state after lane toggle: ${JSON.stringify(opusAdminEntry)}`);
         }
-        const listStillHidden = await getJson("/v1/models");
-        if ((listStillHidden.json?.data || []).some((m) => m.id === "quick-opus55")) {
-          throw new Error(`Disabled quick-opus55 unexpectedly re-appeared in /v1/models`);
+        await assertPublicCatalog(false);
+        const stillDisabled = await getJson("/v1/models/quick-opus55");
+        if (stillDisabled.status !== 403) {
+          throw new Error(`Disabled quick-opus55 after toggle expected 403, got ${stillDisabled.status}`);
         }
 
         // Re-enable quick-opus55 explicitly and verify it comes back cleanly
@@ -1809,13 +1815,14 @@ async function main() {
           headers: adminHdr,
           body: JSON.stringify({ action: "enable", models: ["quick-opus55"] }),
         });
-        const listReEnabled = await getJson("/v1/models");
-        if (!(listReEnabled.json?.data || []).some((m) => m.id === "quick-opus55")) {
-          throw new Error(`Re-enabled quick-opus55 missing from /v1/models`);
+        await assertPublicCatalog(true);
+        const reEnabled = await getJson("/v1/models/quick-opus55");
+        if (reEnabled.status !== 200) {
+          throw new Error(`Re-enabled quick-opus55 expected 200, got ${reEnabled.status}`);
         }
         return {
           hiddenWhenOff: true,
-          visibleWhenOn: true,
+          detailAvailableWhenOn: true,
           gptMaxCanonical: canonicalGptMax,
           hiddenDisabledPreserved: true,
         };
@@ -2065,7 +2072,7 @@ async function main() {
         });
         if (dis.status !== 200) throw new Error(`Disable quick-smart-think failed: HTTP ${dis.status}`);
 
-        // (a) quick-smart WITHOUT thinking field + tools declared -> MUST return 200 with x-quick-effort: off
+        // (a) quick-smart WITHOUT thinking field + tools declared -> MUST return 200 with x-gateway-effort: off
         const rA = await postJson(
           "/v1/messages",
           {
@@ -2080,11 +2087,11 @@ async function main() {
         if (rA.status !== 200) {
           throw new Error(`(a) quick-smart omitted thinking expected 200, got HTTP ${rA.status}: ${rA.text.slice(0, 180)}`);
         }
-        if (rA.headers["x-quick-effort"] !== "off") {
-          throw new Error(`(a) expected x-quick-effort: off, got '${rA.headers["x-quick-effort"]}'`);
+        if (rA.headers["x-gateway-effort"] !== "off") {
+          throw new Error(`(a) expected x-gateway-effort: off, got '${rA.headers["x-gateway-effort"]}'`);
         }
 
-        // (b) explicit quick-smart-off + thinking:enabled -> MUST return 200 (never spurious 403) with x-quick-effort: off
+        // (b) explicit quick-smart-off + thinking:enabled -> MUST return 200 (never spurious 403) with x-gateway-effort: off
         const rB = await postJson(
           "/v1/messages",
           {
@@ -2099,8 +2106,8 @@ async function main() {
         if (rB.status !== 200) {
           throw new Error(`(b) quick-smart-off + thinking:enabled expected 200, got HTTP ${rB.status}: ${rB.text.slice(0, 180)}`);
         }
-        if (rB.headers["x-quick-effort"] !== "off") {
-          throw new Error(`(b) expected x-quick-effort: off, got '${rB.headers["x-quick-effort"]}'`);
+        if (rB.headers["x-gateway-effort"] !== "off") {
+          throw new Error(`(b) expected x-gateway-effort: off, got '${rB.headers["x-gateway-effort"]}'`);
         }
 
         // (c) explicit quick-smart + enable_thinking:true -> MUST return 403
@@ -2121,9 +2128,9 @@ async function main() {
 
         return {
           omittedStatus: rA.status,
-          omittedEffort: rA.headers["x-quick-effort"],
+          omittedEffort: rA.headers["x-gateway-effort"],
           smartOffStatus: rB.status,
-          smartOffEffort: rB.headers["x-quick-effort"],
+          smartOffEffort: rB.headers["x-gateway-effort"],
           explicitThinkStatus: rC.status,
         };
       } finally {

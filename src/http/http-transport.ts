@@ -1,3 +1,4 @@
+import { IGNORED_REQUEST_PARAMS } from "../core/request-params.js";
 import type http from "node:http";
 import { mapSdkError } from "../core/engine.js";
 import { GatewayError } from "../core/types.js";
@@ -5,6 +6,23 @@ import { contextWindowForModel, DEFAULT_MODEL_CREATED_UNIX } from "../services/m
 
 export const SSE_KEEPALIVE_INTERVAL_MS = 10_000;
 export const SSE_EARLY_FLUSH_BYTES = 16_384;
+
+/**
+ * Client-facing routing diagnostics. Header names and values are gateway-branded only: they
+ * never carry an upstream model id, host, region, slot id or account identity.
+ */
+export const CLIENT_HEADER_MODE = "x-gateway-mode";
+export const CLIENT_HEADER_EFFORT = "x-gateway-effort";
+export const CLIENT_HEADER_ROUTED_MODEL = "x-gateway-routed-model";
+export const CLIENT_HEADER_AGENT_MODE = "x-gateway-agent-mode";
+export const CLIENT_HEADER_THINKING_EFFORT = "x-gateway-thinking-effort";
+export const CLIENT_HEADER_THINKING_VISIBLE = "x-gateway-thinking-visible";
+export const CLIENT_HEADER_NORMALIZED = "x-gateway-normalized";
+export const CLIENT_CORS_EXPOSE_HEADERS = [
+  "x-gateway-ignored-params", "retry-after", CLIENT_HEADER_MODE, CLIENT_HEADER_EFFORT,
+  CLIENT_HEADER_ROUTED_MODEL, CLIENT_HEADER_AGENT_MODE, CLIENT_HEADER_THINKING_EFFORT,
+  CLIENT_HEADER_THINKING_VISIBLE, CLIENT_HEADER_NORMALIZED,
+].join(", ");
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "x-frame-options": "DENY",
@@ -170,8 +188,7 @@ export function sendJson(
     ...(opts.allowCors
       ? {
           "access-control-allow-origin": "*",
-          "access-control-expose-headers":
-            "x-gateway-ignored-params, retry-after, x-quick-mode, x-quick-effort, x-quick-routed-model",
+          "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS,
         }
       : {}),
     ...opts.extraHeaders,
@@ -198,21 +215,6 @@ export function sendHtml(res: http.ServerResponse, html: string, nonce = ""): vo
   });
   res.end(html);
 }
-
-/** Sampling / length hints AWS Quick cannot honour. Accepted for compatibility, but declared in a header. */
-const IGNORED_REQUEST_PARAMS = [
-  "temperature",
-  "top_p",
-  "top_k",
-  "max_tokens",
-  "max_completion_tokens",
-  "max_output_tokens",
-  "seed",
-  "presence_penalty",
-  "frequency_penalty",
-  "logit_bias",
-  "logprobs",
-] as const;
 
 export function ignoredParamsHeader(body: unknown): Record<string, string> {
   if (typeof body !== "object" || body === null) return {};
@@ -248,8 +250,7 @@ export async function pipeSseStream(
       connection: "keep-alive",
       "x-accel-buffering": "no",
       "access-control-allow-origin": "*",
-      "access-control-expose-headers":
-        "x-gateway-ignored-params, retry-after, x-quick-mode, x-quick-effort, x-quick-routed-model",
+      "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS,
       ...SECURITY_HEADERS,
       ...resolvedExtra,
     });

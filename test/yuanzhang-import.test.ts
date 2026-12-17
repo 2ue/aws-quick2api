@@ -267,7 +267,7 @@ describe("yuanzhang format selector", () => {
     fields.modalBatchJsonInput.value = '[{"apiKey":"native-test"}]';
     await fields.confirmAddKeyBtn.onclick();
     assert.equal(requests[0]!.path, "/v1/admin/keys/import-json");
-    assert.equal(reloads[0], "?force=1");
+    assert.equal(reloads[0], "", "native import must not force-refresh the entire existing pool");
     fields.batchJsonFormatSelect.value = "yuanzhang";
     const payload = { accounts: [account()] };
     await fields.importJsonFileInput.onchange({ target: { files: [{ name: "yuanzhang.json", text: async () => JSON.stringify(payload) }] } });
