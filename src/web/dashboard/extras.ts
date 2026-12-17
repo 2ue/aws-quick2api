@@ -462,6 +462,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       var modelNav = navList ? navList.querySelector('.nav-item[data-tab="models"]') : null;
       if (navList && modelNav && !navList.querySelector('.nav-item[data-tab="mappings"]')) {
         modelNav.insertAdjacentHTML("afterend", extrasNavMarkup());
+        var injectedNav = navList.querySelector('.nav-item[data-tab="mappings"]');
+        if (injectedNav) injectedNav.onclick = function () { switchTab("mappings"); };
       }
       var credPane = document.getElementById("pane-credentials");
       if (credPane && !document.getElementById("credCostPanel")) {
