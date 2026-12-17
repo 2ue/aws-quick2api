@@ -15,22 +15,15 @@ export interface ModelMapping {
   enabled?: boolean;
 }
 
-/** One row of the merged console table: builtin baseline plus operator overrides. */
-export interface ModelMappingRow extends ModelMapping {
-  source: ModelMappingSource;
-}
-
 /** Response contract of `GET|POST /v1/admin/model-mappings`. */
 export interface ModelMappingView {
-  mappings: ModelMappingRow[];
+  mappings: ModelMapping[];
   updatedAt: string;
 }
 
-export type ModelMappingSource = "default" | "user";
-
-/** Persisted shape of `model-mappings.json` (only operator overrides are stored). */
+/** Persisted shape of `model-mappings.json`. */
 interface ModelMappingFile {
-  v: 1;
+  v: 2;
   mappings: Array<{ external: string; target: string; noCache?: boolean; enabled?: boolean }>;
   updatedAt: string;
 }
@@ -43,18 +36,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function builtinQuickId(external: string): string | undefined {
-  return BUILTIN_MODEL_CONFIG.find((definition) => definition.id === external)?.quickId;
-}
-
 /**
  * Builtin baseline mappings. Targets are taken from `BUILTIN_MODEL_CONFIG` `quickId` values so a
  * default can never drift into a hand-written id that the router cannot resolve.
  */
 export const DEFAULT_MODEL_MAPPINGS: readonly ModelMapping[] = Object.freeze(
-  ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].flatMap((external) => {
-    const target = builtinQuickId(external);
-    return target ? [{ external, target, noCache: false }] : [];
+  BUILTIN_MODEL_CONFIG.flatMap((definition) => {
+    if (definition.mode === "advanced" || definition.lane) return [];
+    const base = [{ external: definition.id, target: definition.quickId, noCache: false, enabled: true }];
+    return definition.thinking
+      ? [...base, { external: `${definition.id}${definition.thinking.suffix}`, target: `${definition.quickId}${definition.thinking.suffix}`, noCache: false, enabled: true }]
+      : base;
   }),
 );
 
@@ -106,9 +98,7 @@ function validateMapping(entry: unknown, accepted: readonly ModelMapping[]): Mod
   if (reason) {
     throw new GatewayError(`Invalid model mapping target '${target}': ${reason}.`, 400, "invalid_model_mapping", "target");
   }
-  return entry.enabled === false
-    ? { external, target, noCache: entry.noCache === true, enabled: false }
-    : { external, target, noCache: entry.noCache === true };
+  return { external, target, noCache: entry.noCache === true, enabled: entry.enabled !== false };
 }
 
 /**
@@ -119,10 +109,8 @@ function validateMapping(entry: unknown, accepted: readonly ModelMapping[]): Mod
 export class ModelMappingStore {
   readonly filePath?: string;
   private readonly defaults: readonly ModelMapping[];
-  private userMappings: ModelMapping[] = [];
-  private mergedMappings: ModelMapping[] = [];
-  private userIndex = new Map<string, ModelMapping>();
-  private defaultIndex = new Map<string, ModelMapping>();
+  private mappings: ModelMapping[] = [];
+  private index = new Map<string, ModelMapping>();
   private updatedAtValue: string;
 
   constructor(opts?: {
@@ -137,33 +125,33 @@ export class ModelMappingStore {
     this.rebuild();
   }
 
-  /** Operator-only overrides, in file order. */
-  get userSnapshot(): ModelMapping[] {
-    return this.userMappings.map((mapping) => ({ ...mapping }));
+  /** Complete persisted table, in file order. */
+  get snapshot(): ModelMapping[] {
+    return this.mappings.map((mapping) => ({ ...mapping }));
   }
 
-  /** Merged view advertised to the console: builtin baseline plus operator overrides. */
-  view(): ModelMappingView {
-    const rows: ModelMappingRow[] = this.mergedMappings.map((mapping) => ({
-      ...mapping,
-      enabled: mapping.enabled !== false,
-      source: this.userIndex.has(mapping.external.toLowerCase()) ? "user" : "default"
-    }));
-    return { mappings: rows, updatedAt: this.updatedAtValue };
-  }
+  view(): ModelMappingView { return { mappings: this.mappings.map((mapping) => ({ ...mapping })), updatedAt: this.updatedAtValue }; }
 
   /** Enabled operator-defined externals, for the client-facing catalog. */
-  enabledUserExternals(): ModelMapping[] {
-    return this.userMappings.filter((mapping) => mapping.enabled !== false).map((mapping) => ({ ...mapping }));
+  enabledMappings(): ModelMapping[] {
+    return this.mappings.filter((mapping) => mapping.enabled !== false).map((mapping) => ({ ...mapping }));
   }
 
-  lookup(external: string): { mapping: ModelMapping; source: ModelMappingSource } | undefined {
+  /** True when the saved table exactly matches the initial configuration. */
+  isInitialConfiguration(): boolean {
+    if (this.defaults.length === 0 || this.mappings.length !== this.defaults.length) return false;
+    const current = new Map(this.mappings.map((mapping) => [mapping.external.toLowerCase(), mapping]));
+    return this.defaults.every((initial) => {
+      const mapping = current.get(initial.external.toLowerCase());
+      return mapping?.target === initial.target && mapping.noCache === initial.noCache && mapping.enabled !== false;
+    });
+  }
+
+  lookup(external: string): { mapping: ModelMapping } | undefined {
     const key = external.trim().toLowerCase();
     if (!key) return undefined;
-    const user = this.userIndex.get(key);
-    if (user) return { mapping: user, source: "user" };
-    const builtin = this.defaultIndex.get(key);
-    return builtin ? { mapping: builtin, source: "default" } : undefined;
+    const mapping = this.index.get(key);
+    return mapping ? { mapping } : undefined;
   }
 
   /** Replaces the whole operator table, validates first, then persists, then hot-swaps memory. */
@@ -178,14 +166,26 @@ export class ModelMappingStore {
     for (const entry of rawMappings) accepted.push(validateMapping(entry, accepted));
     const nextUpdatedAt = new Date().toISOString();
     this.persist(accepted, nextUpdatedAt);
-    this.userMappings = accepted;
+    this.mappings = accepted;
+    this.updatedAtValue = nextUpdatedAt;
+    this.rebuild();
+    return this.view();
+  }
+
+  reset(): ModelMappingView {
+    const nextUpdatedAt = new Date().toISOString();
+    this.persist(this.defaults, nextUpdatedAt);
+    this.mappings = this.defaults.map((mapping) => ({ ...mapping }));
     this.updatedAtValue = nextUpdatedAt;
     this.rebuild();
     return this.view();
   }
 
   private loadFromDisk(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return;
+    if (!this.filePath || !existsSync(this.filePath)) {
+      this.mappings = this.defaults.map((mapping) => ({ ...mapping }));
+      return;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFileSync(this.filePath, "utf8"));
@@ -194,24 +194,40 @@ export class ModelMappingStore {
       return;
     }
     const raw = isRecord(parsed) && Array.isArray(parsed.mappings) ? parsed.mappings : [];
+    const version = isRecord(parsed) && parsed.v === 2 ? 2 : 1;
     const accepted: ModelMapping[] = [];
-    for (const entry of raw) {
+    const entries = version === 1 ? [...this.defaults, ...raw] : raw;
+    for (const entry of entries) {
+      let priorIndex = -1;
+      let prior: ModelMapping | undefined;
       try {
-        accepted.push(validateMapping(entry, accepted));
+        if (version === 1 && isRecord(entry) && typeof entry.external === "string") {
+          const key = entry.external.trim().toLowerCase();
+          priorIndex = accepted.findIndex((mapping) => mapping.external.toLowerCase() === key);
+          if (priorIndex >= 0) prior = accepted.splice(priorIndex, 1)[0];
+        }
+        const normalized = validateMapping(entry, accepted);
+        if (priorIndex >= 0) accepted.splice(priorIndex, 0, normalized);
+        else accepted.push(normalized);
       } catch (err) {
+        if (prior && priorIndex >= 0) accepted.splice(priorIndex, 0, prior);
         console.warn(`[model-mappings] Dropping invalid entry: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    this.userMappings = accepted;
+    this.mappings = accepted;
     if (isRecord(parsed) && typeof parsed.updatedAt === "string" && !Number.isNaN(Date.parse(parsed.updatedAt))) {
       this.updatedAtValue = new Date(parsed.updatedAt).toISOString();
+    }
+    if (version === 1) {
+      try { this.persist(this.mappings, this.updatedAtValue); }
+      catch (err) { console.warn(`[model-mappings] Failed to migrate ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`); }
     }
   }
 
   private persist(mappings: readonly ModelMapping[], updatedAt: string): void {
     if (!this.filePath) return;
     const payload: ModelMappingFile = {
-      v: 1,
+      v: 2,
       mappings: mappings.map(({ external, target, noCache, enabled }) => ({
         external,
         target,
@@ -237,20 +253,7 @@ export class ModelMappingStore {
   }
 
   private rebuild(): void {
-    this.defaultIndex = new Map(this.defaults.map((mapping) => [mapping.external.toLowerCase(), mapping]));
-    this.userIndex = new Map(this.userMappings.map((mapping) => [mapping.external.toLowerCase(), mapping]));
-    const merged: ModelMapping[] = [];
-    const seen = new Set<string>();
-    for (const mapping of this.defaults) {
-      const key = mapping.external.toLowerCase();
-      const override = this.userIndex.get(key);
-      merged.push({ ...(override ?? mapping) });
-      seen.add(key);
-    }
-    for (const mapping of this.userMappings) {
-      if (!seen.has(mapping.external.toLowerCase())) merged.push({ ...mapping });
-    }
-    this.mergedMappings = merged;
+    this.index = new Map(this.mappings.map((mapping) => [mapping.external.toLowerCase(), mapping]));
   }
 }
 
@@ -280,7 +283,7 @@ export function getActiveModelMappingStore(): ModelMappingStore | undefined {
   return activeStore;
 }
 
-export function activeModelMappingLookup(external: string): { mapping: ModelMapping; source: ModelMappingSource } | undefined {
+export function activeModelMappingLookup(external: string): { mapping: ModelMapping } | undefined {
   return activeStore?.lookup(external);
 }
 

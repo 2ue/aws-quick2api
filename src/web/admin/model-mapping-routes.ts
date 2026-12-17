@@ -11,10 +11,11 @@ import type { WebAdminContext } from "./route-helpers.js";
 
 /**
  * Model-mapping console API:
- *   GET  /v1/admin/model-mappings -> { mappings: [{ external, target, noCache }], updatedAt }
- *   POST /v1/admin/model-mappings <- { mappings: [...] } -> same view
+ *   GET  /v1/admin/model-mappings -> { mappings: [{ external, target, noCache, enabled }], updatedAt }
+ *   POST /v1/admin/model-mappings <- { mappings: [...] } -> replaces the complete table
+ *   POST /v1/admin/model-mappings <- { action: "reset" } -> restores the initial seed
  *
- * POST replaces the whole operator table, persists it to `<dataDir>/model-mappings.json` and hot
+ * POST replaces the whole table, persists it to `<dataDir>/model-mappings.json` and hot
  * swaps the router table, so no restart is required.
  */
 export async function tryHandleAdminModelMappingRoutes(
@@ -27,7 +28,7 @@ export async function tryHandleAdminModelMappingRoutes(
   const { config, readJsonBody, sendJson } = ctx;
 
   const store = getModelMappingStore(resolveModelMappingsFilePath(config.dataDir), {
-    defaults: modelMappingDefaultsEnabled() ? DEFAULT_MODEL_MAPPINGS : [],
+    defaults: modelMappingDefaultsEnabled(process.env) ? DEFAULT_MODEL_MAPPINGS : [],
   });
   installModelMappingStore(store);
 
@@ -39,6 +40,10 @@ export async function tryHandleAdminModelMappingRoutes(
   if (req.method === "POST") {
     const body = await readJsonBody(req, config.maxBodyBytes);
     if (!isRecord(body)) throw new GatewayError("JSON object expected.", 400, "invalid_request_error");
+    if (body.action === "reset") {
+      sendJson(res, 200, store.reset());
+      return true;
+    }
     sendJson(res, 200, store.replace(body.mappings));
     return true;
   }

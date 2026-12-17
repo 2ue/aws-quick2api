@@ -949,7 +949,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     table.ck-table .ops-stack { width: auto; flex-wrap: wrap; }
     #pane-models .panel-box { container-type: inline-size; }
     #pane-models .model-toolbar, .mapping-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    #pane-models .table-wrap table { width: 100%; min-width: 0; table-layout: fixed; }
+    #pane-models .table-wrap table { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; table-layout: fixed; }
     #pane-models td, #pane-models th { white-space: normal; overflow-wrap: anywhere; padding-block: 10px; }
     #pane-models td:first-child, #pane-models th:first-child { padding-left: 18px; }
     #pane-models th:last-child, #pane-models td:last-child { padding-right: 18px; }
@@ -958,6 +958,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     .models-table th:nth-child(3) { width: 11%; }
     .models-table th:nth-child(4) { width: 21%; }
     .models-table th:nth-child(6) { width: 90px; }
+    .models-table .ops-stack { width: auto; flex-wrap: wrap; }
     .upstream-table th:nth-child(1) { width: 25%; }
     .upstream-table th:nth-child(3) { width: 20%; }
     .upstream-table th:nth-child(4) { width: 16%; }
@@ -970,7 +971,7 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     #pane-models .public-model-id:hover { text-decoration: underline; text-underline-offset: 3px; }
     .tier-variant { margin-left: 6px; vertical-align: middle; }
-    .model-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted); }
+    .model-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted); border: 0; padding: 0; background: transparent; cursor: pointer; }
     .model-status::before { width: 6px; height: 6px; border-radius: 50%; content: ""; background: var(--fg-faint); }
     .model-status.enabled { color: var(--fg); }
     .model-status.enabled::before { background: var(--ok); }
@@ -1006,13 +1007,10 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
       #pane-models .model-identity { flex-direction: column; align-items: flex-start; }
     }
     @container (max-width: 620px) {
-      #pane-models .models-table tr { display: grid; grid-template-columns: 38px minmax(0,1fr) 76px 72px; align-items: center; border-bottom: 1px solid var(--border); }
-      #pane-models .models-table :is(th,td) { width: auto; border: none; padding-block: 6px; }
-      #pane-models .models-table :is(td,th):last-child { grid-area: 1 / 4; }
-      #pane-models .models-table :is(td,th):nth-child(4) { grid-area: 2 / 2; }
-      #pane-models .models-table :is(td,th):nth-child(5) { grid-area: 2 / 3 / 3 / 5; }
-      #pane-models .models-table [colspan] { grid-column: 1 / -1; }
       #pane-models .model-toolbar { gap: 5px; }
+      #pane-models .table-wrap { overflow-x: auto; }
+      #pane-models .models-table { min-width: 760px; }
+      #pane-models .upstream-table { min-width: 680px; }
     }
 
     /* Class-less auxiliary tables (alias reference, affinity slots) spread proportionally too. */

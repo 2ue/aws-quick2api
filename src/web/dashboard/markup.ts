@@ -590,6 +590,7 @@ export const DASHBOARD_MARKUP = `
               <div class="model-toolbar">
                 <button type="button" id="batchEnableAllBtn">全部启用</button>
                 <button type="button" id="refreshModelsBtn">刷新目录</button>
+                <button type="button" id="resetModelsBtn">恢复初始模型配置</button>
                 <button type="button" class="btn-solid" id="addMappingBtn" disabled>+ 新增对外模型</button>
               </div>
             </div>
@@ -608,6 +609,7 @@ export const DASHBOARD_MARKUP = `
                 <div class="bulk-actions">
                   <button type="button" id="batchEnableBtn">启用</button>
                   <button type="button" id="batchDisableBtn">禁用</button>
+                  <button type="button" id="batchDeleteBtn" class="btn-danger">删除</button>
                   <span class="bulk-sep"></span>
                   <button type="button" id="batchWhitelistBtn" title="仅保留当前勾选的模型启用，其余全部禁用">设为白名单</button>
                 </div>
@@ -620,8 +622,8 @@ export const DASHBOARD_MARKUP = `
                     <th><input type="checkbox" id="modelSelectAllCb" title="全选当前筛选列表" /></th>
                     <th>对外模型 ID</th>
                     <th>状态</th>
-                    <th>上游档位</th>
-                    <th>底层模型</th>
+                    <th>上游路由 ID</th>
+                    <th>实际返回模型</th>
                     <th class="num-col">操作</th>
                   </tr>
                 </thead>
@@ -635,7 +637,7 @@ export const DASHBOARD_MARKUP = `
             <div class="panel-hdr">
               <div>
                 <h2>上游可用模型</h2>
-                <p>实测取自最近请求，目录参考仅表示预设模型。</p>
+                <p>上游路由 ID 是网关发给上游的 quick-* 名称，实际返回模型是上游实际使用的底层模型。</p>
               </div>
               <div class="model-toolbar">
                 <span class="muted" id="upstreamCatalogSource"></span>
@@ -645,9 +647,9 @@ export const DASHBOARD_MARKUP = `
             <div class="table-wrap">
               <table class="upstream-table">
                 <thead><tr>
-                  <th>上游档位</th>
-                  <th>底层模型</th>
-                  <th>最近实测</th>
+                  <th>上游路由 ID</th>
+                  <th>实际返回模型</th>
+                  <th>来源</th>
                   <th class="num-col">上下文窗口</th>
                 </tr></thead>
                 <tbody id="upstreamCatalogBody"></tbody>

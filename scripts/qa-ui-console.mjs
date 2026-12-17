@@ -142,7 +142,14 @@ const mockGroups = [
 ];
 const disabledModelIds = new Set();
 const mappings = new ModelMappingStore();
+const initialMappings = Object.freeze(mappings.view().mappings.map(({ external, target, noCache, enabled }) => ({
+  external,
+  target,
+  noCache: Boolean(noCache),
+  enabled: enabled !== false,
+})));
 let mappingPosts = 0;
+let mappingActions = [];
 const mockUpstream = [
   { id: "quick-fast", label: "Claude Haiku 5.5", upstreamModel: "us.anthropic.claude-haiku-5-5", observedSource: "catalog" },
   { id: "quick-balanced", label: "Claude Sonnet 5.5", upstreamModel: "us.anthropic.claude-sonnet-5-5", observedSource: "catalog" },
@@ -153,13 +160,22 @@ const mockUpstream = [
   { id: "quick-advanced", label: "Quick Advanced" },
 ].map((model) => ({ ...model, contextWindow: 1_000_000, ...(model.observedRequests ? { observedAt: new Date(now).toISOString() } : {}) }));
 function mockAdminModels() {
-  return [
-    ...mappings.view().mappings.map((m) => ({ id: m.external, routeTarget: m.target })),
-    { id: "claude-sonnet-5-5-think", routeTarget: "quick-balanced-think" },
-    { id: "claude-opus-5-5-think", routeTarget: "quick-smart-think" },
-    ...(stateSettings.taskLaneEnabled ? [{ id: "quick-opus55", routeTarget: "quick-opus55" }] : []),
-    { id: "quick-advanced", routeTarget: "quick-advanced" },
-  ].map((model) => ({ ...model, displayName: model.id, enabled: !disabledModelIds.has(model.id), parameters: ["effort"] }));
+  const publicMappings = mappings.view().mappings.map((mapping) => ({
+    id: mapping.external,
+    routeTarget: mapping.target,
+    displayName: mapping.external,
+    enabled: mapping.enabled !== false && !disabledModelIds.has(mapping.external),
+    parameters: ["effort"],
+  }));
+  const clientAliases = [
+    { id: "quick-opus55", routeTarget: "quick-opus55" },
+  ].filter(() => stateSettings.taskLaneEnabled);
+  return [...publicMappings, ...clientAliases].map((model) => ({
+    ...model,
+    displayName: model.displayName || model.id,
+    enabled: model.enabled !== false && !disabledModelIds.has(model.id),
+    parameters: model.parameters || ["effort"],
+  }));
 }
 const quotaCalls = [];
 const batchCalls = [];
@@ -398,8 +414,13 @@ const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => { body += c; });
     req.on("end", () => {
+      const parsed = JSON.parse(body || "{}");
       mappingPosts++;
-      sendJson(mappings.replace(JSON.parse(body).mappings));
+      mappingActions.push(parsed.action || "replace");
+      const result = parsed.action === "reset"
+        ? (typeof mappings.reset === "function" ? mappings.reset() : mappings.replace(initialMappings))
+        : mappings.replace(parsed.mappings);
+      sendJson(result);
     });
     return;
   }
@@ -996,31 +1017,31 @@ try {
       assert.ok(table.overflow <= 1, `${width}px ${name} table overflows by ${table.overflow}px`);
       assert.equal(table.inlineEditors, 0, `${name} must not have permanent form controls`);
     }
-    const expectedTier = (id) => id.replace(/-think$/, "").replace(/^quick-opus55$/, "quick-smart");
+    const expectedTier = (id) => id;
     const assertIdentity = (row, model, context) => {
       assert.equal(row.tier, expectedTier(model.id), context + " tier");
-      if (model.id.endsWith("-think")) assert.match(row.detail, /思考|think/i, context + " thinking badge");
-      if (model.id.startsWith("quick-opus55")) assert.match(row.detail, /任务|task/i, context + " task badge");
+      if (model.id.endsWith("-think")) assert.match(row.detail, /think/i, context + " thinking ID");
       assert.equal(row.source, model.observedSource || "unknown", context + " source");
       if (!model.upstreamModel) assert.ok(row.model, context + " missing model must have a placeholder");
       else assert.ok(row.model?.includes(model.upstreamModel), context + " should show " + model.upstreamModel);
     };
     assert.equal(upstream.rows.length, mockUpstream.length);
+    assert.deepEqual(upstream.rows.map(row => row.tier), mockUpstream.map(model => model.id), "Upstream tier IDs must remain exact");
     const unmatched = [...upstream.rows];
     for (const model of mockUpstream) {
       const idx = unmatched.findIndex((row) => row.tier === expectedTier(model.id)
-        && /思考|think/i.test(row.detail) === model.id.endsWith("-think")
-        && /任务|task/i.test(row.detail) === model.id.startsWith("quick-opus55"));
+        && /think/i.test(row.detail) === model.id.endsWith("-think"));
       assert.ok(idx >= 0, "No distinct upstream row for " + model.id);
       assertIdentity(unmatched.splice(idx, 1)[0], model, model.id);
     }
-    assert.equal(managed.rows.length, mockAdminModels().length, "One row per catalog ID");
-    for (const model of mockAdminModels()) {
+    assert.equal(managed.rows.length, initialMappings.length, "Upper table must contain only the public mapping rows");
+    for (const model of mockAdminModels().filter((m) => initialMappings.some((initial) => initial.external === m.id))) {
       const row = managed.rows.find((item) => item.edit === model.id);
       assert.ok(row, "Missing Edit button for " + model.id);
       assert.equal(row.count, 6, "Six columns for " + model.id);
       assert.ok(row.checkbox, "Selection must be in column 1");
-      assert.ok(row.id.includes(model.id), "Public model ID must be in column 2");
+      assert.ok(row.id === model.id, "Public model ID text must remain exact");
+      assert.ok(!row.id.startsWith("quick-"), "Upper table must not render internal quick-* IDs");
       assert.ok(row.status, "Model status must be in column 3");
       assertIdentity(row, mockUpstream.find((m) => m.id === model.routeTarget), model.id);
     }
@@ -1178,6 +1199,7 @@ try {
   const shareWithTaskLaneOn = await evalJs(`document.getElementById("snippetShare").textContent`);
   const pgModelsWithTaskLaneOn = await evalJs(`Array.from(document.getElementById("pgModel").options).map((o) => o.value)`);
   assert.ok(shareWithTaskLaneOn.includes("quick-opus55"), "One-Click Share must list quick-opus55 when taskLaneEnabled=true");
+  assert.ok(await evalJs('document.querySelectorAll("#modelsManageBody tr").length') >= initialMappings.length, "Mapping table must retain all five initial rows");
   assert.ok(pgModelsWithTaskLaneOn.includes("quick-opus55"), "Playground #pgModel must include quick-opus55 when taskLaneEnabled=true");
 
   // Toggle taskLaneEnabled OFF on Routing tab -> Share & Playground must drop quick-opus55 dynamically
@@ -1425,21 +1447,81 @@ try {
   await sleep(220);
   assert.equal(syncAgentCalls.length, 1, "Stop on agent sync must halt Batch 2");
 
-  // The model editor is a dialog. Opening a blank draft and cancelling must not touch the stored overrides.
+  // Model mappings are a complete editable table. Every initial row can be toggled, edited and deleted.
   await setViewport(2360, 1280);
   await evalJs('document.getElementById("toastStack")?.replaceChildren()');
-  await evalJs(`document.querySelector('[data-tab="models"]').click()`);
+  await evalJs("document.querySelector('[data-tab=\\\"models\\\"]').click()");
   await sleep(140);
   await checkModelTables(2360);
   await auditCurrentView("2360-zh-light-models");
   await maybeShoot("2360-zh-light-models.png");
+  assert.equal(mappings.view().mappings.length, initialMappings.length, "Initial mapping table must contain all defaults");
+  assert.deepEqual(mappings.snapshot, initialMappings, "Initial snapshot must expose complete mappings");
+
+  const modelIds = initialMappings.map((m) => m.external);
+  const firstModelId = modelIds[0];
+  const secondModelId = modelIds[1];
+  const confirmUi = async (accept) => {
+    await waitForUi('document.getElementById("uiConfirmModal")?.classList.contains("open")', "model confirmation dialog");
+    await evalJs('document.getElementById(' + JSON.stringify(accept ? "uiConfirmOkBtn" : "uiConfirmCancelBtn") + ').click()');
+    await sleep(180);
+  };
+
   await evalJs('document.getElementById("addMappingBtn").click()');
   await waitForUi(dialogOpen, "Add Model dialog");
   assert.equal(await evalJs('document.getElementById("mappingExternal").value'), "");
-  await evalJs(`document.getElementById("mappingExternal").value = "claude-custom-qa"; document.getElementById("mappingCancel").click()`);
+  await evalJs('document.getElementById("mappingExternal").value = "claude-custom-qa"; document.getElementById("mappingCancel").click()');
   await waitForUi("!" + dialogOpen, "cancelled Add Model dialog to close");
-  assert.equal(mappingPosts, 0);
-  assert.deepEqual(mappings.userSnapshot, []);
+  assert.equal(mappingPosts, 0, "Cancelling a new mapping must not POST");
+  assert.deepEqual(mappings.snapshot, initialMappings);
+
+  const clipboardBeforeModelIdClick = await evalJs('navigator.clipboard.readText()');
+  const copiedBefore = await evalJs('(() => { const el = document.querySelector("#modelsManageBody .public-model-id"); const text = el?.textContent || ""; el?.click(); return text; })()');
+  await sleep(70);
+  assert.equal(await evalJs('navigator.clipboard.readText()'), clipboardBeforeModelIdClick);
+  assert.equal(await evalJs('document.querySelector("#modelsManageBody .public-model-id")?.textContent'), copiedBefore);
+  assert.ok(!copiedBefore.startsWith("quick-"), "Public mapping IDs must stay client-facing names");
+
+  await evalJs(`document.querySelector("#modelsManageBody [data-click=toggleModelRow][data-id=" + ${JSON.stringify(firstModelId)} + "]").click()`);
+  await sleep(220);
+  assert.equal(mappingPosts, 1);
+  assert.equal(mappingActions.at(-1), "replace");
+  assert.equal(mappings.view().mappings.find(m => m.external === firstModelId).enabled, false);
+  assert.equal(mappings.view().mappings.length, initialMappings.length);
+
+  await evalJs(`window.toggleModelSelect(${JSON.stringify(firstModelId)}, true); window.toggleModelSelect(${JSON.stringify(secondModelId)}, true)`);
+  await evalJs('document.getElementById("batchDisableBtn").click()');
+  await confirmUi(true);
+  assert.equal(mappings.view().mappings.filter(m => [firstModelId, secondModelId].includes(m.external) && m.enabled === false).length, 2);
+  await evalJs('document.getElementById("batchEnableBtn").click()');
+  await confirmUi(true);
+  assert.equal(mappings.view().mappings.filter(m => [firstModelId, secondModelId].includes(m.external) && m.enabled !== false).length, 2);
+
+  await evalJs('document.getElementById("batchDeleteBtn").click()');
+  await confirmUi(true);
+  assert.equal(mappings.view().mappings.some(m => m.external === firstModelId), false, "Batch delete must remove selected mapping");
+  assert.equal(mappings.view().mappings.length, initialMappings.length - 2);
+  await evalJs('document.getElementById("modelClearSelBtn").click()');
+
+  await evalJs('document.getElementById("resetModelsBtn").click()');
+  await confirmUi(false);
+  assert.equal(mappings.view().mappings.length, initialMappings.length - 2);
+  await evalJs('document.getElementById("resetModelsBtn").click()');
+  await confirmUi(true);
+  assert.equal(mappingActions.at(-1), "reset");
+  assert.deepEqual(mappings.snapshot, initialMappings);
+
+  await evalJs('document.querySelector("#modelsManageBody button[data-click=editModelMapping]").click()');
+  await waitForUi(dialogOpen, "Edit Model dialog");
+  await evalJs('document.getElementById("mappingTarget").value = "quick-opus55"; document.getElementById("mappingTarget").dispatchEvent(new Event("change", { bubbles: true })); document.getElementById("mappingSave").click()');
+  await waitForUi("!" + dialogOpen, "edited mapping dialog to close");
+  assert.equal(mappings.snapshot.find(m => m.external === firstModelId).target, "quick-opus55");
+  assert.equal(mappings.snapshot.length, initialMappings.length);
+  await evalJs('document.getElementById("resetModelsBtn").click()');
+  await confirmUi(true);
+  assert.deepEqual(mappings.snapshot, initialMappings);
+  await checkModelTables(2360);
+  await maybeShoot("2360-zh-light-models-edit.png");
 
   // ==================== 2. Multi-Viewport (1440 / 1024 / 768) x Bilingual (ZH / EN) x Theme (Light / Dark) ====================
   const tabs = ["overview", "credentials", "clientkeys", "models", "routing", "logs"];
@@ -1695,45 +1777,31 @@ try {
     }
   }
 
-  // A second detail save must preserve the first override and avoid copying untouched defaults.
-  await evalJs(`document.querySelector('[data-tab="models"]').click()`);
-  await sleep(140);
-  await openModelEditor("claude-opus-5-5");
-  await evalJs(`document.getElementById("mappingEnabled").click(); document.getElementById("mappingSave").click()`);
-  await waitForUi("!" + dialogOpen, "first mapping save");
-  assert.equal(mappingPosts, 1);
-  assert.deepEqual(mappings.userSnapshot, [
-    { external: "claude-opus-5-5", target: "quick-smart", noCache: false, enabled: false },
-  ]);
-  await openModelEditor("claude-sonnet-5-5");
-  await evalJs(`(() => {
-    const picker = document.getElementById("mappingTarget");
-    picker.value = "quick-fast";
-    picker.dispatchEvent(new Event("change", { bubbles: true }));
-    document.getElementById("mappingSave").click();
-  })()`);
-  await waitForUi("!" + dialogOpen, "second mapping save");
-  assert.equal(mappingPosts, 2);
-  assert.deepEqual(mappings.userSnapshot.toSorted((a, b) => a.external.localeCompare(b.external)), [
-    { external: "claude-opus-5-5", target: "quick-smart", noCache: false, enabled: false },
-    { external: "claude-sonnet-5-5", target: "quick-fast", noCache: false },
-  ]);
-  await sleep(100);
-  await checkModelTables(768);
-  await auditCurrentView("768-en-dark-models-after-save", { checkEnglishNoCjk: true });
+  // A custom mapping can be added and removed with the single-row delete action.
+  await evalJs('document.querySelector("[data-tab=\\"models\\"]").click()');
+  await sleep(120);
+  await evalJs('document.getElementById("addMappingBtn").click()');
+  await waitForUi(dialogOpen, "custom mapping editor");
+  await evalJs('document.getElementById("mappingExternal").value = "claude-custom-single"; document.getElementById("mappingTarget").value = "quick-smart"; document.getElementById("mappingSave").click()');
+  await waitForUi("!" + dialogOpen, "custom mapping save");
+  assert.equal(mappings.snapshot.length, initialMappings.length + 1);
+  await evalJs('document.querySelector("#modelsManageBody [data-click=deleteModelMapping][data-arg=claude-custom-single]").click()');
+  await confirmUi(true);
+  assert.equal(mappings.snapshot.length, initialMappings.length);
+  assert.equal(mappings.snapshot.some(m => m.external === "claude-custom-single"), false);
 
-  // Hidden cache policy belongs to the mapping and must survive a target change.
-  mappings.replace([...mappings.userSnapshot, { external: "qa-cache-policy", target: "quick-balanced", noCache: true }]);
+  // Hidden noCache metadata survives a target edit while reset clears the custom row.
+  mappings.replace([...initialMappings, { external: "qa-cache-policy", target: "quick-balanced", noCache: true }]);
   await evalJs("Promise.all([loadModelMappings(), loadModelsCatalog()])");
-  await openModelEditor("qa-cache-policy");
-  await evalJs(`(() => {
-    document.getElementById("mappingTarget").value = "quick-smart";
-    document.getElementById("mappingSave").click();
-  })()`);
+  await evalJs('document.querySelector("#modelsManageBody button[data-click=editModelMapping][data-arg=qa-cache-policy]").click()');
+  await waitForUi(dialogOpen, "cache policy editor");
+  await evalJs('document.getElementById("mappingTarget").value = "quick-smart"; document.getElementById("mappingSave").click()');
   await waitForUi("!" + dialogOpen, "cache policy preservation");
-  assert.deepEqual(mappings.userSnapshot.find(m => m.external === "qa-cache-policy"), {
-    external: "qa-cache-policy", target: "quick-smart", noCache: true,
-  });
+  const cachedMapping = mappings.snapshot.find(m => m.external === "qa-cache-policy");
+  assert.deepEqual(cachedMapping, { external: "qa-cache-policy", target: "quick-smart", noCache: true, enabled: true });
+  await evalJs('document.getElementById("resetModelsBtn").click()');
+  await confirmUi(true);
+  assert.deepEqual(mappings.snapshot, initialMappings);
 
   // Exercise real page controls on all list renderers, independently of the small API fixtures.
   await setViewport(1440, 900);
@@ -1766,7 +1834,7 @@ try {
     renderUsageCost();
     for (const id of ["credTableBody", "clientKeysBody", "logsTableBody", "groupsModalList", "overviewAccountsBody", "ovRecentBody", "affinityInspectorBody", "costByAccountBody"]) verify(id);
 
-    modelMappingsCache = [];
+    modelMappingsCache = sample(n => ({ external: "claude-opus-5-5-team-" + n, target: "quick-smart", noCache: false, enabled: true }));
     modelsCatalogCache = sample(n => ({ id: "claude-opus-5-5-team-" + n, displayName: "Team " + n, enabled: true, routeTarget: "quick-smart" }));
     upstreamModelsCache = [...upstreamModelsCache, ...sample(n => ({ id: "quick-tier-" + n, label: "QA " + n }))];
     renderModelsTable();
@@ -1786,7 +1854,7 @@ try {
     const selected = selectedModelIds.size;
     document.getElementById("modelClearSelBtn").click();
     step(bodyId, "last");
-    modelsCatalogCache.pop();
+    modelMappingsCache.pop();
     renderModelsTable();
     const afterDeletion = read(bodyId);
     const search = document.getElementById("modelSearchInput");

@@ -669,6 +669,8 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
         const models = await listLiveModels(catalogKey, options.modelListFetcher, { taskLaneEnabled });
         const catalog = formatOpenAiModelList(filterTaskLaneModels(models, taskLaneEnabled));
+        const mappingStore = getActiveModelMappingStore();
+        const mappingsOnly = Boolean(mappingStore && !mappingStore.isInitialConfiguration());
         const canAdvertise = (id: string) => {
           const internal = resolveKnownModelId(id, { taskLaneEnabled });
           if (!internal || (!taskLaneEnabled && (TASK_LANE_MODEL_IDS as readonly string[]).includes(internal))) return false;
@@ -680,14 +682,14 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         const seenPublicIds = new Set<string>();
         for (const entry of catalog) {
           const projected = toPublicModelEntry(entry);
+          if (mappingsOnly && (!projected || !mappingStore?.lookup(projected.id))) continue;
           if (!projected || seenPublicIds.has(projected.id.toLowerCase()) || !canAdvertise(projected.id)) continue;
           seenPublicIds.add(projected.id.toLowerCase());
           publicModels.push(projected);
         }
         // Operator-defined mappings are public models in their own right: without this an added
         // mapping would route traffic but never show up in the client catalog or model permissions.
-        const mappingStore = getActiveModelMappingStore();
-        for (const mapping of mappingStore?.enabledUserExternals() ?? []) {
+        for (const mapping of mappingStore?.enabledMappings() ?? []) {
           // Operator-chosen ids pass through verbatim: an alias such as `my-opus-lane` is a public
           // model name in its own right, not something to re-project into the claude-* space.
           const publicId = publicModelId(mapping.external) ?? mapping.external;
@@ -729,6 +731,10 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         const rawModels = await listLiveModels(catalogKey, options.modelListFetcher, { taskLaneEnabled: keyPool.getSettings().taskLaneEnabled });
         const taskLaneEnabled = keyPool.getSettings().taskLaneEnabled;
         const canonicalId = resolveKnownModelId(targetId, { taskLaneEnabled });
+        const mappingStore = getActiveModelMappingStore();
+        if (mappingStore && !mappingStore.isInitialConfiguration() && !mappingStore.lookup(targetId)) {
+          throw new GatewayError(`Model '${targetId}' not found.`, 404, "model_not_found", "model");
+        }
         if (!canonicalId) {
           throw new GatewayError(`Model '${targetId}' not found.`, 404, "model_not_found", "model");
         }
@@ -736,8 +742,8 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         // The catalog advertises Claude-style ids while `canonicalId` is the internal `quick-*`
         // identity, so alias/variant lookups match on the public projection too.
         const canonicalPublicId = resolveModelRoute(targetId, {}, { taskLaneEnabled }).canonicalModel;
-        const mapping = getActiveModelMappingStore()?.lookup(targetId);
-        const publicAlias = mapping?.source === "user" ? mapping.mapping.external : undefined;
+        const mapping = mappingStore?.lookup(targetId);
+        const publicAlias = mapping?.mapping.external;
         const publicTargetId = publicModelId(targetId) ?? publicAlias ?? publicModelId(canonicalPublicId) ?? publicModelId(canonicalId);
         // Variant/alias ids such as `quick-balanced[effort=high]` or `quick/claude-opus-4-6-high` are accepted by POST; accept them here too.
         const found =

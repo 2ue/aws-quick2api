@@ -497,8 +497,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
     function renderModelsTable() {
       const rows = modelRows();
       const filtered = getFilteredModels(rows);
-      const selectable = filtered.filter(m => m.item);
-      const validIds = new Set(rows.filter(m => m.item).map(m => m.id));
+      const selectable = filtered;
+      const validIds = new Set(rows.map(m => m.id));
       for (const id of [...selectedModelIds]) { if (!validIds.has(id)) selectedModelIds.delete(id); }
       const enabledTotal = rows.filter(m => m.enabled).length;
       const kw = ($("modelSearchInput") ? $("modelSearchInput").value : "").trim();
@@ -567,7 +567,7 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
 
     $("modelSelectAllCb").onchange = (ev) => {
       const checked = ev.target.checked;
-      getFilteredModels().filter(m => m.item).forEach((m) => {
+      getFilteredModels().forEach((m) => {
         if (checked) selectedModelIds.add(m.id);
         else selectedModelIds.delete(m.id);
       });

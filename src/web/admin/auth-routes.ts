@@ -35,6 +35,14 @@ export async function tryHandleAdminAuthPublicRoutes(
 ): Promise<boolean> {
   const { config, adminAuth, readJsonBody, sendJson, sendHtml } = ctx;
 
+  // The dashboard is the default browser entry point when the web console is enabled.
+  // Keep API and health paths untouched while making `/` convenient for local operators.
+  if (route === "/" && (req.method === "GET" || req.method === "HEAD")) {
+    res.writeHead(302, { location: config.dashboardPath, "cache-control": "no-store" });
+    res.end();
+    return true;
+  }
+
   // 1. Console UI HTML (`GET <DASHBOARD_PATH>`)
   if (route === config.dashboardPath && req.method === "GET") {
     const nonce = crypto.randomBytes(16).toString("base64");

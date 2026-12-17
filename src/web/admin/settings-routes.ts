@@ -467,7 +467,7 @@ export async function tryHandleAdminSettingsRoutes(
     // Operator mappings are real public models: list them here so adding a mapping immediately
     // shows up in the permission table (and can be switched off) without a separate page.
     const mappingStore = getActiveModelMappingStore();
-    for (const mapping of mappingStore?.enabledUserExternals() ?? []) {
+    for (const mapping of mappingStore?.enabledMappings() ?? []) {
       if (adminModels.some((entry) => entry.id === mapping.external)) continue;
       adminModels.push({
         id: mapping.external,

@@ -7,6 +7,7 @@ import {
   _resetModelMappingStoresForTest,
   activeModelMappingLookup,
   DEFAULT_MODEL_MAPPINGS,
+  getActiveModelMappingStore,
   getModelMappingStore,
   hasActiveModelMappingStore,
   installModelMappingStore,
@@ -97,7 +98,17 @@ export function loadGatewayModelMappings(dataDir?: string): void {
 
 function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { hit: AliasHit; noCache: boolean } | undefined {
   if (!hasActiveModelMappingStore()) loadGatewayModelMappings();
-  const lookup = activeModelMappingLookup(baseId);
+  const rootId = baseId.replace(/-think(?:-(?:low|medium|high))?$/i, "");
+  const exactLookup = activeModelMappingLookup(baseId);
+  const rootLookup = rootId !== baseId ? activeModelMappingLookup(rootId) : undefined;
+  const activeStore = getActiveModelMappingStore();
+  if (!exactLookup && !rootLookup && activeStore && !activeStore.isInitialConfiguration() && !baseId.startsWith("quick-")) {
+    throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+  }
+  if (!exactLookup && rootLookup?.mapping.enabled === false) {
+    throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+  }
+  const lookup = exactLookup;
   if (!lookup) return undefined;
   // Returning undefined here would fall back to an identically named built-in alias.
   if (lookup.mapping.enabled === false) {
@@ -105,9 +116,13 @@ function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { h
   }
   // The experimental task lane owns the bare Opus 5.5 aliases, so the builtin baseline defers to
   // its conditional redirect. An operator mapping for the same id is explicit and wins.
-  if (lookup.source === "default" && opts?.taskLaneEnabled && OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId)) return undefined;
+  if (activeStore?.isInitialConfiguration() && opts?.taskLaneEnabled && (OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId) || OPUS_55_CONDITIONAL_ALIAS_RE.test(rootId))) return undefined;
   const hit = matchDefinition(modelBase(lookup.mapping.target));
-  return hit ? { hit, noCache: lookup.mapping.noCache } : undefined;
+  if (!hit) return undefined;
+  if (/-think(?:-(?:low|medium|high))?$/i.test(baseId) && hit.definition.thinking) {
+    return { hit: { ...hit, effort: "high", thinkVariant: true }, noCache: lookup.mapping.noCache };
+  }
+  return { hit, noCache: lookup.mapping.noCache };
 }
 
 registerModelMappingTargetValidator((target) => {

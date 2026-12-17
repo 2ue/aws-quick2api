@@ -46,16 +46,17 @@ describe("configurable model mappings", () => {
     assert.deepEqual(
       DEFAULT_MODEL_MAPPINGS.map((mapping) => [mapping.external, mapping.target]),
       [
-        ["claude-opus-5-5", "quick-smart"],
-        ["claude-sonnet-5-5", "quick-balanced"],
         ["claude-haiku-5-5", "quick-fast"],
+        ["claude-sonnet-5-5", "quick-balanced"],
+        ["claude-sonnet-5-5-think", "quick-balanced-think"],
+        ["claude-opus-5-5", "quick-smart"],
+        ["claude-opus-5-5-think", "quick-smart-think"],
       ],
     );
     for (const mapping of DEFAULT_MODEL_MAPPINGS) {
       assert.equal(resolveKnownModelId(mapping.external), mapping.target);
       assert.equal(resolveModelRoute(mapping.external).canonicalModel, mapping.external);
     }
-    // Default Opus maps to the smart tier while the baseline task-lane redirect stays intact.
     assert.equal(resolveKnownModelId("claude-opus-5-5", { taskLaneEnabled: true }), "quick-opus55");
   });
 
@@ -65,7 +66,7 @@ describe("configurable model mappings", () => {
       { external: "Claude-Opus-5-5", target: "quick-opus55" },
       { external: "claude-fable-x", target: "quick-fast" },
     ]);
-    assert.equal(view.mappings.length, 4);
+    assert.equal(view.mappings.length, 2);
     assert.equal(resolveKnownModelId("claude-opus-5-5"), "quick-opus55");
     assert.equal(resolveKnownModelId("CLAUDE-OPUS-5-5"), "quick-opus55");
     assert.equal(resolveKnownModelId("claude-opus-5-5", { taskLaneEnabled: true }), "quick-opus55");
@@ -97,7 +98,7 @@ describe("configurable model mappings", () => {
       assert.throws(() => resolveModelRoute(id), { code: "model_not_found", status: 404 });
     }
     assert.equal(resolveKnownModelId("quick-smart"), "quick-smart");
-    assert.equal(resolveKnownModelId("claude-opus-5-5-think"), "quick-smart-think");
+    assert.equal(resolveKnownModelId("claude-opus-5-5-think"), null);
   });
 
   it("applies saved mapping switches and target permissions to the client catalog and request paths", async () => {
@@ -150,7 +151,7 @@ describe("configurable model mappings", () => {
       assert.equal((await detail.json() as { id: string }).id, "studio");
       const key = gateway.clientKeys.createKey({ name: "small-only", allowAllModels: false, allowedModels: ["quick-fast"] });
       const limited = { "x-api-key": key.rawToken, "anthropic-version": "2023-06-01" };
-      assert.deepEqual(await catalog(limited), ["claude-haiku-5-5", "small"]);
+      assert.deepEqual(await catalog(limited), ["small"]);
       assert.equal((await fetch(base + "/models/studio", { headers: limited })).status, 403);
 
       const saved = await fetch(base + "/admin/model-mappings", { headers: admin });
@@ -186,15 +187,15 @@ describe("configurable model mappings", () => {
       { external: "gpt-5", target: "quick-fast" },
     ]);
     const raw = JSON.parse(readFileSync(filePath, "utf8")) as { v: number; mappings: unknown[]; updatedAt: string };
-    assert.equal(raw.v, 1);
+    assert.equal(raw.v, 2);
     assert.equal(raw.mappings.length, 2);
     assert.equal(typeof raw.updatedAt, "string");
 
     const reloaded = new ModelMappingStore({ filePath });
     const persisted = reloaded.view().mappings.filter((mapping) => ["claude-opus-5-5", "gpt-5"].includes(mapping.external));
     assert.deepEqual(persisted, [
-      { external: "claude-opus-5-5", target: "quick-opus55", noCache: true, enabled: true, source: "user" },
-      { external: "gpt-5", target: "quick-fast", noCache: false, enabled: true, source: "user" },
+      { external: "claude-opus-5-5", target: "quick-opus55", noCache: true, enabled: true },
+      { external: "gpt-5", target: "quick-fast", noCache: false, enabled: true },
     ]);
     assert.equal(reloaded.view().updatedAt, raw.updatedAt);
 
@@ -205,7 +206,10 @@ describe("configurable model mappings", () => {
 
   it("honours mapping-level noCache, the [nocache] suffix and the x-no-cache header", () => {
     const { store } = tempStore();
-    store.replace([{ external: "claude-opus-5-5", target: "quick-smart", noCache: true }]);
+    store.replace([
+      { external: "claude-opus-5-5", target: "quick-smart", noCache: true },
+      { external: "claude-sonnet-5-5", target: "quick-balanced" },
+    ]);
     assert.equal(resolveModelRoute("claude-opus-5-5").noCache, true);
     assert.equal(resolveModelRoute("claude-opus-5-5[nocache]").noCache, true);
     assert.equal(resolveModelRoute("claude-sonnet-5-5").noCache, undefined);
@@ -265,7 +269,7 @@ describe("configurable model mappings", () => {
       const initial = await fetch(`${base}/v1/admin/model-mappings`, { headers: admin });
       assert.equal(initial.status, 200);
       const initialBody = (await initial.json()) as { mappings: Array<{ external: string; target: string; noCache: boolean }>; updatedAt: string };
-      assert.equal(initialBody.mappings.length, 3);
+      assert.equal(initialBody.mappings.length, 5);
       assert.equal(typeof initialBody.updatedAt, "string");
 
       const posted = await fetch(`${base}/v1/admin/model-mappings`, {
@@ -280,7 +284,6 @@ describe("configurable model mappings", () => {
         target: "quick-opus55",
         noCache: false,
         enabled: true,
-        source: "user",
       });
       // Hot effect: the same process resolves through the new table immediately.
       assert.equal(resolveModelRoute("claude-opus-5-5").quickId, "quick-opus55");
@@ -293,11 +296,125 @@ describe("configurable model mappings", () => {
       assert.equal(rejected.status, 400);
       assert.equal(resolveModelRoute("claude-opus-5-5").quickId, "quick-opus55");
 
+      const reset = await fetch(base + "/v1/admin/model-mappings", {
+        method: "POST",
+        headers: admin,
+        body: JSON.stringify({ action: "reset" }),
+      });
+      assert.equal(reset.status, 200);
+      const resetBody = await reset.json() as { mappings: Array<{ external: string }> };
+      assert.equal(resetBody.mappings.length, 5);
+      assert.equal(resolveModelRoute("claude-opus-5-5").quickId, "quick-smart");
+
       // The registry exposes the same instance the console used for `dataDir`.
-      assert.equal(getModelMappingStore(path.join(dir, "model-mappings.json")).view().mappings.length, 3);
+      assert.equal(getModelMappingStore(path.join(dir, "model-mappings.json")).view().mappings.length, 5);
     } finally {
       await instance.close();
       _resetModelMappingStoresForTest();
+    }
+  });
+
+  it("keeps an explicitly empty mapping table across restart and restores it only through reset", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "quick-mapping-empty-"));
+    dirs.push(dir);
+    const config = loadConfigFromEnv({
+      GATEWAY_TOKEN: "test-key",
+      ADMIN_PASSWORD: "test-admin",
+      QUICK_TOKENS: "test-account",
+      DATA_DIR: dir,
+      ENABLE_DASHBOARD: "true",
+      AUTO_ENSURE_CODING_AGENT: "false",
+      ENABLE_STANDBY_WS_POOL: "false",
+      TASK_LANE_ENABLED: "false",
+    });
+    const make = () => createGatewayServer({
+      config,
+      turnExecutor: async function* () {
+        yield { type: "text", text: "ok" };
+        yield { type: "done", stopReason: "stop" };
+      },
+    });
+    const admin = { Authorization: "Bearer test-admin", "Content-Type": "application/json" };
+    const client = { Authorization: "Bearer test-key", "Content-Type": "application/json" };
+    let gateway = make();
+    await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
+    let base = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}`;
+    const models = () => fetch(base + "/v1/models", { headers: client });
+    const detail = () => fetch(base + "/v1/models/claude-opus-5-5", { headers: client });
+    const infer = (path: string) => fetch(base + path, {
+      method: "POST",
+      headers: client,
+      body: JSON.stringify({ model: "claude-opus-5-5", max_tokens: 16, messages: [{ role: "user", content: "ping" }] }),
+    });
+    try {
+      const settingsBefore = gateway.keyPool.getSettings();
+      const clear = await fetch(base + "/v1/admin/model-mappings", {
+        method: "POST",
+        headers: admin,
+        body: JSON.stringify({ mappings: [] }),
+      });
+      assert.equal(clear.status, 200);
+      assert.deepEqual((await (await models()).json() as { data: unknown[] }).data, []);
+      assert.equal((await detail()).status, 404);
+      assert.equal((await infer("/v1/messages")).status, 404);
+      assert.equal((await infer("/v1/messages/count_tokens")).status, 404);
+      assert.deepEqual(gateway.keyPool.getSettings(), settingsBefore);
+
+      await gateway.close();
+      gateway = make();
+      await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
+      base = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}`;
+      assert.deepEqual((await (await models()).json() as { data: unknown[] }).data, []);
+      assert.equal((await detail()).status, 404);
+      assert.equal((await infer("/v1/messages")).status, 404);
+      assert.equal((await infer("/v1/messages/count_tokens")).status, 404);
+
+      const reset = await fetch(base + "/v1/admin/model-mappings", {
+        method: "POST",
+        headers: admin,
+        body: JSON.stringify({ action: "reset" }),
+      });
+      assert.equal(reset.status, 200);
+      assert.equal((await (await models()).json() as { data: Array<{ id: string }> }).data.length, 5);
+      assert.equal((await detail()).status, 200);
+      assert.equal((await infer("/v1/messages")).status, 200);
+      assert.equal((await infer("/v1/messages/count_tokens")).status, 200);
+    } finally {
+      await gateway.close();
+    }
+  });
+
+  it("redirects GET and HEAD / to the dashboard, and returns 404 when the dashboard is disabled", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "quick-root-redirect-"));
+    dirs.push(dir);
+    const launch = (enabled: boolean) => createGatewayServer({
+      config: loadConfigFromEnv({
+        GATEWAY_TOKEN: "test-key",
+        ADMIN_PASSWORD: "test-admin",
+        QUICK_TOKENS: "test-account",
+        DATA_DIR: dir,
+        ENABLE_DASHBOARD: String(enabled),
+        AUTO_ENSURE_CODING_AGENT: "false",
+      }),
+    });
+    let gateway = launch(true);
+    await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
+    let base = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}`;
+    try {
+      for (const method of ["GET", "HEAD"] as const) {
+        const response = await fetch(base + "/", { method, redirect: "manual" });
+        assert.equal(response.status, 302);
+        assert.equal(response.headers.get("location"), "/dashboard");
+        assert.equal(await response.text(), "");
+      }
+      await gateway.close();
+      gateway = launch(false);
+      await new Promise<void>((resolve) => gateway.server.listen(0, "127.0.0.1", resolve));
+      base = `http://127.0.0.1:${(gateway.server.address() as { port: number }).port}`;
+      assert.equal((await fetch(base + "/", { redirect: "manual" })).status, 404);
+      assert.equal((await fetch(base + "/", { method: "HEAD", redirect: "manual" })).status, 404);
+    } finally {
+      await gateway.close();
     }
   });
 });

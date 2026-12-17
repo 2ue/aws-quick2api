@@ -21,15 +21,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
     var upstreamModelsLoaded = false;
 
     Object.assign(EN_STATIC, {
-      "模型映射": "Model Mappings",
-      "上游档位": "Upstream Tier",
-      "底层模型（实测）": "Observed Model",
-      "上游可用模型": "Upstream Catalog",
-      "网关可路由到的上游档位与实测底层模型；新增映射时可直接从这里选。builtin 为内置目录，fetched 为最近一次拉取。": "Upstream tiers and observed models. Pick these when adding a mapping. builtin is the bundled catalog and fetched is the latest pull.",
       "+ 新增对外模型": "+ Add Public Model",
-      "刷新上游目录": "Refresh Catalog",
       "保存": "Save",
-      "上游模型目录": "Upstream Models",
       "账号用量与成本": "Account Usage & Cost",
       "按网关记录的上游计价估算，金额单位为 USD 并保留 4 位小数；仅统计已计价请求。": "Estimated from upstream pricing recorded by the gateway, in USD with 4 decimals; priced requests only.",
       "总成本": "Total Cost",
@@ -40,23 +33,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       "正在加载模型映射...": "Loading model mappings...",
       "正在加载上游模型目录...": "Loading upstream models...",
       "按调用方模型估算": "Estimated by requested model",
-      "将客户端请求的模型名映射到上游目标模型；noCache 标记该映射走请求级无缓存路由。": "Map client-requested model names to upstream targets; noCache routes that mapping through the request-level no-cache path.",
-      "新增映射": "Add Mapping",
-      "保存映射": "Save Mappings",
-      "保存中...": "Saving...",
       "对外模型 ID": "Public Model ID",
-      "上游目标模型": "Upstream Target Model",
-      "无缓存": "No Cache",
-      "外部模型 ID 是客户端唯一可见的模型名，建议保持 claude-* 命名；上游目标模型仅在后台展示。": "The public model ID is the only model name visible to clients; keep it in the claude-* namespace. Upstream targets are shown only in the admin console.",
-      "暂无模型映射，点击「新增映射」添加第一条。": "No model mappings yet — click Add Mapping to create the first one.",
-      "每条映射都需要填写对外模型 ID 与上游目标模型。": "Each mapping needs both a public model ID and an upstream target.",
-      "对外模型 ID 重复：": "Duplicate public model ID: ",
-      "模型映射已保存并热生效。": "Model mappings saved and applied.",
-      "模型映射已加载。": "Model mappings loaded.",
       "模型映射接口暂不可用": "Model mappings endpoint unavailable",
-      "三层对应关系：上游档位 ID（quick-*，网关发给上游的 model）→ 底层模型（上游 turn_usage 实测返回的 Bedrock 模型 id）→ 对外模型名（claude-*，客户端唯一可见）。builtin 表示内置目录，fetched 表示最近一次从上游拉取。": "Three layers: upstream tier id (quick-*, the model field the gateway sends upstream) -> upstream model (Bedrock id observed in turn_usage) -> public model name (claude-*, the only id a client sees). builtin is the bundled catalog, fetched is the latest upstream pull.",
-      "手动拉取": "Fetch Now",
-      "拉取中...": "Fetching...",
       "模型 ID": "Model ID",
       "显示名称": "Display Name",
       "上下文窗口": "Context Window",
@@ -211,14 +189,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
 
     function tierInfo(target) {
       const raw = String(target || "").trim().toLowerCase();
-      const thinking = raw.endsWith("-think");
-      const base = thinking ? raw.slice(0, -6) : raw;
-      const task = base === "quick-opus55";
-      const name = task ? "quick-smart" : base;
-      const variants = [];
-      if (task) variants.push(tr("任务", "Task"));
-      if (thinking) variants.push(tr("思考", "Thinking"));
-      return { name, variant: variants.join(" · ") };
+      return { name: raw, variant: "" };
     }
 
     function tierMarkup(target) {
@@ -232,28 +203,19 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       const source = entry?.upstreamModel ? (measured ? "measured" : "catalog") : "unknown";
       const value = entry?.upstreamModel
         ? '<span class="mono">' + esc(entry.upstreamModel) + '</span><span class="model-source">' +
-          esc(measured ? tr("实测", "Observed") : tr("目录参考", "Catalog")) + '</span>'
-        : '<span class="model-empty">' + esc(upstreamModelsLoaded ? tr("暂无记录", "No record") : tr("加载中…", "Loading…")) + '</span>';
+          esc(measured ? "measured" : "catalog") + '</span>'
+        : '<span class="model-empty">' + esc(upstreamModelsLoaded ? "unknown" : "loading") + '</span>';
       return '<span class="model-identity" data-source="' + source + '">' + value + '</span>';
     }
 
     function modelRows() {
-      const aliases = new Map(modelMappingsCache.map(m => [m.external.toLowerCase(), m]));
       const tiers = new Map(upstreamModelsCache.map(m => [m.id, m]));
-      const combine = (item, mapping) => {
-        const id = mapping?.external || item.id;
-        const target = item?.routeTarget || mapping?.target || (id.startsWith("quick-") ? id : "");
-        return { id, item, mapping, target, entry: tiers.get(target),
-          enabled: item?.enabled !== false && mapping?.enabled !== false };
-      };
-      const rows = modelsCatalogCache.map(item => {
-        const key = item.id.toLowerCase();
-        const mapping = aliases.get(key);
-        aliases.delete(key);
-        return combine(item, mapping);
+      return modelMappingsCache.map(mapping => {
+        const item = modelsCatalogCache.find(candidate => candidate.id.toLowerCase() === mapping.target.toLowerCase());
+        const target = mapping.target;
+        return { id: mapping.external, item, mapping, target, entry: tiers.get(target),
+          enabled: mapping.enabled !== false && item?.enabled !== false };
       });
-      for (const mapping of aliases.values()) rows.push(combine(null, mapping));
-      return rows;
     }
 
     function renderUpstreamCatalogBlock() {
@@ -262,9 +224,10 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         ? tr("上游目录", "Fetched catalog") + (upstreamModelsFetchedAt ? " · " + fmtLocalDateTime(upstreamModelsFetchedAt) : "")
         : upstreamModelsSource === "builtin" ? tr("内置目录", "Built-in catalog") : "";
       body.innerHTML = pageRows("upstreamCatalogBody", upstreamModelsCache, renderUpstreamCatalogBlock).map(m => {
-        const observed = m.observedSource === "measured" && m.observedAt ? fmtLocalDateTime(m.observedAt) : "—";
+        const source = m.upstreamModel ? (m.observedSource === "measured" ? "measured" : "catalog") : "unknown";
+        const observed = m.observedSource === "measured" && m.observedAt ? fmtLocalDateTime(m.observedAt) : "";
         return '<tr><td>' + tierMarkup(m.id) + '</td><td>' + modelIdentity(m) +
-          '</td><td class="model-date">' + esc(observed) + '</td><td class="num-col mono">' +
+          '</td><td class="model-date" title="' + esc(observed) + '">' + esc(source) + '</td><td class="num-col mono">' +
           (m.contextWindow == null ? "—" : fmt(m.contextWindow)) + '</td></tr>';
       }).join("") || '<tr><td colspan="4" class="model-empty">' +
         esc(upstreamModelsLoaded ? tr("暂无上游模型数据。", "No upstream models available.") : tr("正在加载上游模型目录...", "Loading upstream models...")) + '</td></tr>';
@@ -272,18 +235,20 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
 
     function renderUnifiedModelRows(rows) {
       $("addMappingBtn").disabled = !modelMappingsLoaded;
-      $("modelsManageBody").innerHTML = rows.map(({ id, item, target, enabled, entry }) => {
+      $("modelsManageBody").innerHTML = rows.map(({ id, item, mapping, target, enabled, entry }) => {
         const safeId = esc(id);
-        const select = item ? '<input type="checkbox" data-change="toggleModelSelect" data-arg="' + safeId +
-          '" aria-label="' + safeId + '"' + (selectedModelIds.has(id) ? " checked" : "") + ' />' : "";
+        const select = '<input type="checkbox" data-change="toggleModelSelect" data-arg="' + safeId +
+          '" aria-label="' + safeId + '"' + (selectedModelIds.has(id) ? " checked" : "") + ' />';
         const status = enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled");
         return '<tr><td>' + select + '</td>' +
-          '<td><button type="button" class="public-model-id mono" data-click="copyChipText" data-pass="1" data-copy="' +
-          safeId + '" title="' + esc(tr("复制模型 ID", "Copy model ID")) + '">' + safeId + '</button></td>' +
-          '<td><span class="model-status' + (enabled ? ' enabled' : '') + '">' + esc(status) + '</span></td>' +
+          '<td><span class="public-model-id mono">' + safeId + '</span></td>' +
+          '<td><button type="button" class="model-status' + (enabled ? ' enabled' : '') + '" data-click="toggleModelRow" data-pass="1" data-id="' + safeId + '" data-enabled="' + String(enabled) + '">' + esc(status) + '</button></td>' +
           '<td>' + tierMarkup(target) + '</td><td>' + modelIdentity(entry) + '</td>' +
-          '<td class="num-col"><button type="button" data-click="editModelMapping" data-arg="' + safeId +
-          '" class="btn-xs"' + (modelMappingsLoaded ? "" : " disabled") + '>' + esc(tr("编辑", "Edit")) + '</button></td></tr>';
+          '<td class="ops-cell"><span class="ops-stack">' +
+          '<button type="button" data-click="editModelMapping" data-arg="' + safeId +
+          '" class="btn-xs"' + (modelMappingsLoaded ? "" : " disabled") + '>' + esc(tr("编辑", "Edit")) + '</button>' +
+          '<button type="button" data-click="deleteModelMapping" data-arg="' + safeId + '" class="btn-xs btn-danger">' + esc(tr("删除", "Delete")) + '</button>' +
+          '</span></td></tr>';
       }).join("") || '<tr><td colspan="6" class="model-empty">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
     }
 
@@ -307,9 +272,9 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       const dialog = $("modelMappingDialog");
       $("mappingTitle").textContent = row ? tr("编辑模型映射", "Edit mapping") : tr("新增对外模型", "Add public model");
       $("mappingExternal").value = id || "";
-      $("mappingExternal").readOnly = Boolean(row && row.mapping?.source !== "user");
+      $("mappingExternal").readOnly = false;
       $("mappingEnabled").checked = row?.mapping?.enabled !== false;
-      $("mappingRemove").hidden = row?.mapping?.source !== "user";
+      $("mappingRemove").hidden = !row;
       $("mappingError").hidden = true;
       const selected = row?.target || "";
       const choices = new Set(upstreamModelsCache.map(m => m.id).filter(id => id && id !== "quick-advanced"));
@@ -345,11 +310,11 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         error.hidden = false;
         return;
       }
-      const mappings = modelMappingsCache.filter(m => m.source === "user" && m !== original)
+      const originalId = original?.external?.toLowerCase();
+      const mappings = modelMappingsCache.filter(m => m.external.toLowerCase() !== originalId)
         .map(m => ({ external: m.external, target: m.target, noCache: Boolean(m.noCache), enabled: m.enabled !== false }));
       if (!remove) {
-        const savedTarget = original?.source === "user" && target === row.target ? original.target : target;
-        mappings.push({ external, target: savedTarget, noCache: Boolean(original?.noCache), enabled });
+        mappings.push({ external, target, noCache: Boolean(original?.noCache), enabled });
       }
       mappingSaving = true;
       const dialog = $("modelMappingDialog");
@@ -370,6 +335,42 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         buttons.forEach(b => b.disabled = false);
       }
     }
+
+    async function saveUserMappings(nextMappings, message) {
+      const response = await api("/v1/admin/model-mappings", {
+        method: "POST",
+        body: JSON.stringify({ mappings: nextMappings }),
+      });
+      applyModelMappings(response);
+      await loadModelsCatalog();
+      if (message) notify(message);
+    }
+
+    window.toggleModelRow = async (el) => {
+      const id = el.getAttribute("data-id") || "";
+      const row = modelRows().find(item => item.id === id);
+      if (!row) return;
+      const enabled = el.getAttribute("data-enabled") !== "true";
+      try {
+        const mappings = modelMappingsCache.map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: item.external === id ? enabled : item.enabled !== false }));
+        await saveUserMappings(mappings, enabled ? tr("映射已启用", "Mapping enabled") : tr("映射已禁用", "Mapping disabled"));
+      } catch (e) { notify(e.message, true); }
+    };
+
+    window.deleteModelMapping = async (id) => {
+      const row = modelRows().find(item => item.id === id);
+      if (!row) return;
+      const ok = await uiConfirm({
+        title: tr("删除模型映射", "Delete model mapping"),
+        desc: tr("删除后客户端将无法使用这个对外模型 ID。", "Clients will no longer be able to use this public model ID."),
+        okText: tr("删除", "Delete"), danger: true,
+      });
+      if (!ok) return;
+      try {
+        await saveUserMappings(modelMappingsCache.filter(item => item.external !== id)
+          .map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: item.enabled !== false })), tr("映射已删除", "Mapping deleted"));
+      } catch (e) { notify(e.message, true); }
+    };
 
     async function loadUpstreamModels(force) {
       var btn = $("refreshUpstreamBtn");
@@ -501,16 +502,67 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         dialog.close();
         const ok = await uiConfirm({
           title: tr("删除映射", "Delete mapping"),
-          desc: tr("删除该映射后，同名内置模型将恢复默认路由。", "Any built-in model with this ID will revert to its default route.") + " " + editingModel.id,
+          desc: tr("删除后将从对外模型列表移除这个模型。", "This removes the model from the public model list.") + " " + editingModel.id,
           okText: tr("删除", "Delete"), danger: true,
         });
         dialog.showModal();
         if (ok) await saveMapping(true);
       };
+      $("resetModelsBtn").onclick = async () => {
+        const ok = await uiConfirm({
+          title: tr("恢复初始模型配置", "Restore initial model configuration"),
+          desc: tr("当前模型列表会被五条初始配置替换。", "The current model list will be replaced by the five initial mappings."),
+          okText: tr("恢复", "Restore"), danger: true,
+        });
+        if (!ok) return;
+        try {
+          const response = await api("/v1/admin/model-mappings", { method: "POST", body: JSON.stringify({ action: "reset" }) });
+          applyModelMappings(response);
+          await loadModelsCatalog();
+          selectedModelIds.clear();
+          notify(tr("已恢复初始模型配置", "Initial model configuration restored"));
+        } catch (e) { notify(e.message, true); }
+      };
       $("refreshUpstreamBtn").onclick = () => void loadUpstreamModels(true);
       $("refreshModelsBtn").onclick = () => void Promise.all([loadModelsCatalog(true), loadModelMappings(), loadUpstreamModels()]);
+
+      const selectedRows = () => modelRows().filter(row => selectedModelIds.has(row.id));
+      const saveSelectedState = async (enabled) => {
+        const rows = selectedRows();
+        if (!rows.length) {
+          notify(tr("请先勾选模型。", "Select at least one model first."), true);
+          return;
+        }
+        const ids = new Set(rows.map(row => row.id));
+        await saveUserMappings(modelMappingsCache.map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: ids.has(item.external) ? enabled : item.enabled !== false })));
+        await loadModelMappings();
+        renderModelsTable();
+      };
+      $("batchEnableBtn").onclick = async () => {
+        const ok = await uiConfirm({ title: tr("批量启用模型", "Enable selected models"), desc: tr("确认启用已选模型？", "Enable the selected models?"), okText: tr("启用", "Enable") });
+        if (ok) try { await saveSelectedState(true); notify(tr("已启用所选模型", "Selected models enabled")); } catch (e) { notify(e.message, true); }
+      };
+      $("batchDisableBtn").onclick = async () => {
+        const ok = await uiConfirm({ title: tr("批量禁用模型", "Disable selected models"), desc: tr("确认禁用已选模型？", "Disable the selected models?"), okText: tr("禁用", "Disable"), danger: true });
+        if (ok) try { await saveSelectedState(false); notify(tr("已禁用所选模型", "Selected models disabled")); } catch (e) { notify(e.message, true); }
+      };
+      $("batchDeleteBtn").onclick = async () => {
+        const rows = selectedRows();
+        if (!rows.length) return notify(tr("请先勾选模型。", "Select at least one model first."), true);
+        const ok = await uiConfirm({ title: tr("批量删除映射", "Delete selected mappings"), desc: tr("确认删除已选模型？", "Delete the selected models?"), okText: tr("删除", "Delete"), danger: true });
+        if (!ok) return;
+        try {
+          const ids = new Set(rows.map(row => row.id));
+          await saveUserMappings(modelMappingsCache.filter(item => !ids.has(item.external))
+            .map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: item.enabled !== false })), tr("已删除所选映射", "Selected mappings deleted"));
+          for (const id of ids) selectedModelIds.delete(id);
+          renderModelsTable();
+        } catch (e) { notify(e.message, true); }
+      };
       renderUpstreamCatalogBlock();
       ensureOverviewCostCard();
+      void loadModelMappings();
+      void loadUpstreamModels();
       if ($("appShell") && $("appShell").style.display === "grid") void loadUsageCost();
     }
     injectDashboardExtras();
