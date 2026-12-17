@@ -60,7 +60,7 @@ export const DASHBOARD_MARKUP = `
           </button>
           <button class="nav-item" data-tab="models">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            模型权限管理
+            模型与映射
             <span class="nav-count mono" id="navModelCount">—</span>
           </button>
           <button class="nav-item" data-tab="routing">
@@ -623,41 +623,13 @@ export const DASHBOARD_MARKUP = `
                     <th>对外状态</th>
                     <th>模型 ID</th>
                     <th>显示名称</th>
-                    <th>模型定位</th>
-                    <th>支持调节参数</th>
                     <th class="num-col">今日用量</th>
                   </tr>
                 </thead>
                 <tbody id="modelsManageBody">
-                  <tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:24px;">点击左侧菜单自动加载实时模型目录...</td></tr>
+                  <tr><td colspan="5" style="text-align:center;color:var(--fg-muted);padding:24px;">点击左侧菜单自动加载实时模型目录...</td></tr>
                 </tbody>
               </table>
-            </div>
-          </div>
-
-          <div class="panel-box adv-collapse-box" id="modelAliasesBox" style="margin-top:16px;">
-            <button type="button" class="adv-collapse-hdr" id="modelAliasesToggleBtn" aria-expanded="false" aria-controls="modelAliasesBody">
-              <span class="adv-collapse-left">
-                <svg class="adv-collapse-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>
-                <span class="adv-collapse-title">内置模型别名映射参考</span>
-                <span class="adv-collapse-count" id="modelAliasesCount">4 组</span>
-              </span>
-              <span class="adv-collapse-summary" id="modelAliasesSummary">直接传 Claude / Codex 官方模型名自动映射 · 均受白名单与禁用规则管控</span>
-            </button>
-            <div class="adv-collapse-body" id="modelAliasesBody">
-              <div class="table-wrap">
-                <table class="alias-table">
-                  <thead>
-                    <tr>
-                      <th>目标规范模型</th>
-                      <th>内置兼容别名（可直接填写）</th>
-                      <th>规则说明</th>
-                    </tr>
-                  </thead>
-                  <tbody id="modelAliasesBodyRows"></tbody>
-                </table>
-              </div>
-              <div class="alias-ref-foot" id="modelAliasesFoot"></div>
             </div>
           </div>
         </div>

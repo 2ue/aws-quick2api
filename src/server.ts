@@ -81,6 +81,7 @@ import { LimitQuotaProbe } from "./services/limit-quota-probe.js";
 import { RequestTraceLogger, type RequestProtocolTag } from "./services/request-logger.js";
 import { EXIT_CODE_SELF_UPDATE_RESTART } from "./services/self-updater.js";
 import { readPackageVersion } from "./services/update-checker.js";
+import { getActiveModelMappingStore } from "./services/model-mapping-store.js";
 import { UsageLedger } from "./services/usage-ledger.js";
 import { UsageTracker } from "./services/usage-tracker.js";
 import { redactSecrets } from "./utils/hash.js";
@@ -689,6 +690,21 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           if (!projected || seenPublicIds.has(projected.id)) continue;
           seenPublicIds.add(projected.id);
           publicModels.push(projected);
+        }
+        // Operator-defined mappings are public models in their own right: without this an added
+        // mapping would route traffic but never show up in the client catalog or model permissions.
+        const mappingStore = getActiveModelMappingStore();
+        for (const mapping of mappingStore?.enabledUserExternals() ?? []) {
+          const projected = publicModelId(mapping.external);
+          if (!projected || seenPublicIds.has(projected)) continue;
+          seenPublicIds.add(projected);
+          const template = publicModels[0];
+          publicModels.push({
+            ...(template ?? { object: "model", owned_by: "aws-quick" }),
+            id: projected,
+            created: template?.created ?? 0,
+            display_name: projected
+          } as (typeof publicModels)[number]);
         }
         const modelCorsHeaders = { "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS };
         if (isAnthropicCaller(req)) {

@@ -955,6 +955,8 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     table.upstream-table th:nth-child(3) { width: 30%; }
     table.upstream-table th:nth-child(4) { width: 16%; }
     table.mapping-table { width: 100%; table-layout: fixed; }
+    table.mapping-table td, table.mapping-table th { overflow: hidden; text-overflow: ellipsis; }
+    table.mapping-table select { width: 100%; }
     .ck-name-wrap {
       display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; max-width: 100%;
     }

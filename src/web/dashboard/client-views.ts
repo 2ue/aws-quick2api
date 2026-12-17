@@ -556,81 +556,31 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           '<td><input type="checkbox" ' + checked + ' data-change="toggleModelSelect" data-arg="' + esc(m.id) + '" /></td>' +
           '<td><label class="switch"><input type="checkbox" ' + (m.enabled ? 'checked' : '') + ' data-change="toggleSingleModel" data-arg="' + esc(m.id) + '" /><span class="slider"></span></label></td>' +
           '<td><span class="mono copy-chip" style="font-weight:500;padding:2px 5px;margin-left:-5px;" data-click="copyChipText" data-pass="1" data-copy="' + esc(m.id) + '" title="' + esc(tr("点击复制模型 ID", "Click to copy model ID")) + '">' + esc(m.id) + '</span></td>' +
-          '<td>' + esc(m.displayName) + '</td>' +
-          '<td style="color:var(--fg-muted);font-size:12px;">' + esc(modelRoleLabel(m.id)) + '</td>' +
-          '<td>' + paramsHtml + '</td>' +
+          '<td title="' + esc((m.parameters || []).join(", ")) + '">' + esc(m.displayName) + '</td>' +
           '<td class="num-col">' + usageHtml + '</td>' +
         '</tr>';
-      }).join("") : '<tr><td colspan="7" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
-      renderModelAliasesRef();
+      }).join("") : '<tr><td colspan="5" style="text-align:center;color:var(--fg-muted);padding:24px;">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
     }
 
-    function renderModelAliasesRef() {
-      const tbody = $("modelAliasesBodyRows");
-      if (!tbody) return;
-      const hasOpus55 = modelsCatalogCache.some((m) => m.id === "quick-opus55");
-      const rows = [
-        {
-          target: "quick-fast",
-          aliases: ["claude-haiku-4-5", "claude-haiku-5-5", "codex-mini", "gpt-luna"],
-          note: tr("含 haiku / fast / codex-mini 关键词自动命中", "Matches haiku / fast / codex-mini aliases")
-        },
-        {
-          target: "quick-balanced",
-          aliases: ["claude-sonnet-4-6", "claude-sonnet-5-5", "auto", "default", "gpt-terra"],
-          note: tr("默认主力；带 -think 后缀映射至 quick-balanced-think", "Default primary; -think variants route to quick-balanced-think")
-        },
-        {
-          target: "quick-smart",
-          aliases: hasOpus55
-            ? ["claude-opus-4-6", "claude-fable-5-2", "gpt-5.3-codex", "codex-latest", "gpt-sol"]
-            : ["claude-opus-4-6", "claude-opus-5-5", "claude-opus-5.5", "claude-fable-5-2", "gpt-5.3-codex", "codex-latest"],
-          note: hasOpus55
-            ? tr("通用 Opus / Codex 别名；带 -think 映至 quick-smart-think", "General Opus / Codex aliases; -think routes to quick-smart-think")
-            : tr("所有 Opus / Codex 别名；带 -think 映至 quick-smart-think", "All Opus / Codex aliases; -think routes to quick-smart-think")
-        },
-        {
-          target: "quick-advanced",
-          aliases: ["quick-advanced", "gpt-max"],
-          note: tr("含 advanced / gpt-max 关键词（需订阅权限）", "Matches advanced / gpt-max (requires tier access)")
-        }
-      ];
-      if (hasOpus55) {
-        rows.push({
-          target: "quick-opus55",
-          aliases: ["claude-opus-5-5", "claude-opus-5.5", "us.anthropic.claude-opus-5-5", "quick-opus55-think"],
-          note: tr("任务通道开启时直通；关闭后自动回落 quick-smart", "Direct while task lane is ON; falls back to quick-smart when OFF")
-        });
-      }
-      if ($("modelAliasesCount")) {
-        $("modelAliasesCount").textContent = tr(rows.length + " 组", rows.length + " groups");
-      }
-      if ($("modelAliasesSummary")) {
-        $("modelAliasesSummary").textContent = tr(
-          "直接传 Claude / Codex 官方模型名自动映射 · 均受白名单与禁用规则管控",
-          "Pass Claude / Codex model IDs directly · enforced by allowlists & disables"
-        );
-      }
-      tbody.innerHTML = rows.map((r) => (
-        '<tr>' +
-          '<td class="mono" style="font-weight:500;">' + esc(r.target) + '</td>' +
-          '<td><div class="alias-chips">' + r.aliases.map((a) => '<span class="alias-chip copy-chip" data-click="copyChipText" data-pass="1" data-copy="' + esc(a) + '" title="' + esc(tr("点击复制别名", "Click to copy alias")) + '">' + esc(a) + '</span>').join("") + '</div></td>' +
-          '<td style="color:var(--fg-muted);font-size:12px;">' + esc(r.note) + '</td>' +
-        '</tr>'
-      )).join("");
-      if ($("modelAliasesFoot")) {
-        $("modelAliasesFoot").innerHTML = tr(
-          '支持前缀剥离（如 <code>quick/</code>）与思考强度后缀（<code>-low</code> / <code>-medium</code> / <code>-high</code> / <code>-max</code> / <code>-thinking</code> / <code>[effort=...]</code>）；所有别名均严格受上方启停开关与子密钥白名单管控。',
-          'Supports provider prefixes (e.g. <code>quick/</code>) and effort suffixes (<code>-low</code> / <code>-medium</code> / <code>-high</code> / <code>-max</code> / <code>-thinking</code> / <code>[effort=...]</code>); all aliases obey the toggles above and sub-key allowlists.'
-        );
-      }
+    /** Public (client-visible) model ids currently routed to a tier, from the live mapping table. */
+    function publicNamesForTier(tierId) {
+      var mappings = typeof modelMappingsCache !== "undefined" && Array.isArray(modelMappingsCache) ? modelMappingsCache : [];
+      var names = mappings
+        .filter(function (m) { return m && m.target === tierId && m.enabled !== false && m.external; })
+        .map(function (m) { return m.external; });
+      if (!names.length) return '<span style="color:var(--fg-faint);">—</span>';
+      return names.map(function (n) {
+        return '<span class="mono copy-chip" style="font-size:11.5px;padding:1px 5px;margin-right:4px;" data-click="copyChipText" data-pass="1" title="' + esc(n) + '">' + esc(n) + '</span>';
+      }).join("");
     }
-    if ($("modelAliasesToggleBtn") && $("modelAliasesBox")) {
-      $("modelAliasesToggleBtn").onclick = () => {
-        const isOpen = $("modelAliasesBox").classList.toggle("open");
-        $("modelAliasesToggleBtn").setAttribute("aria-expanded", isOpen ? "true" : "false");
-      };
+
+    /** Bedrock model id observed for a tier, served by the upstream catalog loaded by the extras block. */
+    function bedrockModelFor(tierId) {
+      var catalog = typeof upstreamModelsCache !== "undefined" && Array.isArray(upstreamModelsCache) ? upstreamModelsCache : [];
+      var hit = catalog.find(function (m) { return m && m.id === tierId; });
+      return (hit && hit.upstreamModel) || "—";
     }
+
 
     function syncPgModelOptions() {
       const pgSel = $("pgModel");

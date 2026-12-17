@@ -503,12 +503,16 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       }
     }
 
-    // Delegated so nav entries injected later (extras panes) work without rebinding.
+    const bindNavEntry = (btn) => {
+      btn.onclick = () => switchTab(btn.getAttribute("data-tab"));
+    };
+    document.querySelectorAll(".nav-item").forEach(bindNavEntry);
+    // Delegated too, so nav entries injected later (extras panes) are clickable without rebinding.
     document.addEventListener("click", (ev) => {
       const btn = ev.target && ev.target.closest ? ev.target.closest(".nav-item") : null;
       if (!btn) return;
       const tab = btn.getAttribute("data-tab");
-      if (tab) switchTab(tab);
+      if (tab && btn.onclick === null) switchTab(tab);
     });
 
     window.jumpToAccountLogs = (slotId) => {

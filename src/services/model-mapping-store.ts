@@ -11,11 +11,18 @@ export interface ModelMapping {
   external: string;
   target: string;
   noCache: boolean;
+  /** A disabled mapping stays in the table but is not advertised by `/v1/models`. */
+  enabled?: boolean;
+}
+
+/** One row of the merged console table: builtin baseline plus operator overrides. */
+export interface ModelMappingRow extends ModelMapping {
+  source: ModelMappingSource;
 }
 
 /** Response contract of `GET|POST /v1/admin/model-mappings`. */
 export interface ModelMappingView {
-  mappings: ModelMapping[];
+  mappings: ModelMappingRow[];
   updatedAt: string;
 }
 
@@ -24,7 +31,7 @@ export type ModelMappingSource = "default" | "user";
 /** Persisted shape of `model-mappings.json` (only operator overrides are stored). */
 interface ModelMappingFile {
   v: 1;
-  mappings: Array<{ external: string; target: string; noCache?: boolean }>;
+  mappings: Array<{ external: string; target: string; noCache?: boolean; enabled?: boolean }>;
   updatedAt: string;
 }
 
@@ -88,6 +95,9 @@ function validateMapping(entry: unknown, accepted: readonly ModelMapping[]): Mod
   if (entry.noCache !== undefined && typeof entry.noCache !== "boolean") {
     throw new GatewayError("Model mapping noCache must be a boolean.", 400, "invalid_model_mapping", "noCache");
   }
+  if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
+    throw new GatewayError("Model mapping enabled must be a boolean.", 400, "invalid_model_mapping", "enabled");
+  }
   const key = external.toLowerCase();
   if (accepted.some((mapping) => mapping.external.toLowerCase() === key)) {
     throw new GatewayError(`Duplicate model mapping for '${external}'.`, 400, "invalid_model_mapping", "external");
@@ -96,7 +106,9 @@ function validateMapping(entry: unknown, accepted: readonly ModelMapping[]): Mod
   if (reason) {
     throw new GatewayError(`Invalid model mapping target '${target}': ${reason}.`, 400, "invalid_model_mapping", "target");
   }
-  return { external, target, noCache: entry.noCache === true };
+  return entry.enabled === false
+    ? { external, target, noCache: entry.noCache === true, enabled: false }
+    : { external, target, noCache: entry.noCache === true };
 }
 
 /**
@@ -132,7 +144,17 @@ export class ModelMappingStore {
 
   /** Merged view advertised to the console: builtin baseline plus operator overrides. */
   view(): ModelMappingView {
-    return { mappings: this.mergedMappings.map((mapping) => ({ ...mapping })), updatedAt: this.updatedAtValue };
+    const rows: ModelMappingRow[] = this.mergedMappings.map((mapping) => ({
+      ...mapping,
+      enabled: mapping.enabled !== false,
+      source: this.userIndex.has(mapping.external.toLowerCase()) ? "user" : "default"
+    }));
+    return { mappings: rows, updatedAt: this.updatedAtValue };
+  }
+
+  /** Enabled operator-defined externals, for the client-facing catalog. */
+  enabledUserExternals(): ModelMapping[] {
+    return this.userMappings.filter((mapping) => mapping.enabled !== false).map((mapping) => ({ ...mapping }));
   }
 
   lookup(external: string): { mapping: ModelMapping; source: ModelMappingSource } | undefined {
@@ -190,7 +212,12 @@ export class ModelMappingStore {
     if (!this.filePath) return;
     const payload: ModelMappingFile = {
       v: 1,
-      mappings: mappings.map(({ external, target, noCache }) => ({ external, target, noCache })),
+      mappings: mappings.map(({ external, target, noCache, enabled }) => ({
+        external,
+        target,
+        noCache,
+        ...(enabled === false ? { enabled: false } : {})
+      })),
       updatedAt,
     };
     const tmp = `${this.filePath}.${process.pid}.tmp`;

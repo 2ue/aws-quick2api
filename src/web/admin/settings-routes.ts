@@ -5,6 +5,7 @@ import {
 } from "../../aws-quick/scheduled-anchor.js";
 import { DEFAULT_CODING_AGENT_INSTRUCTIONS } from "../../core/engine.js";
 import { persistThinkingDisplayToEnvFile } from "../../core/config.js";
+import { getActiveModelMappingStore } from "../../services/model-mapping-store.js";
 import type { PoolRoutingSettings } from "../../core/key-pool.js";
 import { buildOutOfBandContextPrompt } from "../../core/media-utils.js";
 import {
@@ -460,8 +461,23 @@ export async function tryHandleAdminSettingsRoutes(
       await listLiveModels(catalogKey, ctx.modelListFetcher, { taskLaneEnabled }),
       taskLaneEnabled
     );
+    const adminModels = filterTaskLaneModels(modelAccess.buildAdminCatalog(live), taskLaneEnabled);
+    // Operator mappings are real public models: list them here so adding a mapping immediately
+    // shows up in the permission table (and can be switched off) without a separate page.
+    const mappingStore = getActiveModelMappingStore();
+    for (const mapping of mappingStore?.enabledUserExternals() ?? []) {
+      if (adminModels.some((entry) => entry.id === mapping.external)) continue;
+      adminModels.push({
+        id: mapping.external,
+        displayName: mapping.external,
+        enabled: true,
+        pool: "auto",
+        parameters: [],
+        parameterSpecs: []
+      } as (typeof adminModels)[number]);
+    }
     sendJson(res, 200, {
-      models: filterTaskLaneModels(modelAccess.buildAdminCatalog(live), taskLaneEnabled),
+      models: adminModels,
       disabledModels: modelAccess.disabledSnapshot()
     });
     return true;
