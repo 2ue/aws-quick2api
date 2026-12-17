@@ -2,6 +2,8 @@ import type http from "node:http";
 import { GatewayError } from "../../core/types.js";
 import {
   currentUpstreamModelSnapshot,
+  mergeObservationsIntoPayload,
+  observeTierModels,
   refreshUpstreamModelCatalog,
   toUpstreamModelPayload,
 } from "../../services/upstream-model-catalog.js";
@@ -28,7 +30,11 @@ export async function tryHandleAdminUpstreamModelRoutes(
       throw new GatewayError("Method not allowed.", 405, "method_not_allowed");
     }
     const snapshot = currentUpstreamModelSnapshot(ctx.config.dataDir);
-    ctx.sendJson(res, 200, toUpstreamModelPayload(snapshot), {
+    const payload = mergeObservationsIntoPayload(
+      toUpstreamModelPayload(snapshot),
+      observeTierModels(ctx.traceLogger?.listSummaries?.(300) ?? []),
+    );
+    ctx.sendJson(res, 200, payload, {
       extraHeaders: { "Cache-Control": "no-store" },
     });
     return true;
@@ -47,9 +53,17 @@ export async function tryHandleAdminUpstreamModelRoutes(
         `[admin] upstream model refresh fell back to the builtin catalog after ${result.attempts} attempt(s): ${result.error ?? "unknown error"}`,
       );
     }
-    ctx.sendJson(res, 200, toUpstreamModelPayload(result.snapshot), {
-      extraHeaders: { "Cache-Control": "no-store" },
-    });
+    ctx.sendJson(
+      res,
+      200,
+      mergeObservationsIntoPayload(
+        toUpstreamModelPayload(result.snapshot),
+        observeTierModels(ctx.traceLogger?.listSummaries?.(300) ?? []),
+      ),
+      {
+        extraHeaders: { "Cache-Control": "no-store" }
+      }
+    );
     return true;
   }
 

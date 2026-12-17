@@ -58,6 +58,10 @@ export interface UpstreamModelPayload {
     contextWindow?: number;
     upstreamModel?: string;
     priced?: boolean;
+    /** measured = seen in real `turn_usage`; catalog = hand-maintained fallback. */
+    observedSource?: "measured" | "catalog";
+    observedRequests?: number;
+    observedAt?: string;
   }>;
   source: "fetched" | "builtin";
   fetchedAt: string;
@@ -143,6 +147,86 @@ function buildBuiltinUpstreamModels(): UpstreamModelEntry[] {
     }
   }
   return entries;
+}
+
+
+/**
+ * Live evidence of which Bedrock model each tier really executes, aggregated from recent request
+ * traces. The static `observed` values are hand-maintained and can drift — this map is what the
+ * gateway has actually seen upstream return, so the console prefers it.
+ */
+export interface TierModelObservation {
+  upstreamModel: string;
+  requests: number;
+  lastSeenAt: string;
+}
+
+export interface ObservableView {
+  agentMode?: string;
+  canonicalModel?: string;
+  hasThinking?: boolean;
+  metrics?: { resolvedModel?: string };
+  startedAt?: string;
+}
+
+/** Maps a routable tier id onto the trace dimensions that identify it. */
+function tierOf(entry: ObservableView): string | null {
+  const mode = String(entry.agentMode || "").trim().toLowerCase();
+  const canonical = String(entry.canonicalModel || "").trim().toLowerCase();
+  if (canonical === "quick-opus55" || canonical === "quick-opus55-think") {
+    return entry.hasThinking ? "quick-opus55-think" : "quick-opus55";
+  }
+  if (mode === "fast") return "quick-fast";
+  if (mode === "balanced") return entry.hasThinking ? "quick-balanced-think" : "quick-balanced";
+  if (mode === "smart") return entry.hasThinking ? "quick-smart-think" : "quick-smart";
+  if (mode === "advanced") return "quick-advanced";
+  return null;
+}
+
+/** Aggregates `tier -> most frequently observed upstream model` from recent traces. */
+export function observeTierModels(traces: readonly ObservableView[]): Record<string, TierModelObservation> {
+  const tally = new Map<string, Map<string, { requests: number; lastSeenAt: string }>>();
+  for (const trace of traces) {
+    const model = trace.metrics?.resolvedModel?.trim();
+    const tier = tierOf(trace);
+    if (!model || !tier) continue;
+    let byModel = tally.get(tier);
+    if (!byModel) tally.set(tier, (byModel = new Map()));
+    const current = byModel.get(model);
+    const seenAt = trace.startedAt || "";
+    if (current) {
+      current.requests += 1;
+      if (seenAt > current.lastSeenAt) current.lastSeenAt = seenAt;
+    } else {
+      byModel.set(model, { requests: 1, lastSeenAt: seenAt });
+    }
+  }
+  const out: Record<string, TierModelObservation> = {};
+  for (const [tier, byModel] of tally) {
+    const winner = [...byModel.entries()].sort((a, b) => b[1].requests - a[1].requests)[0];
+    if (!winner) continue;
+    out[tier] = { upstreamModel: winner[0], requests: winner[1].requests, lastSeenAt: winner[1].lastSeenAt };
+  }
+  return out;
+}
+
+/** Overlays live observations on a payload, keeping the static value only as a labelled fallback. */
+export function mergeObservationsIntoPayload<T extends { models: UpstreamModelPayload["models"] }>(
+  payload: T,
+  observations: Record<string, TierModelObservation>,
+): T {
+  return {
+    ...payload,
+    models: payload.models.map((model) => {
+      const seen = observations[model.id];
+      if (seen) {
+        return { ...model, upstreamModel: seen.upstreamModel, observedSource: "measured" as const, observedRequests: seen.requests, observedAt: seen.lastSeenAt };
+      }
+      return model.upstreamModel
+        ? { ...model, observedSource: "catalog" as const }
+        : model;
+    })
+  };
 }
 
 /** Static fallback catalog, distilled from `model-config.ts` and priced against `model-prices.json`. */

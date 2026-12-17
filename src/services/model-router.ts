@@ -99,6 +99,8 @@ function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { h
   ensureActiveModelMappingStore();
   const lookup = activeModelMappingLookup(baseId);
   if (!lookup) return undefined;
+  // A disabled mapping must be unreachable: it stays in the table for bookkeeping but routes nothing.
+  if (lookup.mapping.enabled === false) return undefined;
   // The experimental task lane owns the bare Opus 5.5 aliases, so the builtin baseline defers to
   // its conditional redirect. An operator mapping for the same id is explicit and wins.
   if (lookup.source === "default" && opts?.taskLaneEnabled && OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId)) return undefined;
