@@ -53,9 +53,9 @@ function fakeContext(input: {
 }
 
 describe("builtin upstream model catalog", () => {
-  it("lists the Quick tiers with labels and context windows, excluding the advanced mode flag", () => {
+  it("lists every Quick tier with de-branded labels and context windows, including advanced and thinking variants", () => {
     const ids = BUILTIN_UPSTREAM_MODELS.map((m) => m.id);
-    assert.deepEqual(ids, ["quick-fast", "quick-balanced", "quick-smart", "quick-opus55"]);
+    assert.deepEqual(ids, ["quick-fast", "quick-balanced", "quick-balanced-think", "quick-smart", "quick-smart-think", "quick-opus55", "quick-opus55-think", "quick-advanced"]);
     for (const model of BUILTIN_UPSTREAM_MODELS) {
       assert.match(model.id, /^quick-[a-z0-9-]+$/);
       assert.ok(model.label.length > 0);
@@ -246,7 +246,7 @@ describe("upstream model refresh", () => {
       assert.equal(result.cached, false);
       assert.equal(result.attempts, 1);
       assert.match(result.error ?? "", /upstream unreachable/);
-      assert.deepEqual(result.snapshot.models.map((m) => m.id), ["quick-fast", "quick-balanced", "quick-smart", "quick-opus55"]);
+      assert.deepEqual(result.snapshot.models.map((m) => m.id), ["quick-fast", "quick-balanced", "quick-balanced-think", "quick-smart", "quick-smart-think", "quick-opus55", "quick-opus55-think", "quick-advanced"]);
       assert.deepEqual(readUpstreamModelCache(dir), previous);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -291,7 +291,12 @@ describe("admin upstream model routes", () => {
       const payload = first.captured.payload as { source: string; models: unknown[]; fetchedAt: string };
       assert.equal(payload.source, "builtin");
       assert.ok(Number.isFinite(Date.parse(payload.fetchedAt)));
-      assert.equal(payload.models.length, 4);
+      // Every routable tier is advertised: base tiers, thinking variants, the task lane and advanced.
+      assert.equal(payload.models.length, 8);
+      const ids = (payload.models as Array<{ id: string }>).map((m) => m.id);
+      for (const id of ["quick-fast", "quick-balanced", "quick-balanced-think", "quick-smart", "quick-smart-think", "quick-opus55", "quick-advanced"]) {
+        assert.ok(ids.includes(id), `catalog must advertise ${id}`);
+      }
       assert.ok(!JSON.stringify(payload).includes("wsHost"));
 
       const snapshot = {

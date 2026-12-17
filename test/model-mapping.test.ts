@@ -100,8 +100,8 @@ describe("configurable model mappings", () => {
     const reloaded = new ModelMappingStore({ filePath });
     const persisted = reloaded.view().mappings.filter((mapping) => ["claude-opus-5-5", "gpt-5"].includes(mapping.external));
     assert.deepEqual(persisted, [
-      { external: "claude-opus-5-5", target: "quick-opus55", noCache: true },
-      { external: "gpt-5", target: "quick-fast", noCache: false },
+      { external: "claude-opus-5-5", target: "quick-opus55", noCache: true, enabled: true, source: "user" },
+      { external: "gpt-5", target: "quick-fast", noCache: false, enabled: true, source: "user" },
     ]);
     assert.equal(reloaded.view().updatedAt, raw.updatedAt);
 
@@ -186,6 +186,8 @@ describe("configurable model mappings", () => {
         external: "claude-opus-5-5",
         target: "quick-opus55",
         noCache: false,
+        enabled: true,
+        source: "user",
       });
       // Hot effect: the same process resolves through the new table immediately.
       assert.equal(resolveModelRoute("claude-opus-5-5").quickId, "quick-opus55");

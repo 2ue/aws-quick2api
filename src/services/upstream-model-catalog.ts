@@ -137,7 +137,10 @@ function buildBuiltinUpstreamModels(): UpstreamModelEntry[] {
     const id = definition.quickId;
     const observed = definition.observed?.trim() || undefined;
     push(id, catalogLabel(definition.id, definition.name), observed);
-    if (definition.mode === "balanced" || definition.mode === "smart") push(`${id}-think`, `${definition.name} (Thinking)`, observed);
+    if (definition.mode === "balanced" || definition.mode === "smart") {
+      const base = definition.name.replace(/\s+via\s+Quick$/i, "").trim();
+      push(`${id}-think`, `${base} (Thinking)`, observed);
+    }
   }
   return entries;
 }
