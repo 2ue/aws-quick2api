@@ -44,11 +44,10 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       "来源：已拉取": "Source: fetched",
       "来源：内置": "Source: builtin",
       "拉取于 ": "Fetched ",
-      "无缓存路由（请求级开关）": "No-Cache Routing (Per-Request)",
-      "单次请求跳过账号粘性与上游会话缓存，直接新建上游会话；以下两种写法等价，任选其一。": "A single request skips account affinity and upstream session caching and opens a fresh upstream session. The two forms below are equivalent; use either one.",
-      "请求头写法：": "Header form:",
-      "模型名后缀写法：": "Model suffix form:",
-      "模型名后缀仅作用于当次请求；对外模型 id 仍限定在 claude-* 空间。": "The suffix applies to that request only; public model IDs remain restricted to the claude-* namespace.",
+      "无缓存路由（按路径）": "No-Cache Routing (By Path)",
+      "无缓存由请求路径决定，与模型配置无关：把 /v1 换成 /nocache/v1 即可让该次请求跳过账号粘性与上游会话缓存，直接新建上游会话。": "Cache bypass is decided by the request path, not by model settings: swap /v1 for /nocache/v1 and that one request skips account affinity and the cached upstream session.",
+      "路径写法：": "Path form:",
+      "可选快捷方式（效果相同）：": "Optional shortcuts (same effect):",
       "按调用方模型（客户端请求的 model）与公开单价估算。": "Estimated from the requested (client) model and public rates.",
       "区间内暂无模型用量": "No model usage in range",
       "区间内暂无账号用量数据": "No account usage in range",
@@ -247,7 +246,6 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
           '<td class="ops-cell"><span class="ops-stack">' +
           '<button type="button" data-click="editModelMapping" data-arg="' + safeId +
           '" class="btn-xs"' + (modelMappingsLoaded ? "" : " disabled") + '>' + esc(tr("编辑", "Edit")) + '</button>' +
-          '<button type="button" data-click="deleteModelMapping" data-arg="' + safeId + '" class="btn-xs btn-danger">' + esc(tr("删除", "Delete")) + '</button>' +
           '</span></td></tr>';
       }).join("") || '<tr><td colspan="6" class="model-empty">' + esc(tr("无匹配模型", "No matching models")) + '</td></tr>';
     }
@@ -312,9 +310,9 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       }
       const originalId = original?.external?.toLowerCase();
       const mappings = modelMappingsCache.filter(m => m.external.toLowerCase() !== originalId)
-        .map(m => ({ external: m.external, target: m.target, noCache: Boolean(m.noCache), enabled: m.enabled !== false }));
+        .map(m => ({ external: m.external, target: m.target, enabled: m.enabled !== false }));
       if (!remove) {
-        mappings.push({ external, target, noCache: Boolean(original?.noCache), enabled });
+        mappings.push({ external, target, enabled });
       }
       mappingSaving = true;
       const dialog = $("modelMappingDialog");
@@ -352,23 +350,8 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
       if (!row) return;
       const enabled = el.getAttribute("data-enabled") !== "true";
       try {
-        const mappings = modelMappingsCache.map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: item.external === id ? enabled : item.enabled !== false }));
+        const mappings = modelMappingsCache.map(item => ({ external: item.external, target: item.target, enabled: item.external === id ? enabled : item.enabled !== false }));
         await saveUserMappings(mappings, enabled ? tr("映射已启用", "Mapping enabled") : tr("映射已禁用", "Mapping disabled"));
-      } catch (e) { notify(e.message, true); }
-    };
-
-    window.deleteModelMapping = async (id) => {
-      const row = modelRows().find(item => item.id === id);
-      if (!row) return;
-      const ok = await uiConfirm({
-        title: tr("删除模型映射", "Delete model mapping"),
-        desc: tr("删除后客户端将无法使用这个对外模型 ID。", "Clients will no longer be able to use this public model ID."),
-        okText: tr("删除", "Delete"), danger: true,
-      });
-      if (!ok) return;
-      try {
-        await saveUserMappings(modelMappingsCache.filter(item => item.external !== id)
-          .map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: item.enabled !== false })), tr("映射已删除", "Mapping deleted"));
       } catch (e) { notify(e.message, true); }
     };
 
@@ -440,11 +423,10 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
     }
     function extrasNoCacheMarkup() {
       return '<div class="setting-row" id="noCacheRoutingRow"><div class="setting-info">' +
-        '<h3>' + esc(tr("无缓存路由（请求级开关）", "No-Cache Routing (Per-Request)")) + '</h3>' +
-        '<p>' + esc(tr("单次请求跳过账号粘性与上游会话缓存，直接新建上游会话；以下两种写法等价，任选其一。", "A single request skips account affinity and upstream session caching and opens a fresh upstream session. The two forms below are equivalent; use either one.")) + '</p>' +
-        '<p>' + esc(tr("请求头写法：", "Header form:")) + '<code class="env-chip">x-no-cache: 1</code></p>' +
-        '<p>' + esc(tr("模型名后缀写法：", "Model suffix form:")) + '<code class="env-chip">claude-sonnet-4-5[nocache]</code></p>' +
-        '<p>' + esc(tr("模型名后缀仅作用于当次请求；对外模型 id 仍限定在 claude-* 空间。", "The suffix applies to that request only; public model IDs remain restricted to the claude-* namespace.")) + '</p>' +
+        '<h3>' + esc(tr("无缓存路由（按路径）", "No-Cache Routing (By Path)")) + '</h3>' +
+        '<p>' + esc(tr("无缓存由请求路径决定，与模型配置无关：把 /v1 换成 /nocache/v1 即可让该次请求跳过账号粘性与上游会话缓存，直接新建上游会话。", "Cache bypass is decided by the request path, not by model settings: swap /v1 for /nocache/v1 and that one request skips account affinity and the cached upstream session.")) + '</p>' +
+        '<p>' + esc(tr("路径写法：", "Path form:")) + '<code class="env-chip">POST /nocache/v1/messages</code></p>' +
+        '<p>' + esc(tr("可选快捷方式（效果相同）：", "Optional shortcuts (same effect):")) + '<code class="env-chip">x-no-cache: 1</code> <code class="env-chip">claude-sonnet-4-5[nocache]</code></p>' +
       '</div></div>';
     }
     function ensureOverviewCostCard() {
@@ -534,7 +516,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
           return;
         }
         const ids = new Set(rows.map(row => row.id));
-        await saveUserMappings(modelMappingsCache.map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: ids.has(item.external) ? enabled : item.enabled !== false })));
+        await saveUserMappings(modelMappingsCache.map(item => ({ external: item.external, target: item.target, enabled: ids.has(item.external) ? enabled : item.enabled !== false })));
         await loadModelMappings();
         renderModelsTable();
       };
@@ -554,7 +536,7 @@ export const DASHBOARD_EXTRAS_SCRIPT = `    // ==================== EXTRAS: COST
         try {
           const ids = new Set(rows.map(row => row.id));
           await saveUserMappings(modelMappingsCache.filter(item => !ids.has(item.external))
-            .map(item => ({ external: item.external, target: item.target, noCache: Boolean(item.noCache), enabled: item.enabled !== false })), tr("已删除所选映射", "Selected mappings deleted"));
+            .map(item => ({ external: item.external, target: item.target, enabled: item.enabled !== false })), tr("已删除所选映射", "Selected mappings deleted"));
           for (const id of ids) selectedModelIds.delete(id);
           renderModelsTable();
         } catch (e) { notify(e.message, true); }

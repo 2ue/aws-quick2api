@@ -183,7 +183,7 @@ describe("configurable model mappings", () => {
   it("persists operator overrides and reloads them into a fresh store", () => {
     const { filePath, store } = tempStore();
     store.replace([
-      { external: "claude-opus-5-5", target: "quick-opus55", noCache: true },
+      { external: "claude-opus-5-5", target: "quick-opus55" },
       { external: "gpt-5", target: "quick-fast" },
     ]);
     const raw = JSON.parse(readFileSync(filePath, "utf8")) as { v: number; mappings: unknown[]; updatedAt: string };
@@ -194,8 +194,8 @@ describe("configurable model mappings", () => {
     const reloaded = new ModelMappingStore({ filePath });
     const persisted = reloaded.view().mappings.filter((mapping) => ["claude-opus-5-5", "gpt-5"].includes(mapping.external));
     assert.deepEqual(persisted, [
-      { external: "claude-opus-5-5", target: "quick-opus55", noCache: true, enabled: true },
-      { external: "gpt-5", target: "quick-fast", noCache: false, enabled: true },
+      { external: "claude-opus-5-5", target: "quick-opus55", enabled: true },
+      { external: "gpt-5", target: "quick-fast", enabled: true },
     ]);
     assert.equal(reloaded.view().updatedAt, raw.updatedAt);
 
@@ -204,13 +204,14 @@ describe("configurable model mappings", () => {
     assert.equal(resolveKnownModelId("gpt-5"), "quick-fast");
   });
 
-  it("honours mapping-level noCache, the [nocache] suffix and the x-no-cache header", () => {
+  it("bypasses cache only through the route, the [nocache] suffix or the x-no-cache header", () => {
     const { store } = tempStore();
     store.replace([
-      { external: "claude-opus-5-5", target: "quick-smart", noCache: true },
+      { external: "claude-opus-5-5", target: "quick-smart" },
       { external: "claude-sonnet-5-5", target: "quick-balanced" },
     ]);
-    assert.equal(resolveModelRoute("claude-opus-5-5").noCache, true);
+    // A mapping never turns cache bypass on by itself.
+    assert.equal(resolveModelRoute("claude-opus-5-5").noCache, undefined);
     assert.equal(resolveModelRoute("claude-opus-5-5[nocache]").noCache, true);
     assert.equal(resolveModelRoute("claude-sonnet-5-5").noCache, undefined);
     assert.equal(resolveModelRoute("claude-sonnet-5-5[nocache]").noCache, true);
@@ -246,7 +247,8 @@ describe("configurable model mappings", () => {
       /Duplicate/,
     );
     assert.throws(() => store.replace([{ external: "claude x", target: "quick-fast" }]), /single model id/);
-    assert.throws(() => store.replace([{ external: "claude-x", target: "quick-fast", noCache: "yes" }]), /noCache/);
+    // `noCache` is no longer a mapping field: a leftover key from an older file is ignored, not rejected.
+    assert.doesNotThrow(() => store.replace([{ external: "claude-x", target: "quick-fast", noCache: "yes" } as never]));
     assert.throws(() => store.replace("nope"), /array/);
   });
 
@@ -282,7 +284,6 @@ describe("configurable model mappings", () => {
       assert.deepEqual(postedBody.mappings.find((mapping) => mapping.external === "claude-opus-5-5"), {
         external: "claude-opus-5-5",
         target: "quick-opus55",
-        noCache: false,
         enabled: true,
       });
       // Hot effect: the same process resolves through the new table immediately.

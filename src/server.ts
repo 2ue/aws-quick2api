@@ -820,8 +820,8 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           taskLaneEnabled: keyPool.getSettings().taskLaneEnabled,
           allowAdvanced: process.env.ENABLE_ADVANCED_MODEL === "true",
         });
-        // A mapping-level `noCache` only becomes known once the route resolves, so apply the same
-        // isolation again here; it must clear sticky/warm state exactly like the header and suffix.
+        // A `[nocache]` model suffix only becomes known once the route resolves, so apply the same
+        // isolation again here; it clears sticky/warm state exactly like the header and the path prefix.
         if (turn.modelRoute.noCache && !turn.noCache) {
           turn.noCache = true;
           applyNoCacheRequestIsolation(turn);

@@ -142,10 +142,9 @@ const mockGroups = [
 ];
 const disabledModelIds = new Set();
 const mappings = new ModelMappingStore();
-const initialMappings = Object.freeze(mappings.view().mappings.map(({ external, target, noCache, enabled }) => ({
+const initialMappings = Object.freeze(mappings.view().mappings.map(({ external, target, enabled }) => ({
   external,
   target,
-  noCache: Boolean(noCache),
   enabled: enabled !== false,
 })));
 let mappingPosts = 0;
@@ -1785,20 +1784,24 @@ try {
   await evalJs('document.getElementById("mappingExternal").value = "claude-custom-single"; document.getElementById("mappingTarget").value = "quick-smart"; document.getElementById("mappingSave").click()');
   await waitForUi("!" + dialogOpen, "custom mapping save");
   assert.equal(mappings.snapshot.length, initialMappings.length + 1);
-  await evalJs('document.querySelector("#modelsManageBody [data-click=deleteModelMapping][data-arg=claude-custom-single]").click()');
+  // Row deletes live in the editor dialog now (the table keeps only the quick edit affordance).
+  await evalJs('document.querySelector("#modelsManageBody button[data-click=editModelMapping][data-arg=claude-custom-single]").click()');
+  await waitForUi(dialogOpen, "custom mapping editor reopen");
+  await evalJs('document.getElementById("mappingRemove").click()');
   await confirmUi(true);
+  await waitForUi("!" + dialogOpen, "custom mapping delete");
   assert.equal(mappings.snapshot.length, initialMappings.length);
   assert.equal(mappings.snapshot.some(m => m.external === "claude-custom-single"), false);
 
-  // Hidden noCache metadata survives a target edit while reset clears the custom row.
-  mappings.replace([...initialMappings, { external: "qa-cache-policy", target: "quick-balanced", noCache: true }]);
+  // A target edit keeps the row's switch while reset clears every custom row again.
+  mappings.replace([...initialMappings, { external: "qa-pinned-row", target: "quick-balanced", enabled: false }]);
   await evalJs("Promise.all([loadModelMappings(), loadModelsCatalog()])");
-  await evalJs('document.querySelector("#modelsManageBody button[data-click=editModelMapping][data-arg=qa-cache-policy]").click()');
-  await waitForUi(dialogOpen, "cache policy editor");
+  await evalJs('document.querySelector("#modelsManageBody button[data-click=editModelMapping][data-arg=qa-pinned-row]").click()');
+  await waitForUi(dialogOpen, "pinned row editor");
   await evalJs('document.getElementById("mappingTarget").value = "quick-smart"; document.getElementById("mappingSave").click()');
-  await waitForUi("!" + dialogOpen, "cache policy preservation");
-  const cachedMapping = mappings.snapshot.find(m => m.external === "qa-cache-policy");
-  assert.deepEqual(cachedMapping, { external: "qa-cache-policy", target: "quick-smart", noCache: true, enabled: true });
+  await waitForUi("!" + dialogOpen, "pinned row preservation");
+  const editedMapping = mappings.snapshot.find(m => m.external === "qa-pinned-row");
+  assert.deepEqual(editedMapping, { external: "qa-pinned-row", target: "quick-smart", enabled: false });
   await evalJs('document.getElementById("resetModelsBtn").click()');
   await confirmUi(true);
   assert.deepEqual(mappings.snapshot, initialMappings);
@@ -1834,7 +1837,7 @@ try {
     renderUsageCost();
     for (const id of ["credTableBody", "clientKeysBody", "logsTableBody", "groupsModalList", "overviewAccountsBody", "ovRecentBody", "affinityInspectorBody", "costByAccountBody"]) verify(id);
 
-    modelMappingsCache = sample(n => ({ external: "claude-opus-5-5-team-" + n, target: "quick-smart", noCache: false, enabled: true }));
+    modelMappingsCache = sample(n => ({ external: "claude-opus-5-5-team-" + n, target: "quick-smart", enabled: true }));
     modelsCatalogCache = sample(n => ({ id: "claude-opus-5-5-team-" + n, displayName: "Team " + n, enabled: true, routeTarget: "quick-smart" }));
     upstreamModelsCache = [...upstreamModelsCache, ...sample(n => ({ id: "quick-tier-" + n, label: "QA " + n }))];
     renderModelsTable();

@@ -10,7 +10,6 @@ import { BUILTIN_MODEL_CONFIG } from "./model-config.js";
 export interface ModelMapping {
   external: string;
   target: string;
-  noCache: boolean;
   /** A disabled mapping stays in the table but is not advertised by `/v1/models`. */
   enabled?: boolean;
 }
@@ -24,7 +23,8 @@ export interface ModelMappingView {
 /** Persisted shape of `model-mappings.json`. */
 interface ModelMappingFile {
   v: 2;
-  mappings: Array<{ external: string; target: string; noCache?: boolean; enabled?: boolean }>;
+  /** `noCache` from older files is ignored: cache bypass is a route concern, not a mapping one. */
+  mappings: Array<{ external: string; target: string; enabled?: boolean }>;
   updatedAt: string;
 }
 
@@ -43,9 +43,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export const DEFAULT_MODEL_MAPPINGS: readonly ModelMapping[] = Object.freeze(
   BUILTIN_MODEL_CONFIG.flatMap((definition) => {
     if (definition.mode === "advanced" || definition.lane) return [];
-    const base = [{ external: definition.id, target: definition.quickId, noCache: false, enabled: true }];
+    const base = [{ external: definition.id, target: definition.quickId, enabled: true }];
     return definition.thinking
-      ? [...base, { external: `${definition.id}${definition.thinking.suffix}`, target: `${definition.quickId}${definition.thinking.suffix}`, noCache: false, enabled: true }]
+      ? [...base, { external: `${definition.id}${definition.thinking.suffix}`, target: `${definition.quickId}${definition.thinking.suffix}`, enabled: true }]
       : base;
   }),
 );
@@ -84,9 +84,6 @@ function validateMapping(entry: unknown, accepted: readonly ModelMapping[]): Mod
   }
   const external = normalizeMappingId(entry.external, "external");
   const target = normalizeMappingId(entry.target, "target");
-  if (entry.noCache !== undefined && typeof entry.noCache !== "boolean") {
-    throw new GatewayError("Model mapping noCache must be a boolean.", 400, "invalid_model_mapping", "noCache");
-  }
   if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") {
     throw new GatewayError("Model mapping enabled must be a boolean.", 400, "invalid_model_mapping", "enabled");
   }
@@ -98,7 +95,7 @@ function validateMapping(entry: unknown, accepted: readonly ModelMapping[]): Mod
   if (reason) {
     throw new GatewayError(`Invalid model mapping target '${target}': ${reason}.`, 400, "invalid_model_mapping", "target");
   }
-  return { external, target, noCache: entry.noCache === true, enabled: entry.enabled !== false };
+  return { external, target, enabled: entry.enabled !== false };
 }
 
 /**
@@ -111,6 +108,7 @@ export class ModelMappingStore {
   private readonly defaults: readonly ModelMapping[];
   private mappings: ModelMapping[] = [];
   private index = new Map<string, ModelMapping>();
+  private initialConfigurationCache: boolean | null = null;
   private updatedAtValue: string;
 
   constructor(opts?: {
@@ -137,14 +135,23 @@ export class ModelMappingStore {
     return this.mappings.filter((mapping) => mapping.enabled !== false).map((mapping) => ({ ...mapping }));
   }
 
-  /** True when the saved table exactly matches the initial configuration. */
+  /**
+   * True when the saved table still equals the seeded one. Cached because the router asks on every
+   * request: the table only changes through `replace()`/`reset()`/`loadFromDisk()`, all of which
+   * rebuild the index and drop the cache.
+   */
   isInitialConfiguration(): boolean {
-    if (this.defaults.length === 0 || this.mappings.length !== this.defaults.length) return false;
-    const current = new Map(this.mappings.map((mapping) => [mapping.external.toLowerCase(), mapping]));
-    return this.defaults.every((initial) => {
-      const mapping = current.get(initial.external.toLowerCase());
-      return mapping?.target === initial.target && mapping.noCache === initial.noCache && mapping.enabled !== false;
-    });
+    if (this.initialConfigurationCache !== null) return this.initialConfigurationCache;
+    const verdict = (() => {
+      if (this.defaults.length === 0 || this.mappings.length !== this.defaults.length) return false;
+      const current = new Map(this.mappings.map((mapping) => [mapping.external.toLowerCase(), mapping]));
+      return this.defaults.every((initial) => {
+        const mapping = current.get(initial.external.toLowerCase());
+        return mapping?.target === initial.target && mapping.enabled !== false;
+      });
+    })();
+    this.initialConfigurationCache = verdict;
+    return verdict;
   }
 
   lookup(external: string): { mapping: ModelMapping } | undefined {
@@ -228,10 +235,9 @@ export class ModelMappingStore {
     if (!this.filePath) return;
     const payload: ModelMappingFile = {
       v: 2,
-      mappings: mappings.map(({ external, target, noCache, enabled }) => ({
+      mappings: mappings.map(({ external, target, enabled }) => ({
         external,
         target,
-        noCache,
         ...(enabled === false ? { enabled: false } : {})
       })),
       updatedAt,
@@ -254,6 +260,7 @@ export class ModelMappingStore {
 
   private rebuild(): void {
     this.index = new Map(this.mappings.map((mapping) => [mapping.external.toLowerCase(), mapping]));
+    this.initialConfigurationCache = null;
   }
 }
 

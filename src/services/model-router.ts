@@ -96,18 +96,35 @@ export function loadGatewayModelMappings(dataDir?: string): void {
   installModelMappingStore(getModelMappingStore(resolveModelMappingsFilePath(dataDir), { defaults }));
 }
 
-function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { hit: AliasHit; noCache: boolean } | undefined {
+function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { hit: AliasHit } | undefined {
   if (!hasActiveModelMappingStore()) loadGatewayModelMappings();
-  const rootId = baseId.replace(/-think(?:-(?:low|medium|high))?$/i, "");
+  // A `-think` tier is a public model in its own right: only the effort suffix (`-low/-medium/-high`)
+  // falls back to its base row, so deleting `<id>-think` really removes that model.
+  const rootId = baseId.replace(/-(?:low|medium|high)$/i, "");
   const exactLookup = activeModelMappingLookup(baseId);
   const rootLookup = rootId !== baseId ? activeModelMappingLookup(rootId) : undefined;
   const activeStore = getActiveModelMappingStore();
-  if (!exactLookup && !rootLookup && activeStore && !activeStore.isInitialConfiguration() && !baseId.startsWith("quick-")) {
-    throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+  const initial = activeStore ? activeStore.isInitialConfiguration() : true;
+  if (!initial && !baseId.startsWith("quick-")) {
+    if (!exactLookup && !rootLookup) {
+      throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+    }
+    // An operator table that dropped `<id>-think` removes that public model: never fall back to the
+    // base row. An effort variant of a think row that still exists keeps resolving through the
+    // builtin suffix parsing.
+    if (!exactLookup && /-think(?:-(?:low|medium|high))?$/i.test(baseId)) {
+      const thinkRow = activeModelMappingLookup(baseId.replace(/-(?:low|medium|high)$/i, ""));
+      if (!thinkRow || thinkRow.mapping.enabled === false) {
+        throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+      }
+      return undefined;
+    }
+    if (!exactLookup && rootLookup?.mapping.enabled === false) {
+      throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
+    }
   }
-  if (!exactLookup && rootLookup?.mapping.enabled === false) {
-    throw new GatewayError(`Model '${baseId}' was not found.`, 404, "model_not_found", "model");
-  }
+  // Only an exact row routes here: effort variants (`-high`) and anything else fall through to the
+  // builtin alias table so its suffix parsing still applies.
   const lookup = exactLookup;
   if (!lookup) return undefined;
   // Returning undefined here would fall back to an identically named built-in alias.
@@ -116,13 +133,16 @@ function matchMapping(baseId: string, opts?: { taskLaneEnabled?: boolean }): { h
   }
   // The experimental task lane owns the bare Opus 5.5 aliases, so the builtin baseline defers to
   // its conditional redirect. An operator mapping for the same id is explicit and wins.
-  if (activeStore?.isInitialConfiguration() && opts?.taskLaneEnabled && (OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId) || OPUS_55_CONDITIONAL_ALIAS_RE.test(rootId))) return undefined;
+  // The task lane also owns the `-think` tier of those aliases (`claude-opus-5-5-think`), so strip the
+  // modifier word before handing the id back to the builtin alias table.
+  const laneBareId = baseId.replace(/[-_](off|none|disabled|low|medium|mid|high|xhigh|max|thinking|think|ultrathink)$/i, "");
+  if (initial && opts?.taskLaneEnabled && (OPUS_55_CONDITIONAL_ALIAS_RE.test(baseId) || OPUS_55_CONDITIONAL_ALIAS_RE.test(rootId) || OPUS_55_CONDITIONAL_ALIAS_RE.test(laneBareId))) return undefined;
   const hit = matchDefinition(modelBase(lookup.mapping.target));
   if (!hit) return undefined;
   if (/-think(?:-(?:low|medium|high))?$/i.test(baseId) && hit.definition.thinking) {
-    return { hit: { ...hit, effort: "high", thinkVariant: true }, noCache: lookup.mapping.noCache };
+    return { hit: { ...hit, effort: "high", thinkVariant: true } };
   }
-  return { hit, noCache: lookup.mapping.noCache };
+  return { hit };
 }
 
 registerModelMappingTargetValidator((target) => {
@@ -277,7 +297,8 @@ export function resolveModelRoute(
   if (found.definition.mode === "advanced" && !allowAdvanced) {
     throw new GatewayError("Quick Advanced is not enabled by this gateway.", 403, "model_not_available", "model");
   }
-  let noCache = mapped?.noCache === true;
+  // Cache bypass is decided by the route prefix / `x-no-cache` / `[nocache]` suffix only.
+  let noCache = false;
   const normalizations: string[] = found.normalized ? [found.normalized] : [];
   if (mapped) normalizations.push("mapping:applied");
   let effort = found.effort;
