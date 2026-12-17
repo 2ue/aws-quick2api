@@ -171,10 +171,10 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
     const pagers = new WeakMap();
     function pageRows(id, rows, redraw, { size = 10, filter = "", reset = false } = {}) {
       const body = $(id);
-      const wrap = body.closest(".table-wrap") || body;
       let state = pagers.get(body);
+      if (!state && rows.length <= size) return rows;
+      const wrap = body.closest(".table-wrap") || body;
       if (!state) {
-        if (rows.length <= size) return rows;
         const bar = document.createElement("nav");
         bar.className = "list-pager";
         bar.id = id + "Pager";
