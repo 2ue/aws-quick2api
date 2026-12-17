@@ -931,13 +931,14 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     table.ck-table th:nth-child(8) { width: 14%; }
     table.models-table { width: 100%; table-layout: fixed; min-width: 980px; }
     table.models-table td:not(:nth-child(1)):not(:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; }
-    table.models-table th:nth-child(1) { width: 3.5%; }
-    table.models-table th:nth-child(2) { width: 8%; }
-    table.models-table th:nth-child(3) { width: 18%; }
-    table.models-table th:nth-child(4) { width: 23%; }
-    table.models-table th:nth-child(5) { width: 18%; }
-    table.models-table th:nth-child(6) { width: 16%; }
-    table.models-table th:nth-child(7) { width: 13.5%; }
+    table.models-table th:nth-child(1) { width: 5%; }
+    table.models-table th:nth-child(2) { width: 20%; }
+    table.models-table th:nth-child(3) { width: 21%; }
+    table.models-table th:nth-child(4) { width: 21%; }
+    table.models-table th:nth-child(5) { width: 8%; }
+    table.models-table th:nth-child(6) { width: 15%; }
+    table.models-table th:nth-child(7) { width: 10%; }
+    table.models-table td:nth-child(3) select { width: 100%; max-width: 200px; }
 
     /* Class-less auxiliary tables (alias reference, affinity slots) spread proportionally too. */
     table.alias-table { width: 100%; table-layout: fixed; }

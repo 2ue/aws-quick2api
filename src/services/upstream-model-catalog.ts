@@ -117,20 +117,27 @@ function pricedUpstream(model: string | undefined): boolean | undefined {
 }
 
 function buildBuiltinUpstreamModels(): UpstreamModelEntry[] {
+  // Every routable upstream tier: the base tiers from `model-config`, the experimental task lane,
+  // the advanced tier and the thinking variants the router accepts as `<tier>-think`.
   const entries: UpstreamModelEntry[] = [];
-  for (const definition of BUILTIN_MODEL_CONFIG) {
-    if (definition.mode === "advanced") continue;
-    const id = definition.quickId;
-    if (!UPSTREAM_MODEL_ID_RE.test(id)) continue;
-    const upstreamModel = definition.observed?.trim() || undefined;
+  const seen = new Set<string>();
+  const push = (id: string, label: string, upstreamModel?: string) => {
+    if (!UPSTREAM_MODEL_ID_RE.test(id) || seen.has(id)) return;
+    seen.add(id);
     const priced = pricedUpstream(upstreamModel);
     entries.push({
       id,
-      label: catalogLabel(definition.id, definition.name),
-      contextWindow: contextWindowForModel(definition.id),
+      label,
+      contextWindow: contextWindowForModel(id),
       ...(upstreamModel ? { upstreamModel } : {}),
-      ...(priced !== undefined ? { priced } : {}),
+      ...(priced !== undefined ? { priced } : {})
     });
+  };
+  for (const definition of BUILTIN_MODEL_CONFIG) {
+    const id = definition.quickId;
+    const observed = definition.observed?.trim() || undefined;
+    push(id, catalogLabel(definition.id, definition.name), observed);
+    if (definition.mode === "balanced" || definition.mode === "smart") push(`${id}-think`, `${definition.name} (Thinking)`, observed);
   }
   return entries;
 }

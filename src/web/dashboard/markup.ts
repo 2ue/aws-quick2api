@@ -620,10 +620,13 @@ export const DASHBOARD_MARKUP = `
                 <thead>
                   <tr>
                     <th><input type="checkbox" id="modelSelectAllCb" title="全选当前筛选列表" /></th>
-                    <th>对外状态</th>
-                    <th>模型 ID</th>
-                    <th>显示名称</th>
+                    <th>启用</th>
+                    <th>对外模型 ID</th>
+                    <th>上游档位</th>
+                    <th>底层模型（实测）</th>
+                    <th>无缓存</th>
                     <th class="num-col">今日用量</th>
+                    <th class="ops-cell">操作</th>
                   </tr>
                 </thead>
                 <tbody id="modelsManageBody">

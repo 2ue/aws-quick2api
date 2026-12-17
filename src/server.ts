@@ -695,15 +695,17 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
         // mapping would route traffic but never show up in the client catalog or model permissions.
         const mappingStore = getActiveModelMappingStore();
         for (const mapping of mappingStore?.enabledUserExternals() ?? []) {
-          const projected = publicModelId(mapping.external);
-          if (!projected || seenPublicIds.has(projected)) continue;
-          seenPublicIds.add(projected);
+          // Operator-chosen ids pass through verbatim: an alias such as `my-opus-lane` is a public
+          // model name in its own right, not something to re-project into the claude-* space.
+          const publicId = mapping.external.trim();
+          if (!publicId || seenPublicIds.has(publicId)) continue;
+          seenPublicIds.add(publicId);
           const template = publicModels[0];
           publicModels.push({
             ...(template ?? { object: "model", owned_by: "aws-quick" }),
-            id: projected,
+            id: publicId,
             created: template?.created ?? 0,
-            display_name: projected
+            display_name: publicId
           } as (typeof publicModels)[number]);
         }
         const modelCorsHeaders = { "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS };
