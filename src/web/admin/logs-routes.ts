@@ -190,11 +190,15 @@ export async function tryHandleAdminLogsRoutes(
     const range: LedgerRange = r === "7d" || r === "30d" ? r : "today";
     const persistenceError = keyPool.getPersistenceError();
     const overview = ctx.usageLedger.overview(range);
-    const enrichedRecent = overview.recent.map((rec) =>
-      rec.traceId
-        ? { ...rec, traceAvailable: Boolean(traceLogger.getDetail(rec.traceId)) }
-        : rec,
-    );
+    const enrichedRecent = overview.recent.map((rec) => {
+      const trace = rec.traceId ? traceLogger.getDetail(rec.traceId) : null;
+      return {
+        ...rec,
+        ...(rec.routingTier || !trace?.routingTier ? {} : { routingTier: trace.routingTier }),
+        actualModel: trace?.metrics?.resolvedModel || rec.routedModel,
+        ...(rec.traceId ? { traceAvailable: Boolean(trace) } : {}),
+      };
+    });
     const toMb1 = (bytes: number): number => Math.round((bytes / (1024 * 1024)) * 10) / 10;
     const mu = process.memoryUsage();
     const rssMb = toMb1(mu.rss);

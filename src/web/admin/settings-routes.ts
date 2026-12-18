@@ -551,7 +551,8 @@ export async function tryHandleAdminSettingsRoutes(
     );
     const events = ctx.tapStreamWithTrace(rawEvents, traceId);
     const json = await openAiChatAdapter.collectJson(events, turn);
-    sendJson(res, 200, json);
+    const actualModel = traceLogger.getDetail(traceId)?.metrics?.resolvedModel;
+    sendJson(res, 200, { ...json, ...(actualModel ? { actualModel } : {}) });
     return true;
   }
 

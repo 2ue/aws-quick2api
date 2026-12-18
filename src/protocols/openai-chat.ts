@@ -307,7 +307,6 @@ export const openAiChatAdapter: ProtocolAdapter = {
       object: "chat.completion",
       created,
       model: turn.requestedModel,
-      ...(metrics.resolvedModel ? { system_fingerprint: metrics.resolvedModel } : {}),
       choices: [{ index: 0, message, finish_reason: finishReason }],
       usage: formatOpenAiUsageObject(metrics)
     };
@@ -323,7 +322,6 @@ export const openAiChatAdapter: ProtocolAdapter = {
         object: "chat.completion.chunk",
         created,
         model: turn.requestedModel,
-        ...(lastMetrics?.resolvedModel ? { system_fingerprint: lastMetrics.resolvedModel } : {}),
         choices: usageObj !== undefined && finishReason === null && Object.keys(delta).length === 0
           ? []
           : [{ index: 0, delta, finish_reason: finishReason }]

@@ -1002,20 +1002,9 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
             : '<span class="status-line" style="color:var(--err);"><span class="dot dot-err"></span>' + esc(String(row.httpStatus || "ERR")) + '</span>')
           : '<span class="status-line"><span class="dot dot-ok"></span>' + esc(String(row.httpStatus || 200)) + '</span>';
 
-      const routedShort = row.routedModel ? String(row.routedModel).replace(/^us\\.anthropic\\./, "") : "";
-      const routedLow = routedShort.toLowerCase();
-      const routedCls = routedLow.includes("opus")
-        ? "routed-opus"
-        : routedLow.includes("sonnet")
-          ? "routed-sonnet"
-          : routedLow.includes("haiku")
-            ? "routed-haiku"
-            : "routed-other";
-      const requestedShort = row.requestedModel ? String(row.requestedModel).replace(/^us\.anthropic\./, "") : "";
-      const routedPillHtml =
-        routedShort && routedShort.toLowerCase() !== requestedShort.toLowerCase()
-          ? '<span class="routed-pill ' + routedCls + '" title="' + esc(tr("上游实际路由模型：", "Upstream routed model: ") + routedShort) + '">→ ' + esc(routedShort) + '</span>'
-          : "";
+      const requestedModel = String(row.requestedModel || "—");
+      const routeTier = String(row.routingTier || "").trim();
+      const actualModel = String(row.actualModel || row.routedModel || "").trim();
 
       const protoParts = [];
       if (row.protocol) protoParts.push(esc(row.protocol));
@@ -1024,6 +1013,12 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       else if (row.client === "unknown" && !row.protocol) protoParts.push("unknown");
       if (row.clientKeyName && row.clientKeyName !== "-") protoParts.push(esc(row.clientKeyName));
       if (row.clientIp && row.clientIp !== "-") protoParts.push(esc(row.clientIp));
+
+      const modelRouteHtml = '<div class="cell-stack model-route-stack">' +
+        '<div class="mono" style="font-weight:500;overflow-wrap:anywhere;" title="' + esc(tr("调用方请求模型", "Caller requested model")) + '">' + esc(requestedModel) + '</div>' +
+        '<div class="cell-meta-line" style="overflow-wrap:anywhere;" title="' + esc(protoParts.join(" · ")) + '"><span style="color:var(--fg-faint);">' + esc(tr("发起档位", "Gateway tier")) + '</span> <span class="mono">' + esc(routeTier || "—") + '</span><span class="log-proto-inline"> · ' + protoParts.join(" · ") + '</span></div>' +
+        '<div class="cell-meta-line" style="overflow-wrap:anywhere;" title="' + esc(tr("上游实际命中模型", "Actual upstream model")) + '"><span style="color:var(--fg-faint);">' + esc(tr("实际命中", "Upstream hit")) + '</span> <span class="mono">' + esc(actualModel || tr("尚未观测", "Not observed")) + '</span></div>' +
+        '</div>';
 
       const modeBadge = renderModePillHtml(row.execMode);
       const acctMetaParts = [];
@@ -1119,8 +1114,7 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       return '<tr' + trAttrs + '>' +
         '<td class="mono" style="white-space:nowrap;color:var(--fg-muted);">' + esc(timeText) + '</td>' +
         '<td' + stTitle + '>' + stHtml + '</td>' +
-        '<td' + (row.userAgent ? ' title="' + esc(row.userAgent) + '"' : '') + '><div class="cell-stack"><div class="mono" style="font-weight:500;">' + esc(row.requestedModel) + routedPillHtml + '</div>' +
-          '<div class="log-proto-sub" title="' + esc(protoParts.join(" · ")) + '">' + protoParts.join(" · ") + '</div></div></td>' +
+        '<td' + (row.userAgent ? ' title="' + esc(row.userAgent) + '"' : '') + '>' + modelRouteHtml + '</td>' +
         '<td><div class="cell-stack">' +
           '<div class="acct-cell-name" title="' + esc(acctTitle) + '">' + esc(acctTitle) + '</div>' +
           (acctMetaParts.length ? '<div class="cell-meta-line">' + acctMetaParts.join('<span class="meta-dot">·</span>') + '</div>' : '') +
@@ -1174,6 +1168,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
           isError: !r.ok,
           httpStatus: r.status,
           requestedModel: r.model,
+          routingTier: r.routingTier,
+          actualModel: r.actualModel || r.routedModel,
           routedModel: r.routedModel,
           protocol: r.protocol,
           stream: Boolean(r.stream),
@@ -1221,6 +1217,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       }
       const rows = ovDistMode === "routed"
         ? (data.byRoutedModel || [])
+        : ovDistMode === "tier"
+          ? (data.byRoutingTier || [])
         : ovDistMode === "account"
           ? (data.byAccount || [])
           : ovDistMode === "key"
@@ -1231,6 +1229,8 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
       if ($("ovDistTitle")) {
         $("ovDistTitle").textContent = ovDistMode === "routed"
           ? tr("实际路由模型分布（按 Token）", "Routed Model Share (Tokens)")
+          : ovDistMode === "tier"
+            ? tr("网关发起档位分布（按 Token）", "Gateway Route Tier Share (Tokens)")
           : ovDistMode === "account"
             ? tr("账号分布（按 Token）", "Account Share (Tokens)")
             : ovDistMode === "key"
@@ -1239,8 +1239,11 @@ export const DASHBOARD_CLIENT_CORE_SCRIPT = `    function applyTheme(t) {
                 ? tr("客户端 IP 分布（按 Token）", "Client IP Share (Tokens)")
                 : tr("模型分布（按 Token）", "Model Share (Tokens)");
       }
-      if (ovDistMode === "routed" && !rows.length) {
-        $("ovDonut").innerHTML = '<div style="font-size:12px;color:var(--fg-muted);padding:32px 12px;text-align:center;">' + esc(tr("暂无实际路由模型记录（新请求完成后将自动统计各底层模型占比）", "No routed model stats yet (populated on new requests)")) + '</div>';
+      if ((ovDistMode === "routed" || ovDistMode === "tier") && !rows.length) {
+        const emptyLabel = ovDistMode === "tier"
+          ? tr("暂无网关路由档位记录（新请求完成后自动统计）", "No gateway route-tier records yet (populated on new requests)")
+          : tr("暂无实际路由模型记录（新请求完成后将自动统计各底层模型占比）", "No routed model stats yet (populated on new requests)");
+        $("ovDonut").innerHTML = '<div style="font-size:12px;color:var(--fg-muted);padding:32px 12px;text-align:center;">' + esc(emptyLabel) + '</div>';
         return;
       }
       $("ovDonut").innerHTML = ovDonut(rows);

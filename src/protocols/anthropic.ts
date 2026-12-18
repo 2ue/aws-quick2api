@@ -5,7 +5,6 @@ import {
 } from "../core/stream/stream-error-classifier.js";
 import {
   GatewayError,
-  clientVisibleModelId,
   sanitizeClientErrorMessage,
   type NormalizedFile,
   type NormalizedImage,
@@ -890,15 +889,6 @@ function filterAnthropicThinkingChunk(
   return headerLines.length > 0 ? `${headerLines.join("\n")}\n` : "";
 }
 
-/** Client-visible `model` value: the canonical Claude id, else the caller's Claude-shaped id. */
-function publicTurnModelId(turn: ParsedProtocolTurn): string {
-  return clientVisibleModelId(
-    turn.requestedModel,
-    turn.modelRoute?.canonicalModel,
-    turn.modelRoute?.internalId,
-  );
-}
-
 export const anthropicMessagesAdapter: ProtocolAdapter = {
   errorFormat: "anthropic",
   parse: (body, headers, signal) => parseAnthropicMessagesRequest(body, headers, signal),
@@ -937,7 +927,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
       id,
       type: "message",
       role: "assistant",
-      model: publicTurnModelId(turn),
+      model: turn.requestedModel,
       content,
       stop_reason: stopReason,
       stop_sequence: stopReason === "stop_sequence" ? (stopSequence ?? null) : null,
@@ -1001,7 +991,7 @@ export const anthropicMessagesAdapter: ProtocolAdapter = {
           id,
           type: "message",
           role: "assistant",
-          model: publicTurnModelId(turn),
+          model: turn.requestedModel,
           content: [],
           stop_reason: null,
           stop_sequence: null,

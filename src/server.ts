@@ -35,7 +35,6 @@ import {
   CLIENT_CORS_EXPOSE_HEADERS,
   CLIENT_HEADER_MODE,
   CLIENT_HEADER_EFFORT,
-  CLIENT_HEADER_ROUTED_MODEL,
   CLIENT_HEADER_AGENT_MODE,
   CLIENT_HEADER_THINKING_EFFORT,
   CLIENT_HEADER_THINKING_VISIBLE,
@@ -958,9 +957,6 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
           const buildProtocolResponseHeaders = (): Record<string, string> => {
             const mode = sanitizeHeaderVal(routingHeadersState.mode ?? reqSelection.agentMode);
             const effort = sanitizeHeaderVal(routingHeadersState.effort ?? reqSelection.thinkingEffort);
-            // Clients only ever see their own Claude-shaped routing target; the observed upstream
-            // model (which may differ) stays in admin telemetry.
-            const routedModel = publicModelId(turn.modelRoute?.canonicalModel);
             const routeMeta = turn.modelRoute;
             const visibleThinking = config.showThinkingContent === true;
             return {
@@ -968,7 +964,6 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
               "access-control-expose-headers": CLIENT_CORS_EXPOSE_HEADERS,
               ...(mode ? { [CLIENT_HEADER_MODE]: mode } : {}),
               ...(effort ? { [CLIENT_HEADER_EFFORT]: effort } : {}),
-              ...(routedModel ? { [CLIENT_HEADER_ROUTED_MODEL]: routedModel } : {}),
               ...(routeMeta?.agentMode ? { [CLIENT_HEADER_AGENT_MODE]: sanitizeHeaderVal(routeMeta.agentMode) } : {}),
               ...(routeMeta ? { [CLIENT_HEADER_THINKING_EFFORT]: sanitizeHeaderVal(String(routeMeta.thinkingEffort)) } : {}),
               [CLIENT_HEADER_THINKING_VISIBLE]: String(visibleThinking),
@@ -1016,6 +1011,7 @@ export function createGatewayServer(options: GatewayServerOptions): GatewayServe
               {
                 traceId,
                 model: turn.requestedModel,
+                routingTier: turn.modelRoute?.internalId || turn.modelRoute?.quickId,
                 key: clientAuth.keyName || "master",
                 ip: recordedIp,
                 ua,

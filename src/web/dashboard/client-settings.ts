@@ -830,7 +830,7 @@ export const DASHBOARD_CLIENT_SETTINGS_SCRIPT = `    function setRoutingAutoSave
         });
         const dt = ((performance.now() - t0) / 1000).toFixed(2);
         const msg = ((res.choices || [])[0] || {}).message || {};
-        const routedClean = res.system_fingerprint ? String(res.system_fingerprint).replace(/^us\\.anthropic\\./, "") : "";
+        const routedClean = res.actualModel ? String(res.actualModel).replace(/^us\\.anthropic\\./, "") : "";
         const routed = routedClean ? (" → " + routedClean) : "";
         const u = res.usage || {};
         if ($("pgMetricsRow")) {

@@ -2018,9 +2018,9 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
     const ovRecentStart = html.indexOf('<tbody id="ovRecentBody"></tbody>') - 600;
     const ovRecentSlice = html.slice(Math.max(0, ovRecentStart), html.indexOf('<tbody id="ovRecentBody"></tbody>'));
     assert.ok(ovRecentSlice.includes('<table class="logs-table">'));
-    assert.ok(!ovRecentSlice.includes("模型 / 实际路由"), "Overview recent table should use unified '模型 / 协议' header");
-    assert.ok(!ovRecentSlice.includes("客户端 / IP"), "Overview recent table should fold client/IP into '模型 / 协议' subline like Live Logs");
-    const colOrderLogs = ["时间", "状态", "模型 / 协议", "执行账号", "上下文与特征", "耗时", "Token 用量"].map((h) => ovRecentSlice.indexOf(h));
+    assert.ok(!ovRecentSlice.includes("模型 / 实际路由"), "Overview recent table should use the unified requested/tier/upstream-hit column");
+    assert.ok(!ovRecentSlice.includes("客户端 / IP"), "Overview recent table should fold client/IP into its model details like Live Logs");
+    const colOrderLogs = ["时间", "状态", "调用模型 / 发起档位 / 实际命中", "执行账号", "上下文与特征", "耗时", "Token 用量"].map((h) => ovRecentSlice.indexOf(h));
     assert.ok(colOrderLogs.every((i) => i >= 0) && colOrderLogs.every((v, idx) => idx === 0 || colOrderLogs[idx - 1]! < v));
 
     // 3. Shared client renderers and 4 console-wide consistency refinements are wired
@@ -2033,6 +2033,7 @@ describe("v0.1.30 Red-Team P0/P1 comprehensive hardening regressions", () => {
     assert.ok(html.includes('id="affinityCountBadge"') && html.includes('id="affinityInspectorBox"'));
     assert.ok(!html.includes('id="cmdPaletteModal"') && html.includes('id="asideRuntimePulse"'));
     assert.ok(html.includes('id="ovDistIpBtn"') && html.includes('id="ovAnomToggleBtn"'));
+    assert.ok(html.includes('data-arg="tier">发起档位</button>'));
     assert.ok(html.includes('id="drCopyDiagBtn"') && html.includes('id="ckGroupFilter"'));
 
     // 4. UsageLedger persists enriched metadata-only fields across flush + reload while remaining backward compatible

@@ -1064,6 +1064,10 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     table th:last-child, table td:last-child { padding-right: 18px; }
     th.num-col, td.num-col { text-align: right; }
     .cell-stack { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .model-route-stack { gap: 1px; }
+    .model-route-stack > .mono { font-size: 11.5px; line-height: 1.2; }
+    .model-route-stack .cell-meta-line { font-size: 10px; line-height: 1.15; }
+    .log-proto-inline { color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cell-stack.align-right { align-items: flex-end; text-align: right; }
     .acct-cell-name {
       font-weight: 500; font-size: 12.5px; color: var(--fg); line-height: 1.35;

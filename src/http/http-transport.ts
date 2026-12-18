@@ -13,14 +13,13 @@ export const SSE_EARLY_FLUSH_BYTES = 16_384;
  */
 export const CLIENT_HEADER_MODE = "x-gateway-mode";
 export const CLIENT_HEADER_EFFORT = "x-gateway-effort";
-export const CLIENT_HEADER_ROUTED_MODEL = "x-gateway-routed-model";
 export const CLIENT_HEADER_AGENT_MODE = "x-gateway-agent-mode";
 export const CLIENT_HEADER_THINKING_EFFORT = "x-gateway-thinking-effort";
 export const CLIENT_HEADER_THINKING_VISIBLE = "x-gateway-thinking-visible";
 export const CLIENT_HEADER_NORMALIZED = "x-gateway-normalized";
 export const CLIENT_CORS_EXPOSE_HEADERS = [
   "x-gateway-ignored-params", "retry-after", CLIENT_HEADER_MODE, CLIENT_HEADER_EFFORT,
-  CLIENT_HEADER_ROUTED_MODEL, CLIENT_HEADER_AGENT_MODE, CLIENT_HEADER_THINKING_EFFORT,
+  CLIENT_HEADER_AGENT_MODE, CLIENT_HEADER_THINKING_EFFORT,
   CLIENT_HEADER_THINKING_VISIBLE, CLIENT_HEADER_NORMALIZED,
 ].join(", ");
 

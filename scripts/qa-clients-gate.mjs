@@ -84,7 +84,7 @@ Usage:
 
 Options:
   --tracks <list>        Comma-separated tracks: all | ${DEFAULT_TRACKS.join(",")} (default: all)
-                         claude_opus55 runs separately: five efforts + strict served-model check
+                         claude_opus55 runs separately with Task Lane enabled: five efforts, route-tier & served-model checks
   --token-file <path>    Read QUICK_TOKENS from file (persists rotated OAuth refresh tokens)
   --env-file <path>      Read QUICK_TOKENS (and optional QUICK_PROXY) from a .env file
   --data-dir <path>      Read enabled credential(s) from an existing gateway data dir
@@ -1023,7 +1023,7 @@ async function main() {
   fs.mkdirSync(dataDir, { recursive: true });
   const gatewayToken = `sk-qa-gate-${crypto.randomBytes(12).toString("hex")}`;
   const adminPassword = `QaGate!_${crypto.randomBytes(8).toString("hex")}`;
-  const enableTaskLane = opts.tracks.includes("opus55_tasklane_resume");
+  const enableTaskLane = opts.tracks.includes("opus55_tasklane_resume") || opts.tracks.includes("claude_opus55");
 
   const cfg = loadConfigFromEnv({
     HOST: "127.0.0.1",
@@ -1097,18 +1097,18 @@ async function main() {
           !before.has(t.id) && t.requestedModel === model && t.status === "success");
         const expected = effort === "xhigh" ? "max" : effort;
         const passed = reply.exitCode === 0 && !reply.isError && reply.result?.trim() === marker &&
-          traces.length > 0 && traces.every(t => t.thinkingEffort === expected);
+          traces.length > 0 && traces.every(t => t.thinkingEffort === expected && t.routingTier === "quick-opus55");
         const observed = traces.map(t => t.metrics?.resolvedModel?.replace(/^(?:(?:us|eu|ap|global)\.)?anthropic\./, "") || "unknown");
         observations.push(...observed);
         record({
           track, id: effort, status: passed ? "PASS" : "FAIL", durationMs: reply.durationMs,
-          detail: `effective=${traces.map(t => t.thinkingEffort).join(",") || "unknown"} served=${observed.join(",") || "unknown"} exit=${reply.exitCode}`,
+          detail: `tier=${traces.map(t => t.routingTier).join(",") || "unknown"} effective=${traces.map(t => t.thinkingEffort).join(",") || "unknown"} served=${observed.join(",") || "unknown"} exit=${reply.exitCode}`,
         });
       }
       record({
         track, id: "served_model", durationMs: 0,
         status: observations.length >= 5 && observations.every(id => id === model) ? "PASS" : "FAIL",
-        detail: `expected=${model} observed=${[...new Set(observations)].join(",") || "unknown"}`,
+        detail: `route=quick-opus55 expected=${model} observed=${[...new Set(observations)].join(",") || "unknown"}`,
       });
     }
 

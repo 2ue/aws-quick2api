@@ -35,9 +35,9 @@ describe("usage ledger account cost view", () => {
     try {
       const ledger = new UsageLedger(file, false);
       const now = Date.now();
-      ledger.record(record({ at: now, model: "claude-opus-5-5", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
-      ledger.record(record({ at: now, model: "claude-opus-5-5", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
-      ledger.record(record({ at: now, model: "claude-sonnet-5-5", account: "account-b" }));
+      ledger.record(record({ at: now, model: "claude-opus-5-5", routingTier: "quick-smart", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
+      ledger.record(record({ at: now, model: "claude-opus-5-5", routingTier: "quick-opus55", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
+      ledger.record(record({ at: now, model: "claude-sonnet-5-5", routingTier: "quick-balanced", account: "account-b" }));
       ledger.record(record({ at: now, model: "unknown-provider.model", account: "" }));
       ledger.record(record({ at: now, model: "unknown-provider.model", account: "-" }));
       ledger.record(record({ at: now - 3 * DAY, model: "claude-opus-5-5", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
@@ -81,6 +81,9 @@ describe("usage ledger account cost view", () => {
         pricedRequests: 2,
       });
       assert.equal(today.byModel.some((row) => row.model.includes("anthropic.")), false, "byModel must not expose routed upstream ids");
+      const tiers = ledger.overview("today").byRoutingTier;
+      assert.deepEqual(new Set(tiers.map((row) => row.name)), new Set(["quick-opus55", "quick-smart", "quick-balanced"]));
+      assert.equal(tiers.find((row) => row.name === "quick-opus55")?.requests, 1);
 
       const sevenDays = ledger.costBreakdown("7d");
       assert.equal(sevenDays.totals.requests, 6);
@@ -100,14 +103,17 @@ describe("usage ledger account cost view", () => {
     try {
       const now = Date.now();
       const ledger = new UsageLedger(file, false);
-      ledger.record(record({ at: now, model: "claude-opus-5-5", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
+      ledger.record(record({ at: now, model: "claude-opus-5-5", routingTier: "quick-opus55", account: "account-a", routedModel: "us.anthropic.claude-opus-5-5" }));
       ledger.record(record({ at: now, model: "claude-sonnet-5-5", account: "account-b" }));
       ledger.record(record({ at: now, model: "unknown-provider.model", account: "" }));
       const before = ledger.costBreakdown("today");
+      const routeTiersBefore = ledger.overview("today").byRoutingTier;
       ledger.flush();
 
-      const restored = new UsageLedger(file, false).costBreakdown("today");
+      const restoredLedger = new UsageLedger(file, false);
+      const restored = restoredLedger.costBreakdown("today");
       assert.deepEqual(restored, before);
+      assert.deepEqual(restoredLedger.overview("today").byRoutingTier, routeTiersBefore);
       assert.ok(restored.totals.costUsd > 0);
       assert.equal(restored.byAccount.find((row) => row.account === "unknown")?.requests, 1);
     } finally {

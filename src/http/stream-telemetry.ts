@@ -84,6 +84,7 @@ export interface LedgerTapDeps {
 export interface LedgerTapInfo {
   traceId?: string | null;
   model: string;
+  routingTier?: string;
   key: string;
   ip: string;
   ua: string;
@@ -121,6 +122,7 @@ export async function* tapStreamWithLedger(
       at: Date.now(),
       ...(info.traceId ? { traceId: info.traceId } : {}),
       model: info.model,
+      ...(info.routingTier ? { routingTier: info.routingTier } : {}),
       ...(routedModel ? { routedModel } : {}),
       key: info.key,
       ip: info.ip,

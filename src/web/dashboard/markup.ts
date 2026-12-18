@@ -192,6 +192,7 @@ export const DASHBOARD_MARKUP = `
                 <h2 id="ovDistTitle">模型分布（按 Token）</h2>
                 <div class="seg seg-sm" id="ovDistSeg">
                   <button class="active" data-click="setOvDist" data-arg="model">请求模型</button>
+                  <button data-click="setOvDist" data-arg="tier">发起档位</button>
                   <button data-click="setOvDist" data-arg="routed">实际路由</button>
                   <button data-click="setOvDist" data-arg="account">按账号</button>
                   <button data-click="setOvDist" data-arg="key">按子密钥</button>
@@ -266,7 +267,7 @@ export const DASHBOARD_MARKUP = `
                   <tr>
                     <th>时间</th>
                     <th>状态</th>
-                    <th>模型 / 协议</th>
+                    <th>调用模型 / 发起档位 / 实际命中</th>
                     <th>执行账号</th>
                     <th>上下文与特征</th>
                     <th class="num-col">耗时</th>
@@ -322,7 +323,7 @@ export const DASHBOARD_MARKUP = `
                   <tr>
                     <th>时间</th>
                     <th>状态</th>
-                    <th>模型 / 协议</th>
+                    <th>调用模型 / 发起档位 / 实际命中</th>
                     <th>执行账号</th>
                     <th>上下文与特征</th>
                     <th class="num-col">耗时</th>
@@ -597,7 +598,7 @@ export const DASHBOARD_MARKUP = `
             <div class="batch-bar" id="modelBatchBar">
               <div class="batch-bar-row" id="modelFilterRow">
                 <div class="batch-bar-group">
-                  <input id="modelSearchInput" type="text" placeholder="搜索模型 ID、上游档位或底层模型" style="width:240px;" />
+                  <input id="modelSearchInput" type="text" placeholder="搜索模型 ID、Quick 路由档位或底层模型观测" style="width:240px;" />
                 </div>
                 <span style="font-size:12px;color:var(--fg-muted);white-space:nowrap;" id="modelSelSummary">已启用 0 / 0 个模型</span>
               </div>
@@ -622,8 +623,8 @@ export const DASHBOARD_MARKUP = `
                     <th><input type="checkbox" id="modelSelectAllCb" title="全选当前筛选列表" /></th>
                     <th>对外模型 ID</th>
                     <th>状态</th>
-                    <th>上游路由 ID</th>
-                    <th>实际返回模型</th>
+                    <th>Quick 路由档位</th>
+                    <th>底层模型观测</th>
                     <th class="num-col">操作</th>
                   </tr>
                 </thead>
@@ -636,8 +637,8 @@ export const DASHBOARD_MARKUP = `
           <div class="panel-box" id="upstreamCatalogBlock">
             <div class="panel-hdr">
               <div>
-                <h2>上游可用模型</h2>
-                <p>上游路由 ID 是网关发给上游的 quick-* 名称，实际返回模型是上游实际使用的底层模型。</p>
+                <h2>Quick 路由档位与模型观测</h2>
+                <p>映射只选择网关发送给 AWS Quick 的路由档位。AWS 决定实际底层模型；这里展示近期请求实测或目录参考，不保证下一次命中同一模型，也不能强制 AWS 固定选择某个型号。</p>
               </div>
               <div class="model-toolbar">
                 <span class="muted" id="upstreamCatalogSource"></span>
@@ -647,8 +648,8 @@ export const DASHBOARD_MARKUP = `
             <div class="table-wrap">
               <table class="upstream-table">
                 <thead><tr>
-                  <th>上游路由 ID</th>
-                  <th>实际返回模型</th>
+                  <th>Quick 路由档位</th>
+                  <th>底层模型观测</th>
                   <th>来源</th>
                   <th class="num-col">上下文窗口</th>
                 </tr></thead>
@@ -665,10 +666,10 @@ export const DASHBOARD_MARKUP = `
               <div class="mapping-fields">
                 <label for="mappingExternal">对外模型 ID</label>
                 <input id="mappingExternal" class="mono" type="text" required maxlength="200" autocomplete="off" placeholder="claude-xxx" />
-                <label for="mappingTarget">上游档位</label>
+                <label for="mappingTarget">Quick 路由档位</label>
                 <select id="mappingTarget" class="mono" data-no-enhance="1" required></select>
                 <input id="mappingCustom" type="text" class="mono" maxlength="200" placeholder="quick-smart" aria-label="自定义目标" hidden />
-                <div class="mapping-preview"><span>底层模型</span><div id="mappingPreview"></div></div>
+                <div class="mapping-preview"><span>模型观测</span><div id="mappingPreview"></div></div>
                 <label class="mapping-option"><input type="checkbox" id="mappingEnabled" /> <span>启用映射</span></label>
                 <p id="mappingError" role="alert" hidden></p>
               </div>
@@ -1328,7 +1329,7 @@ export const DASHBOARD_MARKUP = `
 
         <div id="ckModelsPickerWrap" style="display:none;border:1px solid var(--border);border-radius:8px;overflow:hidden;">
           <div style="padding:9px 12px;background:var(--subtle);border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-            <input id="ckModelSearch" type="text" placeholder="搜索模型 ID、上游档位或底层模型" style="flex:1;min-width:140px;padding:5px 9px;font-size:12px;" />
+            <input id="ckModelSearch" type="text" placeholder="搜索模型 ID、Quick 路由档位或底层模型观测" style="flex:1;min-width:140px;padding:5px 9px;font-size:12px;" />
             <span class="mono" style="font-size:11.5px;color:var(--fg-muted);margin:0 4px;" id="ckPickedCountLabel">已选 0 项</span>
             <button type="button" class="btn-xs" id="ckPickAllBtn">全选</button>
             <button type="button" class="btn-xs" id="ckPickNoneBtn">清空</button>

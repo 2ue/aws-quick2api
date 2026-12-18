@@ -138,6 +138,8 @@ export const DASHBOARD_CLIENT_VIEWS_SCRIPT = `    // ==================== REQUES
           httpStatus: r.status === "error" ? r.httpStatus : 200,
           errorMessage: r.errorMessage || "",
           requestedModel: r.requestedModel,
+          routingTier: r.routingTier,
+          actualModel: m.resolvedModel,
           routedModel: m.resolvedModel,
           protocol: r.protocol,
           stream: Boolean(r.stream),

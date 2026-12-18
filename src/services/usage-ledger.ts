@@ -39,6 +39,8 @@ export interface LedgerCounters {
 interface Bucket extends LedgerCounters {
   hour: number;
   model: string;
+  /** Internal Quick tier selected by the gateway (not exposed in inference responses). */
+  routingTier?: string;
   routedModel?: string;
   pricingModel?: string;
   key: string;
@@ -53,6 +55,8 @@ export interface LedgerRecord {
   /** Optional in-memory/persisted request trace ID so Overview recent rows can open the diagnostics drawer. */
   traceId?: string;
   model: string;
+  /** Quick route tier the gateway selected for the request (for example `quick-smart`). */
+  routingTier?: string;
   /** Actual underlying upstream model returned by AWS Quick dynamic routing (e.g. claude-opus-5-5). */
   routedModel?: string;
   /** Exact provider model identifier used to match regional price-list entries. */
@@ -222,6 +226,7 @@ export class UsageLedger {
     const rec: LedgerRecord = {
       ...r,
       model: r.model || UNKNOWN,
+      ...(r.routingTier ? { routingTier: r.routingTier } : {}),
       ...(routedModel ? { routedModel } : {}),
       ...(pricingModel ? { pricingModel } : {}),
       ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
@@ -233,12 +238,13 @@ export class UsageLedger {
     if (this.recent.length > RECENT_LIMIT) this.recent.length = RECENT_LIMIT;
 
     const hour = Math.floor(rec.at / HOUR);
-    const id = `${hour}|${rec.model}|${routedModel || ""}|${pricingModel || ""}|${rec.key}|${rec.ip}|${rec.account}`;
+    const id = `${hour}|${rec.model}|${rec.routingTier || ""}|${routedModel || ""}|${pricingModel || ""}|${rec.key}|${rec.ip}|${rec.account}`;
     let b = this.buckets.get(id);
     if (!b) {
       b = {
         hour,
         model: rec.model,
+        ...(rec.routingTier ? { routingTier: rec.routingTier } : {}),
         ...(routedModel ? { routedModel } : {}),
         ...(pricingModel ? { pricingModel } : {}),
         key: rec.key,
@@ -267,6 +273,7 @@ export class UsageLedger {
 
     const totals = zero();
     const byModel = new Map<string, LedgerCounters>();
+    const byRoutingTier = new Map<string, LedgerCounters>();
     const byRoutedModel = new Map<string, LedgerCounters>();
     const byKey = new Map<string, LedgerCounters>();
     const byIp = new Map<string, LedgerCounters>();
@@ -282,6 +289,7 @@ export class UsageLedger {
       if (b.hour < since || b.hour > nowHour) continue;
       add(totals, b);
       bump(byModel, b.model, b);
+      if (b.routingTier) bump(byRoutingTier, b.routingTier, b);
       if (b.routedModel) bump(byRoutedModel, b.routedModel, b);
       bump(byKey, b.key, b);
       bump(byIp, b.ip, b);
@@ -311,6 +319,7 @@ export class UsageLedger {
         cacheHitRatePercent: promptTokens > 0 ? Number(((totals.cacheReadTokens / promptTokens) * 100).toFixed(1)) : 0
       },
       byModel: rank(byModel, 8).map((row) => ({ ...row, costUsd: roundCostUsd(row.estimatedCostUsd) })),
+      byRoutingTier: rank(byRoutingTier, 10),
       byRoutedModel: rank(byRoutedModel, 10),
       byKey: rank(byKey, 8),
       byIp: rank(byIp, 10),
@@ -663,7 +672,7 @@ export class UsageLedger {
             ? { cacheWriteTokens: b.cacheWriteTokens as number }
             : {}),
         };
-        const key = `${b.hour}|${b.model}|${b.routedModel || ""}|${b.pricingModel || ""}|${b.key}|${ip}|${b.account}`;
+        const key = `${b.hour}|${b.model}|${b.routingTier || ""}|${b.routedModel || ""}|${b.pricingModel || ""}|${b.key}|${ip}|${b.account}`;
         const existing = this.buckets.get(key);
         if (existing) {
           add(existing, normalized);

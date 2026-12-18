@@ -7,7 +7,7 @@
 AWS Quick 服务端按会话线程作用域（`user-conversation` vs `task_stream`）解析默认路由模型。本实验通道以可插拔的 [`ExecutionLaneStrategy`](../src/core/execution-lanes.ts) 形式接入，在**不改动常规 `cloud` 通道任何默认行为**的前提下，将 `quick-opus55` 请求通过既有 OAuth WebSocket 与 `qbs-event` 传输层路由至 `task_stream` 作用域：
 
 - 目前试用账号常规对话（`user-conversation`）的 `smart` 档位已默认降级至 `claude-sonnet-5`，而 `task_stream` 作用域实测通常仍分配 `us.anthropic.claude-opus-5-5`（默认自带轻度服务端推理，支持按需传 `effort=low/medium/high/max` 调整思考预算）。
-- **底层模型归属**：实际服务模型与可用性完全由 AWS Quick 服务端根据账号权限及实时路由策略决定，网关不作固定承诺；客户端可通过 `x-quick-routed-model` 响应头与控制台请求日志实时核对。
+- **底层模型归属**：实际服务模型与可用性完全由 AWS Quick 服务端根据账号权限及实时路由策略决定，网关不作固定承诺；底层模型仅记录在管理台请求追踪和用量账本中，不通过推理响应或模型路由头返回给调用方。
 - **插件化隔离**：全部状态机、锚点管理与生命周期清理封装在 `src/core/task-lane.ts` 与 `src/aws-quick/scheduled-anchor.ts` 内，100% 复用既有 `PromptPipeline`、`tool-bridge`、OAuth 刷新、附件上传、用量记账与权限白名单体系。
 
 ## 2. 隔离与生命周期设计

@@ -14,6 +14,7 @@ import {
 } from "../src/core/types.js";
 import type { SDKModel } from "../src/aws-quick/types.js";
 import { createGatewayServer, type GatewayServerOptions } from "../src/server.js";
+import { _resetModelMappingRuntimeForTest } from "../src/services/model-router.js";
 
 const CLIENT_TOKEN = "gw-tok-a5-visibility";
 
@@ -38,22 +39,32 @@ async function withGateway(
     turnExecutor?: GatewayServerOptions["turnExecutor"];
     modelListFetcher?: GatewayServerOptions["modelListFetcher"];
     env?: Record<string, string>;
+    modelMappings?: Array<{ external: string; target: string; enabled?: boolean }>;
   },
-  fn: (baseUrl: string) => Promise<void>,
+  fn: (baseUrl: string, gateway: ReturnType<typeof createGatewayServer>) => Promise<void>,
 ): Promise<void> {
   const dir = mkdtempSync(path.join(os.tmpdir(), "aq-a5-"));
   try {
-    const { env, ...serverOptions } = opts;
+    const { env, modelMappings, ...serverOptions } = opts;
     const envPath = path.join(dir, ".env");
     writeFileSync(envPath, `GATEWAY_TOKENS=${CLIENT_TOKEN}\n`, "utf8");
+    if (modelMappings) {
+      writeFileSync(path.join(dir, "model-mappings.json"), JSON.stringify({
+        v: 2,
+        mappings: modelMappings,
+        updatedAt: new Date().toISOString(),
+      }), "utf8");
+    }
     const config = loadConfigFromEnv({ GATEWAY_TOKENS: CLIENT_TOKEN, DATA_DIR: dir, ...env }, envPath);
+    _resetModelMappingRuntimeForTest();
     const gw = createGatewayServer({ config, ...serverOptions });
     await new Promise<void>((resolve) => gw.server.listen(0, "127.0.0.1", resolve));
     try {
       const port = (gw.server.address() as { port: number }).port;
-      await fn(`http://127.0.0.1:${port}`);
+      await fn(`http://127.0.0.1:${port}`, gw);
     } finally {
       await gw.close();
+      _resetModelMappingRuntimeForTest();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -126,7 +137,7 @@ describe("client-visible surface hides upstream identity", () => {
     });
   });
 
-  it("pins the /v1/messages model field to a Claude id for internal alias requests", async () => {
+  it("echoes the exact requested model on public responses and keeps the actual model in admin traces", async () => {
     const events: GatewayStreamEvent[] = [
       { type: "text", text: "ok" },
       {
@@ -144,30 +155,74 @@ describe("client-visible surface hides upstream identity", () => {
     const turnExecutor: GatewayOptionsTurnExecutor = async function* () {
       for (const ev of events) yield ev;
     };
-    await withGateway({ turnExecutor }, async (baseUrl) => {
-      const res = await fetch(`${baseUrl}/v1/messages`, {
-        method: "POST",
-        headers: anthropicHeaders(),
-        body: JSON.stringify({ model: "quick-smart", max_tokens: 16, messages: [{ role: "user", content: "hi" }] }),
-      });
-      assert.equal(res.status, 200);
-      const raw = await res.text();
-      assert.deepEqual(leakOf(raw), [], `upstream leak in /v1/messages: ${raw}`);
-      const body = JSON.parse(raw) as { model: string; usage: Record<string, number>; content: unknown[] };
-      assert.equal(body.model, "claude-opus-5-5");
-      assert.deepEqual(Object.keys(body.usage).sort(), [
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "input_tokens",
-        "output_tokens",
-      ]);
-      for (const [name, value] of res.headers.entries()) {
-        assert.doesNotMatch(name, /quick-|outpost|wshost|slot/i, `upstream header name leaked: ${name}`);
-        assert.deepEqual(leakOf(value), [], `upstream leak in header ${name}: ${value}`);
+    const requestedModel = "tenant-opus-alias";
+    const actualModel = "us.anthropic.claude-opus-5-5";
+    await withGateway({
+      turnExecutor,
+      env: { ADMIN_PASSWORD: "visibility-admin-password", SHOW_THINKING_CONTENT: "true" },
+      modelMappings: [{ external: requestedModel, target: "quick-smart" }],
+    }, async (baseUrl, gateway) => {
+      for (const route of ["/v1/messages", "/v1/chat/completions", "/v1/responses"]) {
+        for (const stream of [false, true]) {
+          const body = route === "/v1/responses"
+            ? { model: requestedModel, max_output_tokens: 16, input: "hi", stream }
+            : { model: requestedModel, max_tokens: 16, messages: [{ role: "user", content: "hi" }], stream };
+          const headers = route === "/v1/messages"
+            ? anthropicHeaders()
+            : { authorization: `Bearer ${CLIENT_TOKEN}`, "content-type": "application/json" };
+          const res = await fetch(`${baseUrl}${route}`, { method: "POST", headers, body: JSON.stringify(body) });
+          const raw = await res.text();
+          assert.equal(res.status, 200, `${route} stream=${stream}: ${raw}`);
+          assert.ok(raw.includes(requestedModel), `${route} stream=${stream} must return the requested id`);
+          assert.ok(!raw.includes(actualModel), `${route} stream=${stream} leaked the actual model`);
+          assert.ok(!raw.includes("system_fingerprint"), `${route} stream=${stream} returned a diagnostic field`);
+          assert.equal(res.headers.has("x-gateway-routed-model"), false);
+          assert.equal(res.headers.has("x-quick-routed-model"), false);
+          assert.doesNotMatch(res.headers.get("access-control-expose-headers") || "", /routed-model/i);
+          if (!stream) {
+            const response = JSON.parse(raw) as Record<string, unknown>;
+            assert.equal(response.model, requestedModel, route);
+            if (route === "/v1/messages") {
+              assert.deepEqual(Object.keys(response.usage as object).sort(), [
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "input_tokens",
+                "output_tokens",
+              ]);
+            }
+          }
+        }
       }
-      assert.equal(res.headers.get("x-quick-mode"), null);
-      assert.equal(res.headers.get("x-gateway-thinking-visible"), "false");
-      assert.match(res.headers.get("access-control-expose-headers") ?? "", /^x-gateway-ignored-params, retry-after, x-gateway-mode/);
+
+      const admin = await fetch(`${baseUrl}/v1/admin/logs`, { headers: { authorization: "Bearer visibility-admin-password" } });
+      assert.equal(admin.status, 200);
+      const logs = await admin.json() as { logs: Array<{ requestedModel: string; routingTier?: string; metrics?: { resolvedModel?: string } }> };
+      const matching = logs.logs.filter((entry) => entry.requestedModel === requestedModel);
+      assert.equal(matching.length, 6);
+      assert.ok(matching.every((entry) => entry.routingTier === "quick-smart" && entry.metrics?.resolvedModel === actualModel));
+      const overview = await fetch(`${baseUrl}/v1/admin/overview?range=today`, {
+        headers: { authorization: "Bearer visibility-admin-password" },
+      });
+      assert.equal(overview.status, 200);
+      const overviewData = await overview.json() as {
+        recent: Array<{ model: string; routingTier?: string; actualModel?: string }>;
+      };
+      const usageRow = overviewData.recent.find((entry) => entry.model === requestedModel);
+      assert.equal(usageRow?.routingTier, "quick-smart");
+      assert.equal(usageRow?.actualModel, actualModel);
+
+      gateway.engine.executeTurnWithPool = async function* () {
+        yield* events;
+      };
+      const playground = await fetch(`${baseUrl}/v1/admin/playground`, {
+        method: "POST",
+        headers: { authorization: "Bearer visibility-admin-password", "content-type": "application/json" },
+        body: JSON.stringify({ model: requestedModel, prompt: "hi" }),
+      });
+      assert.equal(playground.status, 200);
+      const playgroundResult = await playground.json() as { model: string; actualModel?: string };
+      assert.equal(playgroundResult.model, requestedModel);
+      assert.equal(playgroundResult.actualModel, actualModel);
     });
   });
 

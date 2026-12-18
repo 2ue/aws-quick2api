@@ -231,8 +231,10 @@ const sampleLogs = [
     protocol: "anthropic-messages",
     stream: true,
     requestedModel: "quick-balanced-think",
+    routingTier: "quick-balanced-think",
     model: "quick-balanced-think",
     routedModel: "claude-sonnet-4-6",
+    actualModel: "us.anthropic.claude-sonnet-4-6",
     thinkingEffort: "medium",
     hasThinking: true,
     slotId: "slot-01",
@@ -469,7 +471,7 @@ const server = http.createServer((req, res) => {
       const parsed = JSON.parse(body || "{}");
       sendJson({
         model: parsed.model || "quick-balanced",
-        system_fingerprint: "us.anthropic.claude-sonnet-4-6",
+        actualModel: "us.anthropic.claude-sonnet-4-6",
         choices: [
           {
             message: {
@@ -560,6 +562,7 @@ const server = http.createServer((req, res) => {
     return sendJson({
       totals: { requests: 42, errors: 0, totalTokens: 128400, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, cacheHitRatePercent: 72.7 },
       byModel: [{ name: "claude-sonnet-5-5-think", model: "claude-sonnet-5-5-think", requests: 42, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, totalTokens: 128400 }],
+      byRoutingTier: [{ name: "quick-balanced-think", model: "quick-balanced-think", requests: 42, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, totalTokens: 128400 }],
       byRoutedModel: [{ name: "claude-sonnet-4-6", model: "claude-sonnet-4-6", requests: 42, inputTokens: 110000, cacheReadTokens: 80000, outputTokens: 18400, totalTokens: 128400 }],
       byAccount: [{ name: "acct-1@example.com", slotId: "slot-01", label: "acct-1@example.com", requests: 42, totalTokens: 128400 }],
       byKey: [{ name: "team-dev", keyName: "team-dev", requests: 42, totalTokens: 128400 }],
@@ -1053,6 +1056,13 @@ try {
   await sleep(500);
 
   await auditCurrentView("1440-zh-light-overview");
+  await evalJs(`window.setOvDist('tier')`);
+  assert.equal(await evalJs(`document.getElementById('ovDistTitle').textContent`), "网关发起档位分布（按 Token）");
+  assert.ok(await evalJs(`document.getElementById('ovDonut').textContent.includes('quick-balanced-think')`));
+  await evalJs(`window.setOvDist('routed')`);
+  assert.equal(await evalJs(`document.getElementById('ovDistTitle').textContent`), "实际路由模型分布（按 Token）");
+  await evalJs(`window.setOvDist('model')`);
+  await auditCurrentView("1440-zh-light-overview-model-routing-distributions");
   await evalJs(`document.querySelector('[data-tab="credentials"]').click()`);
   await sleep(140);
   await auditCurrentView("1440-zh-light-credentials");

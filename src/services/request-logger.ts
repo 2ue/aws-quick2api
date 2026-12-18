@@ -71,6 +71,8 @@ export interface RequestTraceSummary {
   protocol: RequestProtocolTag;
   stream: boolean;
   requestedModel: string;
+  /** Quick route tier selected by the gateway for this request (for example `quick-smart`). */
+  routingTier?: string;
   canonicalModel?: string;
   normalizations?: string[];
   clientKeyId?: string;
@@ -202,6 +204,9 @@ export class RequestTraceLogger {
       protocol,
       stream: turn.stream,
       requestedModel: detachString(String(turn.requestedModel || "").slice(0, 256)),
+      ...(turn.modelRoute?.internalId || turn.modelRoute?.quickId
+        ? { routingTier: turn.modelRoute.internalId || turn.modelRoute.quickId }
+        : {}),
       ...(turn.modelRoute ? { canonicalModel: turn.modelRoute.canonicalModel, agentMode: turn.modelRoute.agentMode, thinkingEffort: turn.modelRoute.thinkingEffort, normalizations: turn.modelRoute.normalizations } : {}),
       ...(clientKeyMeta?.keyId ? { clientKeyId: clientKeyMeta.keyId } : {}),
       ...(clientKeyMeta?.keyName ? { clientKeyName: clientKeyMeta.keyName } : {}),
@@ -551,6 +556,7 @@ export class RequestTraceLogger {
               : "openai-chat",
           stream: Boolean(r.stream),
           requestedModel: typeof r.requestedModel === "string" ? r.requestedModel : "auto",
+          ...(typeof r.routingTier === "string" && r.routingTier ? { routingTier: r.routingTier } : {}),
           ...(typeof r.clientKeyId === "string" ? { clientKeyId: r.clientKeyId } : {}),
           ...(typeof r.clientKeyName === "string" ? { clientKeyName: r.clientKeyName } : {}),
           ...(this.recordClientIp && typeof r.clientIp === "string" ? { clientIp: r.clientIp } : {}),
