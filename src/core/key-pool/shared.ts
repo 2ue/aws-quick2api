@@ -16,6 +16,7 @@ import {
   type LbStrategy,
   type RoutedModelThinkingMode,
   type SanitizeClientSystemPromptMode,
+  type ToolBridgeMode,
 } from "../types.js";
 
 export interface KeyIdentitySummary {
@@ -210,6 +211,7 @@ export interface PoolRoutingSettings {
   proactiveWorkspaceTools: boolean;
   toolBridgeExtraNote?: string;
   sanitizeClientSystemPrompt: SanitizeClientSystemPromptMode;
+  toolBridgeMode: ToolBridgeMode;
   showRoutedModelInThinking: RoutedModelThinkingMode;
   chatAgentId?: string;
 }
@@ -233,6 +235,7 @@ export interface PoolRoutingState {
   proactiveWorkspaceTools: boolean;
   toolBridgeExtraNote?: string;
   sanitizeClientSystemPrompt: SanitizeClientSystemPromptMode;
+  toolBridgeMode?: ToolBridgeMode;
   showRoutedModelInThinking: RoutedModelThinkingMode;
   chatAgentId?: string;
 }
@@ -274,6 +277,7 @@ export type UpstreamKeyPoolConfig = Pick<
       | "proactiveWorkspaceTools"
       | "toolBridgeExtraNote"
       | "sanitizeClientSystemPrompt"
+      | "toolBridgeMode"
       | "showRoutedModelInThinking"
     >
   > & {

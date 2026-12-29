@@ -5,6 +5,8 @@ import {
   type NormalizedImage,
   type NormalizedToolResult,
   type ParsedProtocolTurn,
+  type StructuredHistoryBlock,
+  type StructuredHistoryTurn,
   type TurnTokenMetrics,
 } from "../core/types.js";
 import {
@@ -17,6 +19,8 @@ import { parseStopSequences } from "../core/stop-sequence-matcher.js";
 import { aliasToolNameForUpstream, formatHistoryToolCall } from "../core/tool-bridge.js";
 import {
   buildSlimRawBody,
+  appendStructuredTurnBlocks,
+  coerceToolInputObject,
   collectTurnEvents,
   dedupeSupersededMidSystemNotices,
   estimateImageTokens,
@@ -68,6 +72,8 @@ export function parseChatCompletionsRequest(
   let sawNonSystemTurn = false;
   let sawAssistantTurn = false;
   const items: ChatTurnLine[] = [];
+  const collectStructuredHistory = tools.length > 0 && toolChoice !== "none";
+  const structuredHistory: StructuredHistoryTurn[] = [];
   const allImages: NormalizedImage[] = [];
   const allFiles: NormalizedFile[] = [];
 
@@ -105,6 +111,16 @@ export function parseChatCompletionsRequest(
       const name = rawName ? aliasToolNameForUpstream(rawName, takenToolLowerNames) : "";
       const meta = [name ? `name=${name}` : "", callId ? `id=${callId}` : ""].filter(Boolean).join(" ");
       const toolFallback = images.length ? "[Image]" : files.length ? `[File: ${files.map((f) => f.filename).join(", ")}]` : "[empty]";
+      if (collectStructuredHistory && callId.trim()) {
+        appendStructuredTurnBlocks(structuredHistory, "user", [
+          {
+            type: "tool_result",
+            toolUseId: callId.trim(),
+            content: text,
+            ...(images.length > 0 ? { hasImages: true } : {}),
+          },
+        ]);
+      }
       items.push({
         role: "tool",
         text,
@@ -120,7 +136,11 @@ export function parseChatCompletionsRequest(
       const hasTools = Array.isArray(rawMsg.tool_calls) && rawMsg.tool_calls.length > 0;
       const parts: string[] = [];
       const toolCallRefs: Array<{ id: string; name: string }> = [];
-      if (text.trim()) parts.push(`[ASSISTANT]:\n${text}`);
+      const assistantBlocks: StructuredHistoryBlock[] = [];
+      if (text.trim()) {
+        parts.push(`[ASSISTANT]:\n${text}`);
+        if (collectStructuredHistory) assistantBlocks.push({ type: "text", text });
+      }
       if (hasTools) {
         const callsDesc = (rawMsg.tool_calls as unknown[])
           .map((tc) => {
@@ -133,6 +153,14 @@ export function parseChatCompletionsRequest(
                 ? fn.arguments
                 : {};
             if (id || name) toolCallRefs.push({ id, name });
+            if (collectStructuredHistory && id.trim() && name.trim()) {
+              assistantBlocks.push({
+                type: "tool_use",
+                id: id.trim(),
+                name: name.trim(),
+                input: coerceToolInputObject(rawArgs),
+              });
+            }
             return formatHistoryToolCall(name, rawArgs, id, takenToolLowerNames);
           })
           .filter(Boolean);
@@ -143,6 +171,9 @@ export function parseChatCompletionsRequest(
             parts.push(`[ASSISTANT]:\n${callsDesc.join("\n")}`);
           }
         }
+      }
+      if (collectStructuredHistory && assistantBlocks.length > 0) {
+        appendStructuredTurnBlocks(structuredHistory, "assistant", assistantBlocks);
       }
       if (parts.length > 0) {
         items.push({
@@ -155,6 +186,16 @@ export function parseChatCompletionsRequest(
         });
       }
       continue;
+    }
+
+    if (collectStructuredHistory) {
+      const userBlocks: StructuredHistoryBlock[] = [];
+      if (text) userBlocks.push({ type: "text", text });
+      for (let i = 0; i < images.length; i += 1) userBlocks.push({ type: "image" });
+      for (const f of files) userBlocks.push({ type: "text", text: `[File: ${f.filename}]` });
+      if (userBlocks.length > 0) {
+        appendStructuredTurnBlocks(structuredHistory, "user", userBlocks);
+      }
     }
 
     items.push({
@@ -264,6 +305,7 @@ export function parseChatCompletionsRequest(
     trailingToolResults,
     ...(trailingUserText ? { trailingUserText } : {}),
     ...(trailingImages.length ? { trailingImages } : {}),
+    ...(structuredHistory.length > 0 ? { structuredHistory } : {}),
     hasToolResults: items.some((it) => it.role === "tool") || trailingToolResults.length > 0,
     stream: body.stream === true,
     includeStreamUsage: isRecord(body.stream_options) && body.stream_options.include_usage === true,

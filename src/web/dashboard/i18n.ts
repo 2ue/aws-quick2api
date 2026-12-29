@@ -495,13 +495,13 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "思考档位传法：① 模型名后缀如": "Reasoning effort: ① model suffix like",
       "；② 标准参数": "; ② standard param",
       "（网关自动映射）": " (auto-mapped by gateway)",
-      "Opus 5.5 任务通道 (": "Opus 5.5 Task Lane (",
-      "默认关闭。开启后可使用": "Off by default. Enables",
-      "（默认关闭思考，支持按需调高档位）；关闭后立即隐藏并拦截调用。": " (thinking off by default, raise effort on demand); hides & blocks requests when off.",
-      "Opus 5.5 热持续会话（闲置自动硬清）": "Opus 5.5 Warm Sessions (Auto-Purge Idle)",
+      "实验性任务流通道 (": "Experimental Task Lane (",
+      "默认关闭。开启后通过 scheduled 任务流暴露": "Off by default. Exposes",
+      "（默认关闭思考，支持按需调高档位；2026-12 调整前曾路由至 Opus 5.5，最新底层模型由 AWS Quick 动态决定，请以实时日志或自测为准）；关闭后立即隐藏并拦截调用。": " via the scheduled task stream (thinking off by default, raise effort on demand; historically routed to Opus 5.5 prior to Dec 2026 — actual served model is dynamically decided by AWS Quick, verify in Request Logs or live probes); hides & blocks calls when off.",
+      "任务流热持续会话（闲置自动硬清）": "Task Lane Warm Sessions (Auto-Purge Idle)",
       "续聊更快更省额度，闲置 30 分钟自动彻底清理云端记录（将同步清空该账号云端回收站）；关闭则每轮用完立即清理。": "Faster & cheaper follow-ups; hard-purges after 30 min idle (also empties that account's AWS Quick cloud trash). When off, clears every turn.",
-      "Opus 5.5 任务通道": "Opus 5.5 Task Lane",
-      "Opus 5.5 热持续会话": "Opus 5.5 Warm Sessions",
+      "实验性任务流通道": "Experimental Task Lane",
+      "任务流热持续会话": "Task Lane Warm Sessions",
       "清理会话": "Clear Sessions",
       "导入 JSON": "Import JSON",
       "导出 JSON": "Export JSON",
@@ -559,9 +559,9 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "收起新版默认": "Hide New Default",
       "知道了（保留我的）": "Keep Mine",
       "当前版本官方内置默认模板（只读参考）": "Current Version Built-In Default Prompt (Read-Only Reference)",
-      "Opus 5.5 定时锚点指令": "Opus 5.5 Anchor Prompt",
-      "Opus 5.5 任务通道高信任锚点指令；修改保存后下次请求自动原地热升级。": "High-trust prompt_override for the Opus 5.5 task-lane anchor; auto-upgrades on next request.",
-      "Opus 5.5 长对话工具防漂移周期": "Opus 5.5 Tool-Spec Refresh Cadence",
+      "任务流定时锚点指令": "Task Lane Anchor Prompt",
+      "任务流通道高信任锚点指令；修改保存后下次请求自动原地热升级。": "High-trust prompt_override for the task-lane anchor; auto-upgrades on next request.",
+      "任务流长对话工具防漂移周期": "Task Lane Tool-Spec Refresh Cadence",
       "热续聊每隔指定轮次（或检测到漂移/拒答时）自动重发完整工具表，防止超长会话失忆。": "Periodically resends full tool schemas on long warm threads (or immediately on drift/refusal).",
       "每 6 轮重发（默认 · 推荐）": "Every 6 Turns (Default)",
       "每 4 轮重发（高频工具场景）": "Every 4 Turns (Heavy Tools)",
@@ -589,10 +589,17 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       "新号自动绑定默认助手": "Auto-Bind Default Agent",
       "将当前 Cloud 默认智能体指令按 5 个一批同步到存量账号": "Sync current Cloud Default Agent prompt to existing accounts in batches of 5",
       "工作区主动行动力提示": "Proactive Workspace Lookup",
-      "Opus 5.5 工具防漂移": "Opus 5.5 Anti-Drift",
+      "任务流工具防漂移": "Task Lane Anti-Drift",
       "可自定义": "Customizable",
       "一键复制全部（发给 AI）": "Copy All for AI",
-      "复制全部提示词 Markdown 摘要，方便粘贴给 AI 辅助评估或改写": "Copy all prompt groups as Markdown to paste into an AI assistant for review or tuning"
+      "复制全部提示词 Markdown 摘要，方便粘贴给 AI 辅助评估或改写": "Copy all prompt groups as Markdown to paste into an AI assistant for review or tuning",
+      "工具调用桥接模式": "Tool Bridge Mode",
+      "OAuth 账号优先走原生 Outpost MCP 通道，Web Cookie 等自动回退 XML 桥接（推荐）。": "Uses native Outpost MCP for OAuth accounts and falls back to XML bridge for Web Cookie accounts (recommended).",
+      "仅允许使用原生 Outpost MCP 工具通道（需 OAuth 凭证）；Web Cookie 等不支持的凭证将直接报错而非回退 XML。": "Uses native Outpost MCP only (requires OAuth credentials); non-OAuth credentials fail fast instead of falling back to XML.",
+      "强制使用传统 XML <tool_call> 提示词桥接，不启用 Outpost 虚拟设备与技能预加载。": "Forces legacy XML <tool_call> prompt bridging without virtual Outpost registration or skill preloading.",
+      "自动（原生 Outpost · 默认推荐）": "Auto (Native Outpost · Default)",
+      "仅原生 Outpost MCP 通道": "Native Outpost MCP Only",
+      "传统 XML <tool_call> 桥接": "Legacy XML <tool_call> Bridge"
     };
 
 
@@ -709,11 +716,11 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
           cSelMenu.appendChild(item);
         });
         const rect = trigger.getBoundingClientRect();
-        cSelMenu.style.minWidth = Math.max(rect.width, 160) + "px";
+        cSelMenu.style.minWidth = Math.min(Math.max(rect.width, 160), Math.max(120, window.innerWidth - 16)) + "px";
         cSelMenu.classList.add("open");
         const mw = cSelMenu.offsetWidth || rect.width;
         const mh = cSelMenu.offsetHeight || 200;
-        const left = Math.min(window.innerWidth - mw - 12, Math.max(12, rect.left));
+        const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.left));
         const top = rect.bottom + mh + 12 > window.innerHeight ? Math.max(12, rect.top - mh - 4) : rect.bottom + 4;
         cSelMenu.style.left = left + "px";
         cSelMenu.style.top = top + "px";
@@ -810,6 +817,10 @@ export function renderDashboardI18nScript(serializedDashPath: string): string {
       if ($("credBatchEnableBtn")) $("credBatchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
       if ($("ckBatchEnableBtn")) $("ckBatchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
       if ($("batchEnableBtn")) $("batchEnableBtn").textContent = currentLang === "en" ? "Enable" : "启用";
+      document.querySelectorAll("option[data-custom-turns]").forEach((o) => {
+        const cv = o.getAttribute("data-custom-turns") || "";
+        if (cv) o.textContent = cv === "0" ? tr("关闭定期重发（仅漂移时补发）", "Periodic Off (Drift Only)") : tr("每 " + cv + " 轮重发", "Every " + cv + " Turns");
+      });
       if (typeof syncAllSelects === 'function') syncAllSelects();
       if (typeof window.__syncPromptUiState === 'function') window.__syncPromptUiState();
       if ($("langToggleBtn")) $("langToggleBtn").querySelector(".tb-lbl").textContent = currentLang === "en" ? "EN" : "中文";

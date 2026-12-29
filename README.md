@@ -4,7 +4,7 @@
 
 **自托管 AWS Quick 的 OpenAI & Anthropic 双协议 API 网关**
 
-将本人合法自有的 AWS Quick 账号适配为标准 API，开箱对接 Claude Code / Codex CLI / Cursor / Cherry Studio，支持 Sonnet 5.5 与实验性 Opus 5.5 任务流通道，自带 Web 管理台。
+将本人合法自有的 AWS Quick 账号适配为标准 API，开箱对接 Claude Code / Codex CLI / Cursor / Cherry Studio，内置原生 Outpost MCP 工具引擎、多档位与实验性任务流通道，自带 Web 管理台。
 
 [![Release](https://img.shields.io/github/v/release/kuk-888/aws-quick2api?display_name=tag&sort=semver&style=flat-square)](https://github.com/kuk-888/aws-quick2api/releases)
 [![GHCR](https://img.shields.io/badge/GHCR-aws--quick2api-2496ED?logo=docker&logoColor=white&style=flat-square)](https://github.com/kuk-888/aws-quick2api/pkgs/container/aws-quick2api)
@@ -14,7 +14,7 @@
 
 简体中文 · **[English](./README_EN.md)**
 
-[主要特性](#主要特性) · [界面预览](#界面预览) · [快速开始](#快速开始) · [凭证导入](#凭证导入教程) · [模型路由](#模型映射与实测路由参考) · [环境变量](#环境变量)
+[主要特性](#主要特性) · [原生 MCP 工具引擎](#原生-outpost-mcp-工具引擎) · [界面预览](#界面预览) · [快速开始](#快速开始) · [凭证导入](#凭证导入教程) · [模型路由](#模型映射与动态路由观测) · [环境变量](#环境变量)
 
 </div>
 
@@ -38,7 +38,8 @@
 | :--- | :--- |
 | **双协议 API 兼容** | 同时提供 OpenAI（Chat / Responses）与 Anthropic（Messages）标准接口，支持流式输出、工具调用、深度思考、联网搜索与多图 / PDF 解析。 |
 | **主流编程客户端即插即用** | 原生适配 **Claude Code、Codex CLI、Cursor、Windsurf、Cline、Roo / Kilo Code、Cherry Studio** 等 11+ 款客户端，稳定支持大上下文与大规模 MCP 工具集。 |
-| **多档位与实验性 Opus 5.5** | 支持 `quick-fast` / `quick-balanced` / `quick-smart` 档位（日常编码推荐 `quick-balanced`），内置可选开启的**实验性 Opus 5.5 任务流通道（`quick-opus55`）**与思考强度调节。 |
+| **原生 Outpost MCP 工具引擎** | 默认 `TOOL_BRIDGE_MODE=auto`：OAuth 账号通过 AWS Quick 原生 MCP 工具通道交付客户端工具，支持真并行调用与同连接 `tool_result` 续传，Web Cookie 自动回退 XML 桥接。 |
+| **多档位与实验性任务流通道** | 支持 `quick-fast` / `quick-balanced` / `quick-smart` 档位与可选开启的**实验性 `scheduled` 任务流通道（保留历史 ID `quick-opus55`）**、别名兼容与思考强度调节；底层模型由 AWS Quick 服务端动态路由并支持实时观测。 |
 | **免装客户端 · 网页授权** | Docker 一行部署，管理台内置 **2 步网页 OAuth 授权**（90 天自动续期），同步支持浏览器 Cookie 导入与 JSON 批量备份恢复。 |
 | **无痕隐私与秒级热续传** | 默认无痕模式不留云端历史；长连接增量复用让多轮首字低至 **1.2–3.2 秒**，支持超长上下文自动带外上传与多账号故障无感切号。 |
 | **多租户隔离与 Web 管理台** | 自带中英双语管理台（`/dashboard`），支持账号池分组调度、单号独立代理、子密钥权限/并发管控、云沙盒默认拦截、账号 PII 流式脱敏与**网页一键无损热更新**。 |
@@ -55,6 +56,16 @@
 - **企业级安全防线（默认开启）**：默认 `ALLOW_CLOUD_SANDBOX_TOOLS=false` 拦截上游云端沙盒越权访问并按当前线程严格白名单校验附件路径；按 `子密钥 + IP 哈希 + 上下文标签` 隔离热会话与 WS 帧；内置按槽位动态对齐的上游账号 PII 流式脱敏器（覆盖正文、思考链与工具参数）；支持高熵子 Key 免受同 IP 撞库连坐与反代真实 IP 策略（`TRUST_PROXY`）。
 
 </details>
+
+---
+
+## 原生 Outpost MCP 工具引擎
+
+默认开启 `TOOL_BRIDGE_MODE=auto`（可在 Web 管理台随时在 `auto` / `native` / `xml` 间热切换），OAuth 账号优先走 AWS Quick 原生 MCP 工具协议，而非仅靠提示词模拟 XML：
+
+- **更稳的工具调用与真并行**：按会话注册临时虚拟设备工具集，支持多工具单轮并行齐发，显著降低新版上游模型上的工具拒答与参数转义失真。
+- **同连接低延迟续传**：工具结果（`tool_result`）直接在已驻留的 WebSocket 上回传继续生成，减少历史重放开销；冷启动或切号时自动导入结构化历史上下文。
+- **全通道兼容与自动回收**：同时支持标准对话与 `scheduled` 任务流通道，离线虚拟设备自动清理；Web Cookie 账号自动回退传统 `<tool_call>` 桥接。
 
 ---
 
@@ -194,22 +205,26 @@ codex
 默认选项始终是「原生 JSON 备份」，不会自动识别 yuanzhang 格式。每次重新打开导入窗口都会恢复默认选项。独立 API 为 `POST /v1/admin/keys/import-yuanzhang-json`，请求体直接传入该格式 JSON，使用管理员会话鉴权；原生导入 API 保持原样。源程序的 active_id、分组、优先级和代理池引用不会改变本网关的路由配置。详见[格式与验证说明](docs/yuanzhang-json-import.md)。
 ---
 
-## 模型映射与实测路由参考
+## 模型映射与动态路由观测
 
-| 模型 ID | 档位 | 默认思考 | 实测大概率路由 | 推荐场景 |
+> [!NOTE]
+> **动态路由说明（含 2026-12 上游调整）**：底层实际服务的模型完全由 AWS Quick 服务端根据档位、线程作用域、账号订阅与实时策略动态路由，**可能随时调整且不另行通知**。在 AWS Quick **2026-12** 上游路由策略调整之前，`quick-fast` / `quick-balanced` / `quick-opus55`（`scheduled` 任务流作用域）历史上曾普遍倾向于落到 Haiku 5.5 / Sonnet 5.5 / Opus 5.5（因此沿用了历史模型 ID `quick-opus55`）；调整后各档位均**不保证固定命中特定模型版本**，请以自有账号的实时观测结果为准。
+
+| 模型 ID | 档位 / 作用域 | 默认思考 | 历史参考倾向（非固定） | 推荐场景 |
 | :--- | :--- | :--- | :--- | :--- |
-| `quick-fast` | `fast` | `off` | `claude-haiku-5-5` | 轻量极速、日常问答与高并发 |
-| **`quick-balanced`** | `balanced` | `off` | `claude-sonnet-5-5` | **主力推荐**：Claude Code / IDE 日常编码与工具调用最稳默认 |
-| `quick-balanced-think` | `balanced` | `medium` | `claude-sonnet-5-5` | 日常编码 + 深度思考 |
-| `quick-smart` | `smart` | `off` | `claude-sonnet-5`（试用号默认）/ `opus-5-5`（视订阅） | 复杂推理与架构设计（试用号现默认降级至 `sonnet-5`，日常主力仍推荐 `quick-balanced`） |
-| `quick-smart-think` | `smart` | `high` | `claude-sonnet-5`（试用号默认）/ `opus-5-5`（视订阅） | 复杂推理 + 高强度深度思考 |
-| `quick-advanced` | `advanced` | `high` | 视账号订阅权限 | 高级工作流（无权限时可在管理台隐藏） |
-| **`quick-opus55`** | `smart`（任务流） | `off`（可升档） | `claude-opus-5-5`（视上游策略） | **实验特性（默认关闭）**：试用号想用 Opus 5.5 可在管理台热启或设 `TASK_LANE_ENABLED=true`，详见 [task-lane-opus55.md](./docs/task-lane-opus55.md) |
+| `quick-fast` | `fast` | `off` | 2026-12 前历史多见 Haiku 5.5（现由上游动态决定） | 轻量极速、日常问答与高并发 |
+| **`quick-balanced`** | `balanced` | `off` | 2026-12 前历史多见 Sonnet 5.5（现由上游动态决定） | **主力推荐**：Claude Code / IDE 日常编码与工具调用默认档位 |
+| `quick-balanced-think` | `balanced` | `medium` | 同 `balanced` 档位（上游动态路由） | 日常编码 + 深度思考 |
+| `quick-smart` | `smart` | `off` | 视账号订阅与上游策略动态分配（常见 Sonnet 5 / Opus 系列等） | 复杂推理与架构设计（具体落点以实时观测为准） |
+| `quick-smart-think` | `smart` | `high` | 同 `smart` 档位（上游动态路由） | 复杂推理 + 高强度深度思考 |
+| `quick-advanced` | `advanced` | `high` | 视账号订阅权限与上游策略动态分配 | 高级工作流（无权限时可在管理台隐藏） |
+| **`quick-opus55`** | `smart`（`scheduled` 任务流） | `off`（可升档） | 2026-12 前历史多见 Opus 5.5（保留历史 ID，现由上游动态决定） | **实验特性（默认关闭）**：走 `scheduled` 任务流作用域；可在管理台热启或设 `TASK_LANE_ENABLED=true`，详见 [task-lane-opus55.md](./docs/task-lane-opus55.md) |
 
-> **选型速览**：
-> - **新手首选 `quick-balanced`**：默认路由更新一代的 `claude-sonnet-5-5`，工具调用兼容性最好、响应快，适合作为 Claude Code / Codex / Cursor 日常主力模型。
-> - **试用账号想用 Opus 5.5**：目前试用账号的 `smart` 档位已默认降级至 `claude-sonnet-5`；如需尝试 `claude-opus-5-5`，可在 Web 管理台「路由与策略」一键热启实验性 `quick-opus55` 通道（具体可用性与底层模型以 AWS 上游策略为准）。
-> - **路由由上游决定**：实际落到的底层模型完全由 AWS Quick 服务端根据档位与自有账号订阅动态分配，开启思考时会在思考块首行与后台日志实时展示观测到的底层模型。
+> **如何核验你账号的实际实时路由模型**：
+> - **Web 管理台 Trace Drawer**：在管理台请求明细抽屉查看 **「实际路由」**（`Routed Model`）字段；
+> - **HTTP 响应头**：所有接口均返回 `x-quick-routed-model`（及 `x-quick-mode` / `x-quick-effort`）；
+> - **可选思考块首行**：默认 `SHOW_ROUTED_MODEL_IN_THINKING=true` 时在思考轮首行展示 `routed=` / `routed≈`（可热切为 `always` 或 `false`）；
+> - **命令行实时拨测**：在仓库目录下运行 `npm run probe:live` 对自有账号各档位与任务流通道执行实测探测。
 
 <br>
 
@@ -235,7 +250,7 @@ codex
 | `ADMIN_PASSWORD` | - | 管理台登录密码（**公网部署必填**；留空时仅允许本机 `127.0.0.1` 首次初始化） |
 | `GATEWAY_TOKEN` | - | 可选的首次引导 API 密钥（留空会自动生成随机 `sk-aq-...`，到管理台复制即可；占位值会被拒绝启动） |
 | `INCOGNITO` | `true` | 原生无痕模式（不留云端历史，管理台可热切换）；个人独享高并发可设为 `false` 以支持断连云端续传 |
-| `TASK_LANE_ENABLED` | `false` | 开启实验性 Opus 5.5 任务流通道（`quick-opus55`，管理台可热切换）；详见 [task-lane-opus55.md](./docs/task-lane-opus55.md) |
+| `TASK_LANE_ENABLED` | `false` | 开启实验性 `scheduled` 任务流通道（暴露历史模型 ID `quick-opus55`，底层模型由上游动态路由，管理台可热切换）；详见 [task-lane-opus55.md](./docs/task-lane-opus55.md) |
 
 <br>
 
@@ -250,6 +265,7 @@ codex
 | `WEB_SEARCH_ENABLED` | `true` | 开启 AWS Quick 原生联网搜索 |
 | `SHOW_ROUTED_MODEL_IN_THINKING` | `true` | 思考块首行路由展示模式（`true` 仅思考轮显示 / `always` 全显 / `false` 关闭，管理台可热切换） |
 | `SANITIZE_CLIENT_SYSTEM_PROMPT` | `whitelist` | IDE 系统提示词策略（管理台可热切换）：`whitelist`（默认，纯聊天原样保留，仅提取 11 款重型 IDE 规则文件与工作目录降拒答）、`false`（最小改动）、`strip`（纯净模式） |
+| `TOOL_BRIDGE_MODE` | `auto` | 工具调用桥接模式（管理台可热切换）：`auto`（默认，OAuth 账号优先走原生 `putOutpost` MCP 工具通道，Web Cookie 等自动回退 XML 桥接）、`native`（仅原生 Outpost MCP）、`xml`（传统 `<tool_call>` XML 桥接） |
 | `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` | - | 全局默认出口代理（遵循含 IPv6/通配符的 `NO_PROXY`；单账号独立 HTTP/SOCKS5 代理可在管理台覆盖） |
 | `ALLOW_CLOUD_SANDBOX_TOOLS` | `false` | 默认禁用上游云端沙盒工具防止多租户跨会话越权（仅在单人私有部署有明确需求时开启） |
 | `REDACT_UPSTREAM_ACCOUNT_PII` | `true` | 默认开启按槽位动态对齐的上游账号隐私流式脱敏（防输出泄露上游账号邮箱/特征名/12 位 ID） |
@@ -294,6 +310,12 @@ flowchart LR
 - 问题反馈与功能建议欢迎提交 [GitHub Issues](https://github.com/kuk-888/aws-quick2api/issues)。
 - 交流与使用反馈欢迎加入 [Telegram 交流群](https://t.me/+-2B2GA8qESpjYWZl)。
 - 感谢 [LINUX DO](https://linux.do) 社区提供开放、友善的技术交流平台。
+
+---
+
+## 致谢
+
+- 感谢 [**Jinxuans/AWS-Quick2API**](https://github.com/Jinxuans/AWS-Quick2API)（MIT）在 AWS Quick 原生 Outpost MCP 工具调用协议上的公开探索，启发了本项目的原生工具引擎实现（详见 [NOTICE](./NOTICE)）。
 
 ---
 

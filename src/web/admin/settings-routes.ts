@@ -19,6 +19,7 @@ import {
   GatewayError,
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
+  parseToolBridgeMode,
 } from "../../core/types.js";
 import { isRecord } from "../../protocols/common.js";
 import { openAiChatAdapter } from "../../protocols/openai.js";
@@ -45,6 +46,14 @@ export async function tryHandleAdminSettingsRoutes(
   const { config, engine, keyPool, modelAccess, traceLogger, readJsonBody, sendJson } = ctx;
 
   // 5. Routing & Prompt Settings
+  if (route === "/v1/admin/settings" && req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      settings: buildAdminSettingsPayload(keyPool),
+    });
+    return true;
+  }
+
   if (route === "/v1/admin/settings" && req.method === "POST") {
     const body = await readJsonBody(req, config.maxBodyBytes);
     if (!isRecord(body)) throw new GatewayError("JSON object expected.", 400, "invalid_request_error");
@@ -164,6 +173,25 @@ export async function tryHandleAdminSettingsRoutes(
         );
       }
     }
+    if (body.toolBridgeMode !== undefined) {
+      if (typeof body.toolBridgeMode === "string") {
+        const rawMode = body.toolBridgeMode.trim().toLowerCase();
+        if (rawMode !== "auto" && rawMode !== "native" && rawMode !== "xml") {
+          throw new GatewayError(
+            "Invalid `toolBridgeMode` value (expected 'auto', 'native', or 'xml').",
+            400,
+            "invalid_request_error",
+          );
+        }
+        patch.toolBridgeMode = parseToolBridgeMode(rawMode);
+      } else {
+        throw new GatewayError(
+          "Invalid `toolBridgeMode` value (expected 'auto', 'native', or 'xml').",
+          400,
+          "invalid_request_error",
+        );
+      }
+    }
     if (body.showRoutedModelInThinking !== undefined) {
       if (typeof body.showRoutedModelInThinking === "boolean") {
         patch.showRoutedModelInThinking = parseRoutedModelThinkingMode(body.showRoutedModelInThinking);
@@ -216,6 +244,7 @@ export async function tryHandleAdminSettingsRoutes(
     config.proactiveWorkspaceTools = nextSettings.proactiveWorkspaceTools;
     config.toolBridgeExtraNote = nextSettings.toolBridgeExtraNote;
     config.sanitizeClientSystemPrompt = nextSettings.sanitizeClientSystemPrompt;
+    config.toolBridgeMode = nextSettings.toolBridgeMode;
     config.showRoutedModelInThinking = nextSettings.showRoutedModelInThinking;
     if ((prevSettings.taskLaneAnchorPrompt || "") !== (nextSettings.taskLaneAnchorPrompt || "")) {
       clearAllScheduledAnchorCaches();
@@ -233,6 +262,7 @@ export async function tryHandleAdminSettingsRoutes(
     if (
       (prevSettings.chatAgentId || "") !== (nextSettings.chatAgentId || "") ||
       prevSettings.sanitizeClientSystemPrompt !== nextSettings.sanitizeClientSystemPrompt ||
+      prevSettings.toolBridgeMode !== nextSettings.toolBridgeMode ||
       prevSettings.proactiveWorkspaceTools !== nextSettings.proactiveWorkspaceTools ||
       (prevSettings.toolBridgeExtraNote || "") !== (nextSettings.toolBridgeExtraNote || "")
     ) {
@@ -335,10 +365,10 @@ export async function tryHandleAdminSettingsRoutes(
         id: "task_anchor",
         category: "editable",
         editorMode: "anchor",
-        titleZh: "Opus 5.5 定时锚点指令",
-        titleEn: "Opus 5.5 Scheduled Anchor Prompt",
-        descZh: "Opus 5.5 task_stream 通道的高信任 prompt_override，修改后下次请求自动原地热升级。",
-        descEn: "High-trust prompt_override on the Opus 5.5 scheduled anchor; auto-upgrades in-place on next request.",
+        titleZh: "任务流定时锚点指令",
+        titleEn: "Task Lane Scheduled Anchor Prompt",
+        descZh: "任务流（task_stream）通道的高信任 prompt_override（实际底层模型由 AWS Quick 动态路由），修改后下次请求自动原地热升级。",
+        descEn: "High-trust prompt_override on the task_stream scheduled anchor (actual served model is dynamically routed by AWS Quick); auto-upgrades in-place on next request.",
         envKey: "TASK_LANE_ANCHOR_PROMPT",
         customized: customAnchorActive,
         hasDefaultUpdate: Boolean(customAnchorActive && s.taskLaneAnchorPromptBaseHash && s.taskLaneAnchorPromptBaseHash !== defAnchorHash),
@@ -350,8 +380,8 @@ export async function tryHandleAdminSettingsRoutes(
         editorMode: "extra",
         titleZh: "工具桥接自定义追加偏好",
         titleEn: "Tool Bridge Extra Preference Note",
-        descZh: "可选追加在工具桥接模板末尾的一句话偏好（最多 600 字），不破坏 `<tool_call>` 解析格式。",
-        descEn: "Optional preference line (up to 600 chars) appended safely after the core tool-bridge protocol.",
+        descZh: "可选追加在 XML 工具桥接模板末尾的一句话偏好（最多 600 字，仅在 XML 桥接/回退时随 `<tool_call>` 说明注入；原生 Outpost 走结构化 MCP Schema）。",
+        descEn: "Optional preference line (up to 600 chars) appended to the `<tool_call>` XML bridge prompt on XML mode/fallback (native Outpost uses structured MCP schemas).",
         envKey: "TOOL_BRIDGE_EXTRA_NOTE",
         customized: Boolean(s.toolBridgeExtraNote?.trim()),
         text: s.toolBridgeExtraNote?.trim() || "",
@@ -377,8 +407,8 @@ export async function tryHandleAdminSettingsRoutes(
       mkItem({
         id: "warm_task_reminder",
         category: "protocol",
-        titleZh: "Opus 5.5 热续聊防漂移紧凑索引",
-        titleEn: "Opus 5.5 Warm-Turn Compact Tool Index",
+        titleZh: "任务流热续聊防漂移紧凑索引",
+        titleEn: "Task Lane Warm-Turn Compact Tool Index",
         descZh: s.taskLaneToolSpecEvery > 0
           ? `热续聊中间轮发送的紧凑工具索引（每 ${s.taskLaneToolSpecEvery} 轮或漂移时自动重发完整 Schema）。`
           : "热续聊中间轮发送的紧凑工具索引（已关闭定期重发，仅检测到漂移或拒答时重发完整 Schema）。",
@@ -443,6 +473,7 @@ export async function tryHandleAdminSettingsRoutes(
         taskLaneToolSpecEvery: s.taskLaneToolSpecEvery,
         proactiveWorkspaceTools: s.proactiveWorkspaceTools,
         sanitizeClientSystemPrompt: s.sanitizeClientSystemPrompt,
+        toolBridgeMode: s.toolBridgeMode,
       },
       items,
     });

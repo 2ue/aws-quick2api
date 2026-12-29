@@ -88,6 +88,8 @@ export interface LedgerRecord {
   contextPercent?: number;
   toolCount?: number;
   emittedToolCallsCount?: number;
+  toolBridge?: "native_outpost" | "xml";
+  preloadMs?: number;
   hasThinking?: boolean;
   thinkingEffort?: string;
   outputChars?: number;
@@ -223,13 +225,19 @@ export class UsageLedger {
     const routedModel = rawRoutedModel ? rawRoutedModel.replace(/^us\.anthropic\./, "") : undefined;
     const pricingModel = pricingModelId(r.pricingModel || rawRoutedModel || routedModel || r.model);
     const estimatedCostUsd = estimateUsageCostUsd(pricingModel, r);
+    const toolBridge = r.toolBridge === "native_outpost" || r.toolBridge === "xml" ? r.toolBridge : undefined;
+    const preloadMs =
+      typeof r.preloadMs === "number" && Number.isFinite(r.preloadMs) && r.preloadMs >= 0 ? r.preloadMs : undefined;
+    const { toolBridge: _tb, preloadMs: _pm, ...rest } = r;
     const rec: LedgerRecord = {
-      ...r,
+      ...rest,
       model: r.model || UNKNOWN,
       ...(r.routingTier ? { routingTier: r.routingTier } : {}),
       ...(routedModel ? { routedModel } : {}),
       ...(pricingModel ? { pricingModel } : {}),
       ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+      ...(toolBridge ? { toolBridge } : {}),
+      ...(preloadMs !== undefined ? { preloadMs } : {}),
       key: r.key || UNKNOWN,
       ip: this.recordIp ? r.ip || UNKNOWN : UNKNOWN,
       account: r.account || UNKNOWN
@@ -684,8 +692,14 @@ export class UsageLedger {
         const rawIp = r.ip || UNKNOWN;
         if (!this.recordIp && rawIp !== UNKNOWN) scrubbedIpOnLoad = true;
         const pricingModel = pricingModelId(r.pricingModel || r.routedModel || r.model);
+        const toolBridge = r.toolBridge === "native_outpost" || r.toolBridge === "xml" ? r.toolBridge : undefined;
+        const preloadMs =
+          typeof r.preloadMs === "number" && Number.isFinite(r.preloadMs) && r.preloadMs >= 0 ? r.preloadMs : undefined;
+        const { toolBridge: _tb, preloadMs: _pm, ...rest } = r;
         return {
-          ...r,
+          ...rest,
+          ...(toolBridge ? { toolBridge } : {}),
+          ...(preloadMs !== undefined ? { preloadMs } : {}),
           ip: this.recordIp ? rawIp : UNKNOWN,
           ...(pricingModel ? { pricingModel } : {}),
           ...(Number.isFinite(r.estimatedCostUsd) ? { estimatedCostUsd: r.estimatedCostUsd } : {}),

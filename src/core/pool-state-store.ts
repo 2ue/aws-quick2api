@@ -7,10 +7,12 @@ import {
   parseRoutedModelThinkingMode,
   parseSanitizeClientSystemPromptMode,
   type AccountCooldownState,
+  parseToolBridgeMode,
   type AutoDisabledState,
   type LbStrategy,
   type RoutedModelThinkingMode,
   type SanitizeClientSystemPromptMode,
+  type ToolBridgeMode,
 } from "./types.js";
 
 export const POOL_STATE_FILENAME = "pool-state.json";
@@ -66,6 +68,7 @@ export interface PersistedPoolState {
   proactiveWorkspaceTools?: boolean;
   toolBridgeExtraNote?: string;
   sanitizeClientSystemPrompt?: SanitizeClientSystemPromptMode;
+  toolBridgeMode?: ToolBridgeMode;
   showRoutedModelInThinking?: RoutedModelThinkingMode;
 }
 
@@ -245,6 +248,9 @@ export function loadPoolStateDetailed(stateFilePath: string): PoolStateLoadResul
         ...(typeof parsed.toolBridgeExtraNote === "string" ? { toolBridgeExtraNote: parsed.toolBridgeExtraNote } : {}),
         ...(parsed.sanitizeClientSystemPrompt !== undefined
           ? { sanitizeClientSystemPrompt: parseSanitizeClientSystemPromptMode(parsed.sanitizeClientSystemPrompt) }
+          : {}),
+        ...(parsed.toolBridgeMode !== undefined
+          ? { toolBridgeMode: parseToolBridgeMode(parsed.toolBridgeMode) }
           : {}),
         ...(parsed.showRoutedModelInThinking !== undefined
           ? { showRoutedModelInThinking: parseRoutedModelThinkingMode(parsed.showRoutedModelInThinking) }

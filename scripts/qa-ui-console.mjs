@@ -36,6 +36,8 @@ import { fileURLToPath } from "node:url";
 
 import { renderDashboardHtml } from "../dist/src/web/dashboard-ui.js";
 import { ModelMappingStore } from "../dist/src/services/model-mapping-store.js";
+import { UsageLedger } from "../dist/src/services/usage-ledger.js";
+import { tapStreamWithLedger } from "../dist/src/http/stream-telemetry.js";
 import {
   buildFastClientToolPromptReminder,
   buildToolBridgePrompt,
@@ -134,6 +136,7 @@ const stateSettings = {
   proactiveWorkspaceTools: true,
   toolBridgeExtraNote: "",
   sanitizeClientSystemPrompt: "whitelist",
+  toolBridgeMode: "auto",
   showRoutedModelInThinking: "true",
 };
 
@@ -226,6 +229,7 @@ const sampleLogs = [
     startedAt: new Date(now - 15_000).toISOString(),
     ts: now - 15_000,
     at: now - 15_000,
+    ok: true,
     status: "success",
     httpStatus: 200,
     protocol: "anthropic-messages",
@@ -246,12 +250,18 @@ const sampleLogs = [
     ip: "127.0.0.1",
     userAgent: "claude-code/2.0",
     client: "Claude Code",
-    execMode: "warm_incremental",
+    execMode: "parked_tool_resume",
+    toolBridge: "native_outpost",
+    preloadMs: 1180,
     conversationHash: "hdr_bf59f889",
+    fingerprint: { conversation: "hdr_bf59f889", priorPrefix: "a1b2c3d4", currentPrefix: "e5f6a7b8" },
     messageCount: 8,
     toolCount: 12,
     emittedToolCallsCount: 2,
     contextPercent: 18.4,
+    contextTokens: 36800,
+    contextWindow: 200000,
+    contextWindowTokens: 200000,
     ttftMs: 420,
     durationMs: 1850,
     inputTokens: 12400,
@@ -264,9 +274,64 @@ const sampleLogs = [
       cacheWriteTokens: 0,
       outputTokens: 340,
       totalTokens: 12740,
+      contextWindow: 200000,
+      contextPercent: 18.4,
       resolvedModel: "claude-sonnet-4-6",
     },
-    recoveryEvents: ["native_tool_salvage", "soft_refusal_retry"],
+    recoveryEvents: ["skill_preload_retry", "native_tool_salvage"],
+    traceAvailable: true,
+  },
+  {
+    id: "req-102",
+    traceId: "req-102",
+    startedAt: new Date(now - 42_000).toISOString(),
+    ts: now - 42_000,
+    at: now - 42_000,
+    ok: true,
+    status: "success",
+    httpStatus: 200,
+    protocol: "openai-chat",
+    stream: true,
+    requestedModel: "quick-balanced",
+    model: "quick-balanced",
+    routedModel: "claude-sonnet-4-6",
+    hasThinking: false,
+    slotId: "slot-02",
+    account: "slot-02",
+    accountLabel: "acct-2@example.com",
+    key: "team-dev",
+    clientKeyName: "team-dev",
+    clientIp: "127.0.0.1",
+    ip: "127.0.0.1",
+    userAgent: "cursor/0.49",
+    client: "Cursor",
+    execMode: "warm_incremental",
+    toolBridge: "xml",
+    conversationHash: "hdr_82df5be9",
+    fingerprint: { conversation: "hdr_82df5be9", priorPrefix: "11223344", currentPrefix: "55667788" },
+    messageCount: 6,
+    toolCount: 4,
+    emittedToolCallsCount: 1,
+    contextPercent: 11.2,
+    contextWindow: 200000,
+    contextWindowTokens: 200000,
+    ttftMs: 510,
+    durationMs: 1620,
+    inputTokens: 8200,
+    cacheReadTokens: 6000,
+    outputTokens: 210,
+    totalTokens: 8410,
+    metrics: {
+      inputTokens: 2200,
+      cacheReadTokens: 6000,
+      cacheWriteTokens: 0,
+      outputTokens: 210,
+      totalTokens: 8410,
+      contextWindow: 200000,
+      contextPercent: 11.2,
+      resolvedModel: "claude-sonnet-4-6",
+    },
+    recoveryEvents: ["soft_refusal_retry"],
     traceAvailable: true,
   },
 ];
@@ -323,11 +388,11 @@ function buildLivePromptsPayload() {
   const mk = (it) => ({ ...it, bytes: Buffer.byteLength(it.text, "utf8") });
   const items = [
     mk({ id: "cloud_agent", category: "editable", editorMode: "agent", titleZh: "Cloud 默认智能体指令", titleEn: "Cloud Default Agent Instructions", descZh: "Cloud 通道自动创建/绑定 Coding Assistant 时写入 AWS 服务端的高信任指令。", descEn: "High-trust instructions published to AWS Quick's Coding Assistant on the standard Cloud lane.", envKey: "CUSTOM_AGENT_PROMPT", customized: customAgentActive, hasDefaultUpdate: Boolean(customAgentActive && s.customAgentPromptBaseHash && s.customAgentPromptBaseHash !== defAgentHash), text: activeAgent }),
-    mk({ id: "task_anchor", category: "editable", editorMode: "anchor", titleZh: "Opus 5.5 定时锚点指令", titleEn: "Opus 5.5 Scheduled Anchor Prompt", descZh: "Opus 5.5 task_stream 通道的高信任 prompt_override，修改后下次请求自动原地热升级。", descEn: "High-trust prompt_override on the Opus 5.5 scheduled anchor; auto-upgrades in-place on next request.", envKey: "TASK_LANE_ANCHOR_PROMPT", customized: customAnchorActive, hasDefaultUpdate: Boolean(customAnchorActive && s.taskLaneAnchorPromptBaseHash && s.taskLaneAnchorPromptBaseHash !== defAnchorHash), text: activeAnchor }),
-    mk({ id: "tool_bridge_extra", category: "editable", editorMode: "extra", titleZh: "工具桥接自定义追加偏好", titleEn: "Tool Bridge Extra Preference Note", descZh: "可选追加在工具桥接模板末尾的一句话偏好（最多 600 字），不破坏 `<tool_call>` 解析格式。", descEn: "Optional preference line (up to 600 chars) appended safely after the core tool-bridge protocol.", envKey: "TOOL_BRIDGE_EXTRA_NOTE", customized: Boolean(s.toolBridgeExtraNote?.trim()), text: s.toolBridgeExtraNote?.trim() || "" }),
+    mk({ id: "task_anchor", category: "editable", editorMode: "anchor", titleZh: "任务流定时锚点指令", titleEn: "Task Lane Scheduled Anchor Prompt", descZh: "任务流（task_stream）通道的高信任 prompt_override（实际底层模型由 AWS Quick 动态路由），修改后下次请求自动原地热升级。", descEn: "High-trust prompt_override on the task_stream scheduled anchor (actual served model is dynamically routed by AWS Quick); auto-upgrades in-place on next request.", envKey: "TASK_LANE_ANCHOR_PROMPT", customized: customAnchorActive, hasDefaultUpdate: Boolean(customAnchorActive && s.taskLaneAnchorPromptBaseHash && s.taskLaneAnchorPromptBaseHash !== defAnchorHash), text: activeAnchor }),
+    mk({ id: "tool_bridge_extra", category: "editable", editorMode: "extra", titleZh: "工具桥接自定义追加偏好", titleEn: "Tool Bridge Extra Preference Note", descZh: "可选追加在 XML 工具桥接模板末尾的一句话偏好（最多 600 字，仅在 XML 桥接/回退时随 `<tool_call>` 说明注入；原生 Outpost 走结构化 MCP Schema）。", descEn: "Optional preference line (up to 600 chars) appended to the `<tool_call>` XML bridge prompt on XML mode/fallback (native Outpost uses structured MCP schemas).", envKey: "TOOL_BRIDGE_EXTRA_NOTE", customized: Boolean(s.toolBridgeExtraNote?.trim()), text: s.toolBridgeExtraNote?.trim() || "" }),
     mk({ id: "tool_bridge_workspace", category: "protocol", titleZh: "工具桥接模板 · 编程/工作区工具（实时渲染）", titleEn: "Tool Bridge · Workspace / IDE Tools (Live Render)", descZh: "检测到 Bash/Read/Edit/Grep 等本地工作区工具时生成，已联动主动行动力开关与追加偏好。", descEn: "Emitted for local workspace/code toolsets; reflects live proactive-lookup toggle and extra note.", text: wsBridgePreview }),
     mk({ id: "tool_bridge_external", category: "protocol", titleZh: "工具桥接模板 · 外部业务 API 工具（实时渲染）", titleEn: "Tool Bridge · External Business API Tools (Live Render)", descZh: "针对非编程 API 工具（订单/CRM/天气等）自动切换中性外部脚本措辞，不提及本地仓库。", descEn: "Uses neutral external-script wording for non-coding API tools without mentioning local repositories.", text: bizBridgePreview }),
-    mk({ id: "warm_task_reminder", category: "protocol", titleZh: "Opus 5.5 热续聊防漂移紧凑索引", titleEn: "Opus 5.5 Warm-Turn Compact Tool Index", descZh: `热续聊中间轮发送的紧凑工具索引（每 ${s.taskLaneToolSpecEvery} 轮重发）。`, descEn: `Compact tool-name index sent on intermediate warm turns (refreshes every ${s.taskLaneToolSpecEvery} turns).`, envKey: "TASK_LANE_TOOL_SPEC_EVERY", text: warmWsReminderPreview }),
+    mk({ id: "warm_task_reminder", category: "protocol", titleZh: "任务流热续聊防漂移紧凑索引", titleEn: "Task Lane Warm-Turn Compact Tool Index", descZh: `热续聊中间轮发送的紧凑工具索引（每 ${s.taskLaneToolSpecEvery} 轮重发）。`, descEn: `Compact tool-name index sent on intermediate warm turns (refreshes every ${s.taskLaneToolSpecEvery} turns).`, envKey: "TASK_LANE_TOOL_SPEC_EVERY", text: warmWsReminderPreview }),
     mk({ id: "auto_recovery_corrections", category: "protocol", titleZh: "异常自愈纠偏提示（软拒答 & 云端工具劫持）", titleEn: "Auto-Recovery Correction Notes (Soft Refusal & Hijack)", descZh: "常规首轮零注入；仅当上游误判无本地设备软拒答或 fast 误调云端工具时自动触发单次重试纠偏。", descEn: "Zero-mutation on Attempt 1; injected only during 1-shot transparent recovery from cloud soft-refusal or fast-mode hijack.", text: autoRecoveryPreview }),
     mk({ id: "attachment_file_banner", category: "protocol", titleZh: "随轮上传文件防误读横幅", titleEn: "Per-Turn Uploaded File Disambiguation Banner", descZh: "请求包含 PDF/文档附件时自动标注为云端随轮附件而非本地路径，避免误调本地文件工具。", descEn: "Clarifies that per-turn document attachments are directly attached rather than paths on the caller's machine.", text: fileBannerPreview }),
     mk({ id: "oob_archive", category: "protocol", titleZh: "超大上下文 OOB 归档引导（带工具）", titleEn: "Oversized Context OOB Archive Header (With Tools)", descZh: "超限历史自动上传云端附件时的引导头；隐藏临时文件名防止模型误调本地 Read 工具。", descEn: "Header used when oversized transcripts offload to cloud attachments; hides temp filename to prevent local Read misfires.", text: oobColdPreview }),
@@ -550,13 +615,20 @@ const server = http.createServer((req, res) => {
     return sendJson({ token: DUMMY_SUBKEY_TOKEN });
   }
   if (p === "/v1/admin/logs") return sendJson({ logs: sampleLogs });
-  if (p === "/v1/admin/logs/req-101") {
-    return sendJson({
-      ...sampleLogs[0],
-      execMode: "warm_incremental",
-      effectiveSystemPromptChars: 1420,
-      outputChars: 980,
-    });
+  if (p.startsWith("/v1/admin/logs/") && p !== "/v1/admin/logs/clear") {
+    const traceId = decodeURIComponent(p.slice("/v1/admin/logs/".length));
+    const found = sampleLogs.find((item) => item.id === traceId);
+    if (found) {
+      return sendJson({
+        ...found,
+        effectiveSystemPromptChars: 1420,
+        upstreamSentChars: 640,
+        transcriptTotalChars: 14800,
+        outputChars: 980,
+        toolNames: ["Bash", "Read", "Edit"],
+        stopReason: "tool_use",
+      });
+    }
   }
   if (p === "/v1/admin/overview" || p === "/v1/usage") {
     return sendJson({
@@ -752,6 +824,19 @@ try {
     return res.result.value;
   };
 
+  const waitForCondition = async (expr, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const ok = await evalJs(`Boolean(${expr})`);
+      if (ok) return;
+      await sleep(40);
+    }
+    throw new Error(`Timed out waiting for condition: ${expr}`);
+  };
+
+  const waitForSelector = (sel, timeoutMs = 3000) =>
+    waitForCondition(`document.querySelector(${JSON.stringify(sel)})`, timeoutMs);
+
   const maybeShoot = async (filename) => {
     if (!SHOTS_DIR || (MODELS_ONLY_SHOTS && !filename.includes("-models"))) return;
     const { data } = await cdp("Page.captureScreenshot", { format: "png" }, sessionId);
@@ -837,6 +922,13 @@ try {
         };
         checkAvgRowHeight("credTableBody", 74);
         checkAvgRowHeight("logsTableBody", 66);
+        // - Zero .sig-row horizontal clipping across Overview #ovRecentBody and Live Logs #logsTableBody
+        document.querySelectorAll(".sig-row").forEach((sr, idx) => {
+          if (!isVisible(sr)) return;
+          if (sr.scrollWidth > sr.clientWidth + 1) {
+            problems.push("Desktop 1440px .sig-row#" + idx + " clips badges horizontally: sw=" + sr.scrollWidth + " > cw=" + sr.clientWidth);
+          }
+        });
         // - Uniform right-edge ops-row width across all visible credential rows (<= 4px spread)
         const credTb = document.getElementById("credTableBody");
         if (credTb && isVisible(credTb)) {
@@ -1064,6 +1156,15 @@ try {
   await evalJs(`window.setOvDist('model')`);
   await auditCurrentView("1440-zh-light-overview-model-routing-distributions");
   await evalJs(`document.querySelector('[data-tab="credentials"]').click()`);
+  for (let i = 0; i < 40; i += 1) {
+    const ready = await evalJs(`(() => {
+      const rows = document.querySelectorAll('#credTableBody tr').length;
+      const btn = document.getElementById('credSyncQuotaBtn');
+      return rows >= 7 && Boolean(btn) && !btn.disabled;
+    })()`);
+    if (ready) break;
+    await sleep(100);
+  }
   await sleep(140);
   await auditCurrentView("1440-zh-light-credentials");
 
@@ -1073,10 +1174,15 @@ try {
   quotaCalls.length = 0;
   holdBatchOpen = true;
   await evalJs(`document.getElementById("credSyncQuotaBtn").click()`);
-  await sleep(70);
+  for (let i = 0; i < 20; i += 1) {
+    const opened = await evalJs(`Boolean(document.getElementById("uiConfirmModal")?.classList.contains("open"))`);
+    if (opened) break;
+    await sleep(40);
+  }
   await auditCurrentView("1440-zh-light-modal-confirm");
   await evalJs(`document.getElementById("uiConfirmOkBtn").click()`);
-  await sleep(120);
+  for (let i = 0; i < 20 && quotaCalls.length === 0; i += 1) await sleep(50);
+  await sleep(60);
   assert.equal(quotaCalls.length, 1, "Batch 1 should dispatch exactly 1 /v1/quota request while held open");
   assert.equal(quotaCalls[0].slotIds.length, 5, "Batch 1 must enforce 5-per-batch chunk size");
   await auditCurrentView("1440-zh-light-credentials-batching");
@@ -1090,7 +1196,8 @@ try {
   await sleep(40);
   holdBatchOpen = false;
   releasePending();
-  await sleep(240);
+  await waitForCondition(`!document.getElementById("credSyncSplit")?.classList.contains("is-batching")`);
+  await sleep(60);
   assert.equal(quotaCalls.length, 1, "Clicking Stop must halt Batch 2 (expected 1 total quota batch, got " + quotaCalls.length + ")");
   const stillBatchingAfterStop = await evalJs(`Boolean(document.getElementById("credSyncSplit")?.classList.contains("is-batching"))`);
   assert.equal(stillBatchingAfterStop, false, "#credSyncSplit must exit .is-batching cleanly after Stop");
@@ -1103,9 +1210,10 @@ try {
   await sleep(60);
   quotaCalls.length = 0;
   await evalJs(`document.getElementById("credSyncQuotaBtn").click()`);
-  await sleep(60);
+  await waitForCondition(`document.getElementById("uiConfirmModal")?.classList.contains("open")`);
   await evalJs(`document.getElementById("uiConfirmOkBtn").click()`);
-  await sleep(240);
+  await waitForCondition(`!document.getElementById("credSyncSplit")?.classList.contains("is-batching")`);
+  for (let i = 0; i < 30 && quotaCalls.length < 2; i += 1) await sleep(40);
   assert.equal(quotaCalls.length, 2, "6 selected slots must split into 2 batches (5 + 1)");
   assert.deepEqual(quotaCalls.map((c) => c.slotIds.length), [5, 1], "Batch chunk sizes must be [5, 1]");
 
@@ -1118,9 +1226,11 @@ try {
   quotaCalls.length = 0;
   batchCalls.length = 0;
   await evalJs(`document.getElementById("credBatchEnableBtn").click()`);
-  await sleep(60);
+  await waitForCondition(`document.getElementById("uiConfirmModal")?.classList.contains("open")`);
   await evalJs(`document.getElementById("uiConfirmOkBtn").click()`);
-  await sleep(240);
+  for (let i = 0; i < 30 && quotaCalls.length < 1; i += 1) await sleep(40);
+  await waitForCondition(`!document.getElementById("credSyncSplit")?.classList.contains("is-batching")`);
+  await sleep(60);
   const enableBatchCalls = batchCalls.filter((c) => c.action === "enable");
   assert.equal(enableBatchCalls.length, 1, "Batch enable must issue 1 /v1/admin/keys/batch enable call");
   assert.equal(quotaCalls.length, 1, "Batch enable must trigger exactly 1 scoped quota sync (zero double sync)");
@@ -1131,9 +1241,11 @@ try {
   await sleep(60);
   batchCalls.length = 0;
   await evalJs(`document.getElementById("credBatchRecheckBtn").click()`);
-  await sleep(60);
+  await waitForCondition(`document.getElementById("uiConfirmModal")?.classList.contains("open")`);
   await evalJs(`document.getElementById("uiConfirmOkBtn").click()`);
-  await sleep(220);
+  for (let i = 0; i < 30 && batchCalls.filter((c) => c.action === "recheck").length < 1; i += 1) await sleep(40);
+  await waitForCondition(`!document.getElementById("credSyncSplit")?.classList.contains("is-batching")`);
+  await sleep(60);
   const recheckCalls = batchCalls.filter((c) => c.action === "recheck");
   assert.equal(recheckCalls.length, 1, "Abnormal recheck must dispatch /v1/admin/keys/batch recheck");
   const recheckedIds = recheckCalls.flatMap((c) => c.slotIds);
@@ -1261,7 +1373,15 @@ try {
   stateSettings.customAgentPrompt = "Custom QA coding assistant instructions.";
   stateSettings.customAgentPromptBaseHash = "00000000";
   await cdp("Page.reload", {}, sessionId);
-  await sleep(480);
+  for (let i = 0; i < 40; i += 1) {
+    const ready = await evalJs(`(() => {
+      const tab = document.querySelector('[data-tab="routing"]');
+      const badge = document.getElementById("promptSuiteStateBadge");
+      return Boolean(tab && badge && badge.classList.contains("pill-warn"));
+    })()`);
+    if (ready) break;
+    await sleep(80);
+  }
   await evalJs(`document.querySelector('[data-tab="routing"]').click()`);
   await sleep(140);
   assert.equal(
@@ -1270,7 +1390,8 @@ try {
     "#promptSuiteStateBadge must display pill-warn when customAgentPromptBaseHash is outdated",
   );
   await evalJs(`document.getElementById("openPromptInspectorBtn").click()`);
-  await sleep(180);
+  await waitForSelector('[data-pinsp-edit="agent"]');
+  await sleep(40);
   assert.equal(
     await evalJs(`Boolean(document.querySelector('#promptInspectorList .pill-warn'))`),
     true,
@@ -1301,7 +1422,7 @@ try {
   );
   await auditCurrentView("1440-zh-light-prompt-editor-basehash-diff");
   await evalJs(`document.getElementById("promptAckUpdateBtn").click()`);
-  await sleep(180);
+  await waitForCondition(`getComputedStyle(document.getElementById("promptUpdateBanner")).display === "none" && !document.querySelector('#promptInspectorList .pill-warn')`);
   assert.equal(
     await evalJs(`getComputedStyle(document.getElementById("promptUpdateBanner")).display`),
     "none",
@@ -1327,7 +1448,7 @@ try {
     document.getElementById("promptEditorResetBtn").click();
     document.getElementById("promptEditorSaveBtn").click();
   })()`);
-  await sleep(180);
+  await waitForCondition(`!document.getElementById("promptEditorModal").classList.contains("open") && !document.getElementById("promptSuiteStateBadge").classList.contains("pill-ok")`);
   assert.equal(stateSettings.customAgentPrompt, "", "Resetting agent prompt must clear customAgentPrompt");
   assert.equal(stateSettings.customAgentPromptBaseHash, "", "Resetting agent prompt must clear customAgentPromptBaseHash");
   await evalJs(`document.getElementById("promptInspectorCloseBtn").click()`);
@@ -1339,7 +1460,8 @@ try {
   await auditCurrentView("1440-zh-light-routing");
 
   await evalJs(`document.getElementById("openPromptInspectorBtn").click()`);
-  await sleep(180);
+  await waitForSelector('[data-pinsp-edit="extra"]');
+  await sleep(40);
   await auditCurrentView("1440-zh-light-prompt-suite");
 
   // Click "一键复制全部（发给 AI）" in ZH mode and validate real clipboard + exported Markdown structure!
@@ -1348,6 +1470,7 @@ try {
   const copiedZhMd = await evalJs(`navigator.clipboard.readText()`);
   assert.ok(copiedZhMd.includes("# aws-quick2api 系统注入提示词集（共 11 组）"), "ZH clipboard export must contain 11-group title");
   assert.ok(copiedZhMd.includes("## 给 AI 的架构背景与修改红线"), "ZH AI export must include guardrail briefing");
+  assert.ok(copiedZhMd.includes("TOOL_BRIDGE_MODE=auto"), "ZH AI export must include TOOL_BRIDGE_MODE in coupled switches");
   assert.ok(copiedZhMd.includes("## 一、可自定义热改组"), "ZH AI export must separate editable section");
   assert.ok(copiedZhMd.includes("## 二、协议内置只读参考组"), "ZH AI export must separate read-only protocol section");
   assert.ok(copiedZhMd.includes("## 三、我的调优诉求"), "ZH AI export must end with ready-to-fill tuning prompt");
@@ -1361,7 +1484,7 @@ try {
     document.getElementById("promptEditorTextarea").value = "Use this snippet:\\n\`\`\`ts\\nconst x = 1;\\n\`\`\`\\nPrefer concise TypeScript snippets.";
     document.getElementById("promptEditorSaveBtn").click();
   })()`);
-  await sleep(180);
+  await waitForCondition(`!document.getElementById("promptEditorModal").classList.contains("open") && promptInspectorItemsCache.some((it) => it.id === "tool_bridge_extra" && it.customized)`);
   await evalJs(`document.getElementById("copyAllPromptsForAiBtn").click()`);
   await sleep(80);
   // The Windows clipboard can convert LF to CRLF.
@@ -1421,14 +1544,16 @@ try {
 
   // Reopen Prompt Suite, set clean extra note, and verify active agent sync Stop button + 5-per-batch sync
   await evalJs(`document.getElementById("openPromptInspectorBtn").click()`);
-  await sleep(160);
+  await waitForSelector('[data-pinsp-edit="extra"]');
+  await sleep(40);
   await evalJs(`document.querySelector('[data-pinsp-edit="extra"]').click()`);
   await sleep(80);
   await evalJs(`(() => {
     document.getElementById("promptEditorTextarea").value = "Prefer concise TypeScript snippets.";
     document.getElementById("promptEditorSaveBtn").click();
   })()`);
-  await sleep(180);
+  await waitForCondition(`!document.getElementById("promptEditorModal").classList.contains("open")`);
+  await sleep(40);
 
   syncAgentCalls.length = 0;
   holdBatchOpen = true;
@@ -1600,13 +1725,18 @@ try {
           await evalJs(`document.querySelector('[data-tab="routing"]').click()`);
           await sleep(70);
           await evalJs(`document.getElementById("openPromptInspectorBtn").click()`);
-          await sleep(140);
+          await waitForSelector('[data-pinsp-edit="extra"]');
+          await sleep(30);
           await auditCurrentView(`${vp.tag}-${lang}-${theme}-modal-prompt-suite`, { checkEnglishNoCjk: checkEn });
           if (lang === "en" && vp.tag === "1440") {
             await evalJs(`document.getElementById("copyAllPromptsForAiBtn").click()`);
             await sleep(50);
             const copiedEnMd = await evalJs(`navigator.clipboard.readText()`);
-            assert.ok(copiedEnMd.includes("## AI Tuning Context & Guardrails") && copiedEnMd.includes("## Part III. My Tuning Goal"));
+            assert.ok(
+              copiedEnMd.includes("## AI Tuning Context & Guardrails") &&
+                copiedEnMd.includes("TOOL_BRIDGE_MODE=auto") &&
+                copiedEnMd.includes("## Part III. My Tuning Goal"),
+            );
           }
           await evalJs(`document.getElementById("promptInspectorCloseBtn").click()`);
           await sleep(60);
@@ -1905,6 +2035,425 @@ try {
   await evalJs('document.getElementById("modelsManageBodyPager").scrollIntoView({ block: "end" })');
   await maybeShoot("768-zh-light-models-pagination.png");
 
+  await evalJs("Promise.all([loadOverview(), loadLogs()])");
+  await sleep(200);
+  // ==================== 3. Regression #9 & #10: Light-Mode Trace Drawer .kv-grid Pills + Logs Signals/Search + 320px Mobile #cfgToolBridgeMode ====================
+  await setViewport(1440, 900);
+  await sleep(80);
+  await evalJs(`(() => {
+    if ((document.documentElement.getAttribute("data-theme") || "light") !== "light") {
+      document.getElementById("themeToggleBtn").click();
+    }
+    if (!document.documentElement.lang.startsWith("en")) {
+      document.getElementById("langToggleBtn").click();
+    }
+  })()`);
+  await sleep(140);
+
+  // (9a) UsageLedger + tapStreamWithLedger persistence of toolBridge & preloadMs, plus Live Logs & Overview #ovRecentBody .sig-row zero-clipping in EN & ZH
+  {
+    const ledgerTmp = path.join(userDataDir, "qa-ledger.json");
+    const ledger = new UsageLedger(ledgerTmp, true);
+    async function* dummyStream() {
+      yield {
+        type: "usage",
+        metrics: { inputTokens: 1200, cacheReadTokens: 800, cacheWriteTokens: 0, outputTokens: 90, totalTokens: 2090, resolvedModel: "claude-sonnet-4-6" },
+      };
+      yield { type: "text", text: "ok" };
+      yield { type: "done", stopReason: "tool_use" };
+    }
+    const tapped = tapStreamWithLedger(
+      dummyStream(),
+      {
+        traceId: "trace-ledger-qa",
+        model: "quick-balanced-think",
+        key: "team-dev",
+        ip: "127.0.0.1",
+        ua: "claude-code/2.0",
+        protocol: "anthropic-messages",
+        stream: true,
+        meta: { account: "slot-01", execMode: "parked_tool_resume", usedProxy: false, startedAt: Date.now() - 250 },
+      },
+      {
+        traceLogger: {
+          getDetail: () => ({
+            toolCount: 8,
+            emittedToolCallsCount: 2,
+            toolBridge: "native_outpost",
+            preloadMs: 1180,
+            hasThinking: true,
+            thinkingEffort: "medium",
+            recoveryEvents: ["skill_preload_retry"],
+            metrics: { contextWindow: 200000, contextPercent: 18.4 },
+          }),
+        },
+        usageLedger: ledger,
+      },
+    );
+    for await (const _ev of tapped) {
+      // consume stream
+    }
+    ledger.flush();
+    const reloadedLedger = new UsageLedger(ledgerTmp, true);
+    const recentRec = reloadedLedger.overview("today").recent[0];
+    assert.equal(recentRec?.toolBridge, "native_outpost", "UsageLedger + tapStreamWithLedger must persist toolBridge");
+    assert.equal(recentRec?.preloadMs, 1180, "UsageLedger + tapStreamWithLedger must persist preloadMs");
+  }
+
+  for (const sigLang of ["en", "zh"]) {
+    const curSigLang = await evalJs(`document.documentElement.lang.startsWith("en") ? "en" : "zh"`);
+    if (curSigLang !== sigLang) {
+      await evalJs(`document.getElementById("langToggleBtn").click()`);
+      await sleep(140);
+    }
+    const expectedRec2 = sigLang === "en" ? "Recovery ×2" : "自愈 ×2";
+    for (const [tabName, tbodyId] of [["logs", "logsTableBody"], ["overview", "ovRecentBody"]]) {
+      await evalJs(`document.querySelector('[data-tab="${tabName}"]').click()`);
+      await sleep(100);
+      const sigAudit = await evalJs(`(() => {
+        const tbody = document.getElementById(${JSON.stringify(tbodyId)});
+        const r1 = tbody ? tbody.querySelector('tr[data-arg="req-101"]') : null;
+        const r2 = tbody ? tbody.querySelector('tr[data-arg="req-102"]') : null;
+        const sigRows = tbody ? Array.from(tbody.querySelectorAll(".sig-row")) : [];
+        const overflows = sigRows
+          .filter((sr) => sr.scrollWidth > sr.clientWidth + 1)
+          .map((sr) => ({ sw: sr.scrollWidth, cw: sr.clientWidth, text: sr.textContent.trim() }));
+        const sr1 = r1 ? r1.querySelector(".sig-row") : null;
+        const sr1Rect = sr1 ? sr1.getBoundingClientRect() : null;
+        const ctx1 = r1 ? r1.querySelector(".sig-row .ctx-meter") : null;
+        const outpostPill = r1 ? Array.from(r1.querySelectorAll(".sig-row .pill")).find((el) => el.textContent.trim() === "Outpost ×2") : null;
+        const recPill = r1 ? Array.from(r1.querySelectorAll(".sig-row .pill-warn")).find((el) => el.textContent.trim() === ${JSON.stringify(expectedRec2)}) : null;
+        const xmlPill = r2 ? Array.from(r2.querySelectorAll(".sig-row .pill")).find((el) => el.textContent.trim() === "XML ×1") : null;
+        const recRect = recPill ? recPill.getBoundingClientRect() : null;
+        const outpostRect = outpostPill ? outpostPill.getBoundingClientRect() : null;
+        const modePills1 = r1 ? Array.from(r1.querySelectorAll(".pill")).map((el) => el.textContent.trim()) : [];
+        return {
+          sigCount: sigRows.length,
+          overflows,
+          ctxText: ctx1 ? ctx1.textContent.trim() : "",
+          hasOutpost2: Boolean(outpostPill),
+          outpostTitle: outpostPill ? outpostPill.getAttribute("title") || "" : "",
+          outpostUnclipped: Boolean(outpostRect && sr1Rect && outpostRect.right <= sr1Rect.right + 1 && outpostRect.width > 20),
+          hasRec2: Boolean(recPill),
+          recTitle: recPill ? recPill.getAttribute("title") || "" : "",
+          recUnclipped: Boolean(recRect && sr1Rect && recRect.right <= sr1Rect.right + 1 && recRect.width > 20),
+          hasXml1: Boolean(xmlPill),
+          modePills1,
+        };
+      })()`);
+      assert.ok(sigAudit.sigCount >= 2, `Expected >=2 .sig-row rows in #${tbodyId} (${sigLang})`);
+      assert.equal(sigAudit.overflows.length, 0, `#${tbodyId} (${sigLang}) .sig-row overflow/clipping: ${JSON.stringify(sigAudit.overflows)}`);
+      assert.equal(sigAudit.ctxText, "18.4%", `#${tbodyId} (${sigLang}) req-101 must render 18.4% ctx-meter`);
+      assert.equal(sigAudit.hasOutpost2, true, `#${tbodyId} (${sigLang}) req-101 must render merged 'Outpost ×2' pill`);
+      assert.equal(sigAudit.outpostUnclipped, true, `#${tbodyId} (${sigLang}) 'Outpost ×2' must be fully visible inside .sig-row`);
+      assert.equal(sigAudit.hasRec2, true, `#${tbodyId} (${sigLang}) req-101 must render '${expectedRec2}' pill`);
+      assert.equal(sigAudit.recUnclipped, true, `#${tbodyId} (${sigLang}) '${expectedRec2}' must NOT be right-edge clipped`);
+      assert.equal(sigAudit.hasXml1, true, `#${tbodyId} (${sigLang}) req-102 must render merged 'XML ×1' pill`);
+      if (sigLang === "en") {
+        assert.ok(sigAudit.outpostTitle.includes("Native Outpost · 1180ms"), "Outpost ×2 tooltip must include preloadMs: " + sigAudit.outpostTitle);
+        assert.ok(sigAudit.recTitle.includes("Skill preload retry"), "Recovery tooltip must use sentence-case 'Skill preload retry': " + sigAudit.recTitle);
+        if (tabName === "logs") {
+          assert.ok(sigAudit.modePills1.includes("Tool Resume"), "Live Logs req-101 must render 'Tool Resume' for parked_tool_resume");
+        }
+      }
+    }
+  }
+  // Ensure EN is active and stress-test all 6 simultaneous signals (ctx-meter + Outpost ×2 + Recovery ×2 + Warm→Cold + Default Agent + Think medium)
+  if ((await evalJs(`document.documentElement.lang.startsWith("en") ? "en" : "zh"`)) !== "en") {
+    await evalJs(`document.getElementById("langToggleBtn").click()`);
+    await sleep(140);
+  }
+  await evalJs(`document.querySelector('[data-tab="logs"]').click()`);
+  await sleep(80);
+  const sixSignalStress = await evalJs(`(() => {
+    const tbody = document.getElementById("logsTableBody");
+    const origHtml = tbody.innerHTML;
+    tbody.insertAdjacentHTML("afterbegin", buildRequestLogRowHtml({
+      traceId: "req-stress",
+      clickable: true,
+      ts: Date.now(),
+      isRunning: false,
+      isError: false,
+      httpStatus: 200,
+      requestedModel: "quick-balanced-think",
+      routedModel: "claude-sonnet-4-6",
+      protocol: "anthropic-messages",
+      stream: true,
+      client: "Claude Code",
+      clientKeyName: "team-dev",
+      clientIp: "127.0.0.1",
+      accountLabel: "acct-1@example.com",
+      execMode: "parked_tool_resume",
+      contextWindow: 200000,
+      contextPercent: 18.4,
+      emittedToolCallsCount: 2,
+      toolCount: 12,
+      toolBridge: "native_outpost",
+      preloadMs: 1180,
+      hasThinking: true,
+      thinkingEffort: "medium",
+      warmFallbackToCold: true,
+      usedDefaultSystemAgent: true,
+      recoveryEvents: ["skill_preload_retry", "native_tool_salvage"],
+      inputTokens: 2600,
+      cacheReadTokens: 9800,
+      cacheWriteTokens: 0,
+      outputTokens: 340,
+      totalTokens: 12740,
+    }));
+    const sr = tbody.querySelector('tr[data-arg="req-stress"] .sig-row');
+    const pills = sr ? Array.from(sr.querySelectorAll(".pill")).map((p) => ({ text: p.textContent.trim(), title: p.getAttribute("title") || "" })) : [];
+    const res = sr ? { sw: sr.scrollWidth, cw: sr.clientWidth, pills } : null;
+    tbody.innerHTML = origHtml;
+    return res;
+  })()`);
+  assert.ok(sixSignalStress && sixSignalStress.sw <= sixSignalStress.cw + 1, "6-signal .sig-row stress row must NOT clip: " + JSON.stringify(sixSignalStress));
+  assert.ok(sixSignalStress.pills.some((p) => p.text === "+3" && p.title.includes("Warm→Cold") && p.title.includes("Default Agent") && p.title.includes("Thinking (medium)")), "6-signal stress row must collapse trailing pills into +3 with full tooltip: " + JSON.stringify(sixSignalStress.pills));
+
+  for (const [kw, expectedId] of [["outpost", "req-101"], ["xml", "req-102"]]) {
+    const matchedIds = await evalJs(`(() => {
+      const inp = document.getElementById("logSearchInput");
+      inp.value = ${JSON.stringify(kw)};
+      renderLogsTable({ force: true, resetScroll: true });
+      return Array.from(document.querySelectorAll("#logsTableBody tr[data-arg]")).map((tr) => tr.getAttribute("data-arg"));
+    })()`);
+    assert.deepEqual(matchedIds, [expectedId], `#logSearchInput '${kw}' should match [${expectedId}], got ${JSON.stringify(matchedIds)}`);
+  }
+  await evalJs(`(() => {
+    const inp = document.getElementById("logSearchInput");
+    inp.value = "";
+    renderLogsTable({ force: true, resetScroll: true });
+  })()`);
+  await sleep(60);
+
+  // (9b) Trace Drawer in light mode: native_outpost .pill-blue has real blue color (NOT muted gray) & xml .kv-grid .pill has visible border
+  await evalJs(`window.openTrace("req-101")`);
+  await waitForSelector("#drBody .kv-grid .pill-blue");
+  await sleep(40);
+  const nativeDrawerCheck = await evalJs(`(() => {
+    const pill = document.querySelector("#drBody .kv-grid .pill-blue");
+    if (!pill) return null;
+    const cs = getComputedStyle(pill);
+    const m = cs.color.match(/\\d+/g) || [];
+    const [r, g, b] = m.map(Number);
+    return {
+      text: pill.textContent.trim(),
+      color: cs.color,
+      display: cs.display,
+      r, g, b,
+      bodyText: document.getElementById("drBody").textContent,
+    };
+  })()`);
+  assert.ok(nativeDrawerCheck, "Trace Drawer on req-101 must render .kv-grid .pill-blue");
+  assert.ok(nativeDrawerCheck.text.includes("Native Outpost · 1180ms"), "Expected Native Outpost · 1180ms pill text, got: " + nativeDrawerCheck.text);
+  assert.equal(nativeDrawerCheck.display, "inline-flex", "Expected .kv-grid .pill-blue display:inline-flex in light mode, got: " + nativeDrawerCheck.display);
+  assert.ok(
+    nativeDrawerCheck.b > nativeDrawerCheck.r + 80 && nativeDrawerCheck.r < 80,
+    "Light-mode .kv-grid .pill-blue must have real blue text color (not muted gray): got " + nativeDrawerCheck.color,
+  );
+  assert.ok(nativeDrawerCheck.bodyText.includes("Skill preload retry"), "Trace Drawer EN must show sentence-case 'Skill preload retry'");
+
+  await evalJs(`window.openTrace("req-102")`);
+  await waitForSelector("#drBody .kv-grid .pill:not(.pill-blue)");
+  await sleep(40);
+  const xmlDrawerCheck = await evalJs(`(() => {
+    const pill = document.querySelector("#drBody .kv-grid .pill:not(.pill-blue)");
+    if (!pill) return null;
+    const cs = getComputedStyle(pill);
+    return {
+      text: pill.textContent.trim(),
+      borderTopWidth: cs.borderTopWidth,
+      borderColor: cs.borderTopColor,
+      bg: cs.backgroundColor,
+      gridBg: getComputedStyle(document.querySelector("#drBody .kv-grid")).backgroundColor,
+    };
+  })()`);
+  assert.ok(xmlDrawerCheck, "Trace Drawer on req-102 must render neutral .kv-grid .pill");
+  assert.equal(xmlDrawerCheck.text, "XML Bridge", "Expected 'XML Bridge' pill text in EN mode, got: " + xmlDrawerCheck.text);
+  assert.notEqual(xmlDrawerCheck.borderTopWidth, "0px", "Neutral .kv-grid .pill in Trace Drawer must have visible border");
+  assert.notEqual(xmlDrawerCheck.bg, xmlDrawerCheck.gridBg, "Neutral .kv-grid .pill background must contrast with .kv-grid background");
+  await evalJs(`window.closeTraceDrawer()`);
+  await sleep(60);
+
+  // (10) Responsive Routing & Policy gates:
+  //   - 600x820 (480px–740px) switch X-alignment spread == 0.0px
+  //   - 320x720 #taskLaneStatefulRow (#cfgTaskLaneStateful) unclipped (>=16px visible height) in EN & ZH
+  //   - 320x720 .c-sel-menu clamped left >= 8 (never negative left < 0)
+  //   - Dynamic non-preset #cfgTaskLaneToolSpecEvery custom option re-translates across ZH <-> EN toggles
+  stateSettings.taskLaneToolSpecEvery = 8;
+  await setViewport(600, 820);
+  await sleep(100);
+  await evalJs(`(async () => {
+    document.querySelector('[data-tab="routing"]').click();
+    const cb = document.getElementById("cfgTaskLaneEnabled");
+    if (cb && !cb.checked) {
+      cb.checked = true;
+      cb.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    const ov = await fetch("/v1/admin/overview").then((r) => r.json());
+    renderAll(ov);
+  })()`);
+  await sleep(140);
+  const midViewportSwitchSpread = await evalJs(`(() => {
+    const pane = document.getElementById("pane-routing");
+    const switches = Array.from(pane.querySelectorAll(".setting-row > label.switch"))
+      .filter((el) => {
+        const row = el.closest(".setting-row");
+        if (!row || row.classList.contains("is-collapsed")) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+    const rights = switches.map((el) => Math.round(el.getBoundingClientRect().right * 10) / 10);
+    return {
+      count: rights.length,
+      rights,
+      spread: rights.length >= 2 ? Math.round((Math.max(...rights) - Math.min(...rights)) * 10) / 10 : 0,
+    };
+  })()`);
+  assert.ok(midViewportSwitchSpread.count >= 3, "Expected >=3 visible .setting-row > .switch rows at 600x820");
+  assert.equal(midViewportSwitchSpread.spread, 0, "600x820 .setting-row > .switch X-alignment spread must be 0.0px: " + JSON.stringify(midViewportSwitchSpread));
+
+  await setViewport(320, 720);
+  await sleep(120);
+  await evalJs(`document.querySelector('[data-tab="routing"]').click()`);
+  await sleep(120);
+  for (const lang of ["en", "zh"]) {
+    const curL = await evalJs(`document.documentElement.lang.startsWith("en") ? "en" : "zh"`);
+    if (curL !== lang) {
+      await evalJs(`(() => {
+        const ts = document.getElementById("toastStack");
+        if (ts) ts.innerHTML = "";
+        document.getElementById("langToggleBtn").click();
+      })()`);
+      await sleep(160);
+    }
+
+    // Verify #taskLaneStatefulRow (#cfgTaskLaneStateful) is NOT clipped, switches stay right-aligned, .c-sel-menu has left >= 8, and custom turns option translates
+    const narrowAudit = await evalJs(`(() => {
+      const subrow = document.getElementById("taskLaneStatefulRow");
+      const statefulInp = document.getElementById("cfgTaskLaneStateful");
+      const statefulSw = statefulInp ? statefulInp.closest(".switch") : null;
+      const sr = subrow ? subrow.getBoundingClientRect() : null;
+      const swr = statefulSw ? statefulSw.getBoundingClientRect() : null;
+      const visTop = sr && swr ? Math.max(sr.top, swr.top) : 0;
+      const visBottom = sr && swr ? Math.min(sr.bottom, swr.bottom) : 0;
+
+      const pane = document.getElementById("pane-routing");
+      const switches = Array.from(pane.querySelectorAll(".setting-row > label.switch")).filter((el) => {
+        const row = el.closest(".setting-row");
+        if (!row || row.classList.contains("is-collapsed")) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const rights = switches.map((el) => Math.round(el.getBoundingClientRect().right * 10) / 10);
+      const switchSpread = rights.length >= 2 ? Math.round((Math.max(...rights) - Math.min(...rights)) * 10) / 10 : 0;
+
+      const bridgeSel = document.getElementById("cfgToolBridgeMode");
+      const trig = bridgeSel && bridgeSel._cSelTrigger;
+      if (trig) trig.click();
+      const menu = document.getElementById("cSelMenu");
+      const mr = menu ? menu.getBoundingClientRect() : null;
+      const menuOpen = Boolean(menu && menu.classList.contains("open"));
+      if (trig && menuOpen) trig.click();
+
+      const everySel = document.getElementById("cfgTaskLaneToolSpecEvery");
+      const customOpt = everySel ? everySel.querySelector('option[value="8"]') : null;
+      const everyLbl = everySel && everySel._cSelLbl ? everySel._cSelLbl.textContent.trim() : "";
+
+      return {
+        subrowCollapsed: subrow ? subrow.classList.contains("is-collapsed") : true,
+        subrowBottom: sr ? sr.bottom : 0,
+        swBottom: swr ? swr.bottom : 0,
+        visibleSwitchHeight: Math.max(0, visBottom - visTop),
+        switchSpread,
+        menuOpen,
+        menuLeft: mr ? mr.left : -999,
+        menuRight: mr ? mr.right : 9999,
+        customTurnsAttr: customOpt ? customOpt.getAttribute("data-custom-turns") : "",
+        customOptText: customOpt ? customOpt.textContent.trim() : "",
+        everyLbl,
+      };
+    })()`);
+    assert.equal(narrowAudit.subrowCollapsed, false, `320x720 (${lang}) #taskLaneStatefulRow must be expanded when #cfgTaskLaneEnabled is checked`);
+    assert.ok(
+      narrowAudit.swBottom <= narrowAudit.subrowBottom + 0.5 && narrowAudit.visibleSwitchHeight >= 16,
+      `320x720 (${lang}) #cfgTaskLaneStateful clipped inside #taskLaneStatefulRow: ${JSON.stringify(narrowAudit)}`,
+    );
+    assert.equal(narrowAudit.switchSpread, 0, `320x720 (${lang}) .setting-row > .switch X-alignment spread must be 0.0px: ${JSON.stringify(narrowAudit)}`);
+    assert.equal(narrowAudit.menuOpen, true, `320x720 (${lang}) #cSelMenu must open on trigger click`);
+    assert.ok(
+      narrowAudit.menuLeft >= 7.5 && narrowAudit.menuRight <= 320.5,
+      `320x720 (${lang}) .c-sel-menu out of bounds (negative left or right overflow): left=${narrowAudit.menuLeft}, right=${narrowAudit.menuRight}`,
+    );
+    assert.equal(narrowAudit.customTurnsAttr, "8", "Custom #cfgTaskLaneToolSpecEvery option must carry data-custom-turns='8'");
+    const expectedTurnsLabel = lang === "en" ? "Every 8 Turns" : "每 8 轮重发";
+    assert.equal(narrowAudit.customOptText, expectedTurnsLabel, `Custom turns <option> failed to translate (${lang})`);
+    assert.equal(narrowAudit.everyLbl, expectedTurnsLabel, `Custom turns select trigger label failed to translate (${lang})`);
+    for (const modeVal of ["native", "xml", "auto"]) {
+      const mobileRoutingCheck = await evalJs(`(() => {
+        const sel = document.getElementById("cfgToolBridgeMode");
+        if (!sel) return { missing: true };
+        sel.value = ${JSON.stringify(modeVal)};
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        const wrap = sel._cSelWrap || sel.parentElement;
+        const trig = sel._cSelTrigger || sel;
+        const wr = wrap.getBoundingClientRect();
+        const trRect = trig.getBoundingClientRect();
+        const hint = document.getElementById("toolBridgeModeHint")?.textContent.trim() || "";
+        const cjkLeaks = [];
+        if (${JSON.stringify(lang === "en")}) {
+          const isVis = (el) => {
+            if (!el) return false;
+            const cs = getComputedStyle(el);
+            if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) === 0) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const walker = document.createTreeWalker(document.getElementById("pane-routing"), NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const p = node.parentElement;
+            if (!p || !isVis(p)) continue;
+            const t = (node.nodeValue || "").trim();
+            if (t && /[\\u4e00-\\u9fff]/.test(t)) cjkLeaks.push(t.slice(0, 40));
+          }
+        }
+        return {
+          vw: window.innerWidth,
+          docSw: document.documentElement.scrollWidth,
+          wrapLeft: wr.left,
+          wrapRight: wr.right,
+          trigSw: trig.scrollWidth,
+          trigCw: trig.clientWidth,
+          hint,
+          cjkLeaks,
+        };
+      })()`);
+      assert.ok(!mobileRoutingCheck.missing, "#cfgToolBridgeMode must exist in Routing & Policy");
+      assert.ok(
+        mobileRoutingCheck.docSw <= mobileRoutingCheck.vw + 1,
+        `320px (${lang}, mode=${modeVal}) horizontal overflow: scrollWidth=${mobileRoutingCheck.docSw} > vw=${mobileRoutingCheck.vw}`,
+      );
+      assert.ok(
+        mobileRoutingCheck.wrapLeft >= 0 && mobileRoutingCheck.wrapRight <= mobileRoutingCheck.vw + 1,
+        `320px (${lang}, mode=${modeVal}) #cfgToolBridgeMode clipped outside viewport: left=${mobileRoutingCheck.wrapLeft}, right=${mobileRoutingCheck.wrapRight}`,
+      );
+      assert.equal(
+        mobileRoutingCheck.cjkLeaks.length,
+        0,
+        `320px EN (mode=${modeVal}) CJK leak in #pane-routing: ${JSON.stringify(mobileRoutingCheck.cjkLeaks)}`,
+      );
+      if (modeVal === "native") {
+        assert.ok(
+          lang === "en"
+            ? mobileRoutingCheck.hint.includes("non-OAuth credentials fail fast instead of falling back to XML")
+            : mobileRoutingCheck.hint.includes("直接报错而非回退 XML"),
+          `TOOL_BRIDGE_MODE=native hint mismatch (${lang}): ${mobileRoutingCheck.hint}`,
+        );
+      }
+    }
+  }
+
   const unscopedQuotaCalls = quotaCalls.filter((c) => c.slotIds.length === 0).length;
   assert.equal(unscopedQuotaCalls, 0, "Expected 0 unscoped /v1/quota calls across entire QA run, got " + unscopedQuotaCalls);
 
@@ -1914,10 +2463,10 @@ try {
       {
         verdict: issues.length === 0 && consoleErrors.length === 0 && unscopedQuotaCalls === 0 ? "PASS" : "FAIL",
         statesChecked,
-        regressionsVerified: 11,
+        regressionsVerified: 21,
         paginatedLists: Object.keys(pagination.paged).length,
         unscopedQuotaCalls,
-        viewports: ["2360x1280", "1440x900", "1024x820", "768x920"],
+        viewports: ["2360x1280", "1440x900", "1024x820", "768x920", "320x720"],
         languages: ["zh-CN", "en"],
         themes: ["light", "dark"],
         copiedAiMarkdownBytes: Buffer.byteLength(copiedZhMd, "utf8"),
