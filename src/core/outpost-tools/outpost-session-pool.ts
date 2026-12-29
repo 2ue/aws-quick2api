@@ -207,6 +207,7 @@ export class NativeOutpostSessionPool {
   /**
    * Matches an idle, non-dead, open native session belonging to `(slotId, scope)` whose
    * `pendingToolCallIds` has exact set equality with `trailingToolResults.map(r => r.toolCallId)`.
+   * Explicit conversation and history identities must agree when both sides provide them.
    * If a matching session's `pendingToolCallIds` is a strict superset of the returned tool results,
    * retires that parked session immediately and returns `null` so Turn 2 cold-imports via Path 2
    * instead of hanging 60s waiting for unreturned sibling tool calls.
@@ -239,6 +240,8 @@ export class NativeOutpostSessionPool {
         continue;
       }
       if (this.resolveSlotId(session.slotId) !== resolvedSlotId || session.scope !== targetScope) continue;
+      if (targetConv && session.conversationKey && session.conversationKey !== targetConv) continue;
+      if (opts.priorPrefixHash && session.lastPrefixHash && session.lastPrefixHash !== opts.priorPrefixHash) continue;
       if (session.pendingToolCallIds.length === 0) continue;
 
       const pendingSet = new Set(session.pendingToolCallIds);

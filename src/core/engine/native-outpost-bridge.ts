@@ -134,7 +134,7 @@ export async function* executeNativeOutpostBridge(
   if (selection.lane === "task" && taskLaneEnabled) {
     try {
       const anchorEffort = normalizeScheduledAnchorThinkingEffort(
-        selection.implicitAdaptiveOmitted ? "off" : selection.thinkingEffort,
+        selection.thinkingEffort,
       );
       const anchorPrompt = keyPool ? keyPool.getSettings().taskLaneAnchorPrompt : config.taskLaneAnchorPrompt;
       const anchor = await ensureScheduledAnchor(oauthCred, proxyUrl, {

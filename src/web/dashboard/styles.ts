@@ -1053,12 +1053,12 @@ export const DASHBOARD_STYLES = `    :root[data-theme="dark"] {
     }
     table.logs-table { width: 100%; table-layout: fixed; min-width: 1040px; }
     table.logs-table th, table.logs-table td { padding: 8px 10px; overflow: hidden; text-overflow: ellipsis; }
-    table.logs-table th:nth-child(1) { width: 9%; }
+    table.logs-table th:nth-child(1) { width: 8%; }
     table.logs-table th:nth-child(2) { width: 5%; }
-    table.logs-table th:nth-child(3) { width: 21%; }
-    table.logs-table th:nth-child(4) { width: 15%; }
-    table.logs-table th:nth-child(5) { width: 21%; }
-    table.logs-table th:nth-child(6) { width: 9%; }
+    table.logs-table th:nth-child(3) { width: 20%; }
+    table.logs-table th:nth-child(4) { width: 13%; }
+    table.logs-table th:nth-child(5) { width: 26%; }
+    table.logs-table th:nth-child(6) { width: 8%; }
     table.logs-table th:nth-child(7) { width: 20%; }
     table.logs-table td:nth-child(3) .cell-stack > div:first-child {
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;

@@ -521,7 +521,7 @@ export async function* runNativeStreamLoop(
       calls.length < toolStepTracker.getAnnouncedCount() ||
       (singleToolOnly && !toolStepTracker.isGenerationDone());
 
-    if (!partialToolStep && ws.readyState === WebSocket.OPEN && !session.dead) {
+    if (!turn.noCache && !partialToolStep && ws.readyState === WebSocket.OPEN && !session.dead) {
       const nextPrefixHash = turn.currentInputPrefixHash
         ? extendHashWithAssistantTurn(turn.currentInputPrefixHash, assistantOutputText, calls)
         : undefined;

@@ -833,12 +833,7 @@ export class TaskLaneStrategy implements ExecutionLaneStrategy {
     let plannedStateful: { key: string; threadId: string } | null = null;
     try {
       this.ensureSweepTimer();
-      // Keep Claude Code's silent default `thinking: { type: "adaptive", display: "omitted" }` on the
-      // fast non-thinking base anchor (`off`), while honoring every explicit thinking request by lazily
-      // routing to `q2a-opus-anchor-medium` or `q2a-opus-anchor-high` (preserving ~97% multi-turn cache).
-      const anchorThinkingEffort = input.selection.implicitAdaptiveOmitted
-        ? "off"
-        : input.selection.thinkingEffort;
+      const anchorThinkingEffort = input.selection.thinkingEffort;
       const anchor = await ensureScheduledAnchor(oauthCred, input.effectiveProxy, {
         ...(input.runtimeConfig
           ? { promptOverride: input.runtimeConfig.taskLaneAnchorPrompt?.trim() || TASK_LANE_ANCHOR_PROMPT }

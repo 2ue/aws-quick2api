@@ -405,7 +405,7 @@ export function computeReportedThinkingEffort(
 ): string | undefined {
   if (selection.lane === "task") {
     return normalizeScheduledAnchorThinkingEffort(
-      selection.implicitAdaptiveOmitted ? "off" : selection.thinkingEffort,
+      selection.thinkingEffort,
     );
   }
   const hasClientToolsForMeta = turn.tools.length > 0 && turn.toolChoice !== "none";

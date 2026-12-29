@@ -1148,6 +1148,7 @@ try {
   await sleep(500);
 
   await auditCurrentView("1440-zh-light-overview");
+  await evalJs("loadOverview()");
   await evalJs(`window.setOvDist('tier')`);
   assert.equal(await evalJs(`document.getElementById('ovDistTitle').textContent`), "网关发起档位分布（按 Token）");
   assert.ok(await evalJs(`document.getElementById('ovDonut').textContent.includes('quick-balanced-think')`));
@@ -2035,7 +2036,7 @@ try {
   await evalJs('document.getElementById("modelsManageBodyPager").scrollIntoView({ block: "end" })');
   await maybeShoot("768-zh-light-models-pagination.png");
 
-  await evalJs("Promise.all([loadOverview(), loadLogs()])");
+  await evalJs("Promise.all([loadOverview(), fetchLogs()])");
   await sleep(200);
   // ==================== 3. Regression #9 & #10: Light-Mode Trace Drawer .kv-grid Pills + Logs Signals/Search + 320px Mobile #cfgToolBridgeMode ====================
   await setViewport(1440, 900);
