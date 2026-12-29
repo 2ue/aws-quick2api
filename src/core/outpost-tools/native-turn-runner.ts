@@ -952,7 +952,12 @@ export async function* runNativeOutpostTurn(
       }
       if (err instanceof PreloadSkillRetrySignal) {
         onRecoveryEvent?.("skill_preload_retry");
-        if (attempt + 1 < totalAttempts) continue;
+        console.warn(JSON.stringify({ event: "native_skill_preload_retry", attempt: attempt + 1,
+          maxAttempts: totalAttempts, reason: err.message }));
+        if (attempt + 1 < totalAttempts) {
+          await sleepWithAbort(150 * (attempt + 1), turn.signal);
+          continue;
+        }
         throw new GatewayError("AWS Quick failed to preload native client_tools skill after retries.", 502, "skill_preload_failed");
       }
       throw err;

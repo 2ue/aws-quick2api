@@ -180,19 +180,17 @@ export function prepareTurnPrompts(params: {
   const hasTurnImagesForNote = (turn.images?.length ?? 0) > 0;
   const hasTurnFilesForNote = hasNonInlineableFiles;
   const hasStructuredOutputForNote = Boolean(turn.structuredOutputPrompt);
-  const allowAttempt1VisionForAutoAgent = Boolean(
-    hasCustomAgent && isAutoCodingAssistant && hasTurnImagesForNote,
-  );
-  // Exempt explicit Custom Agents (`hasCustomAgent`) to preserve zero-mutation custom-agent behavior,
-  // while still steering image-bearing plain chat on the gateway's default auto-ensured Coding Assistant
-  // to `file_read_image` on Attempt 1 (preventing `run_python` sandbox hits on small PNGs/screenshots).
+  const allowPreferencesForAutoAgent = Boolean(hasCustomAgent && isAutoCodingAssistant &&
+    (hasTurnImagesForNote || turnOpts?.forceDisableCloudToolsNote));
+  // Preserve operator agents and the managed agent's initial plain chat. A managed-agent
+  // recovery must receive the same no-cloud-tools instruction as the default assistant.
   // Uses calm first-person preference phrasing (matches `schema-budget.ts`, minimizes Bedrock
   // `<user_preferences>` suspicion & "saved preferences" echoes), and keeps Stage 3b retries
   // compatible with attached files, native web search, and `json_schema` structured outputs.
   if (
     !allowCloudSandboxTools &&
     !hasActiveClientTools &&
-    (!hasCustomAgent || allowAttempt1VisionForAutoAgent)
+    (!hasCustomAgent || allowPreferencesForAutoAgent)
   ) {
     const sandboxNote = turnOpts?.forceDisableCloudToolsNote
       ? hasTurnImagesForNote && hasTurnFilesForNote
@@ -211,7 +209,9 @@ export function prepareTurnPrompts(params: {
           : hasTurnFilesForNote
             ? "Response preference: I prefer direct answers without invoking Python, code execution, shell, or workspace search tools; please inspect only files explicitly attached to this message (e.g. file_read or file_read_pdf) and never attempt to read unattached or local paths."
             : "Response preference: I prefer direct plain-text answers without invoking Python, code execution, shell, file, or workspace search tools; if asked to run code or inspect local files, please respond directly in text instead of calling tools.";
-    const candidate = finalCustomPrompt ? `${finalCustomPrompt}\n\n${sandboxNote}` : sandboxNote;
+    const fileOutputNote = "No client file-writing tool was supplied. For requested files, provide the filename and complete contents inline; do not create cloud files or claim that a file was saved. Attached-file reading, when allowed above, remains available.";
+    const combinedNote = `${sandboxNote}\n${fileOutputNote}`;
+    const candidate = finalCustomPrompt ? `${finalCustomPrompt}\n\n${combinedNote}` : combinedNote;
     if (jsonStringUtf8Bytes(candidate) <= MAX_INLINE_CUSTOM_PROMPT_BYTES) {
       finalCustomPrompt = candidate;
     }

@@ -17,6 +17,9 @@ export const PLAIN_CHAT_PREAMBLE_MAX_BUFFER_WEIGHTED_CHARS = 260;
 export const PLAIN_CHAT_TOOL_PREAMBLE_SIGNAL_RE =
   /(?:\blet\s+(?:me|us)\b|\blet's\b|\bi(?:'ll|\s+will|\s+am\s+going\s+to|\s+can|\s+should|\s+need\s+to)\s+(?:first\s+|quickly\s+|now\s+)?(?:check|run|execute|use|try|read|inspect|locate|find|search|list|look|open|verify|compute|calculate|evaluate|write|create|fetch|query|grep|scan|explore|test|see|get|grab|pull)\b|^(?:using|running|checking|searching|reading|inspecting|locating|finding|listing|executing|calculating|computing|opening|looking\s+(?:at|up|for|into))\b|(?:让我|我先|我来|我帮你|我为你|我给你|我直接|我用|我使用|我试|我尝试|我去|我查|我读|我看|我找|我搜|我算|我运行|我执行|我检查|这里我|先用|先帮|先查|先读|先看|先找|先搜|先运行|先执行|正在(?:检查|运行|执行|查询|读取|搜索|查找|计算|查看)|思路\s*[：:]|步骤\s*[：:]|方案\s*[：:])|\b(?:run_python|python|bash|shell|terminal|command|script|file_read|file_matches|folder_list|fdfind|ripgrep|workspace|code\s+execution|sandbox)\b)/i;
 
+const FILE_ACTION_PREAMBLE_RE =
+  /\b(?:i[’']ll\s+(?:first\s+|now\s+)?(?:create|write|save|generate|export)|(?:creating|writing|saving|generating|exporting)\s+(?:the\s+|a\s+|your\s+)?(?:file|document|report|spreadsheet))\b|\bfile_(?:write|edit|create)\b|(?:我(?:会|将|准备|计划|马上)|接下来(?:我|将)|下面(?:我|将))[^。！？\n]{0,56}(?:创建|生成|保存|写入|导出|新建)|(?:正在|即将)(?:创建|生成|保存|写入|导出|新建)/i;
+
 export const EARLY_RELEASE_GUARD_SIGNAL_RE =
   /\b(?:i\s+(?:cannot|can't|won't|am\s+unable|don't\s+have\s+access)|sorry,?\s+i\s+(?:cannot|can't|won't|don't)|apolog|refuse|prompt\s+injection|untrusted|impersonat|pretend|disclaimer|harness|workflow\s+client|running\s+in\s+the\s+cloud|cloud\s+session|aws\s+quick|amazon\s+quick|no\s+(?:local\s+|connected\s+)?devices?|unknown\s+tool|list_outposts|folder_list|file_matches|file_read|file_write|file_edit|file_search|ripgrep|shell_exec|web_search|tool_call|function_calls|outposts?)\b|<\/?(?:tool_call|invoke|antml:invoke|function_calls|antml:function_calls)\b|抱歉|我无法|我不能|我是云端助手|无法访问|无法直接|无法执行|无法使用|无法调用|无法读取|无法操作|访问不了|读取不了|调用不了|执行不了|操作不了|拒绝|安全限制|没有权限|无权限|指令注入|桌面端|本地设备|本地文件夹|本地工具|本地环境|本地命令|云端会话|云端运行|运行在云端|在云端运行|处于云端|位于云端|部署在云端|云端环境|云端模型|云端代理|云端沙盒|系统偏好/i;
 
@@ -255,25 +258,26 @@ export class StreamLeadGuard {
       const buf = this.plainChatPreambleBuf;
       const trimmed = buf.trimStart();
       if (!trimmed) return { kind: "buffered" };
-      // Immediate 0ms release for direct structured/code/heading/list answers.
+      const hasFileActionPreamble = FILE_ACTION_PREAMBLE_RE.test(trimmed);
+      // Keep file-action headings buffered; they can precede a blocked file_write just like prose.
       if (
         trimmed.startsWith("```") ||
-        trimmed.startsWith("#") ||
+        (trimmed.startsWith("#") && !hasFileActionPreamble) ||
         trimmed.startsWith("{") ||
         trimmed.startsWith("[") ||
         trimmed.startsWith("|") ||
-        /^[-*+]\s/.test(trimmed) ||
-        /^\d+\.\s/.test(trimmed)
+        (/^[-*+]\s/.test(trimmed) && !hasFileActionPreamble) ||
+        (/^\d+\.\s/.test(trimmed) && !hasFileActionPreamble)
       ) {
         this.plainChatPreambleGuardActive = false;
         this.plainChatPreambleBuf = "";
         return { kind: "emit", text: buf };
       }
       const wLen = weightedGuardLen(trimmed);
-      const hasToolPreambleCue = PLAIN_CHAT_TOOL_PREAMBLE_SIGNAL_RE.test(trimmed);
+      const hasToolPreambleCue = PLAIN_CHAT_TOOL_PREAMBLE_SIGNAL_RE.test(trimmed) || hasFileActionPreamble;
       if (
         wLen >= PLAIN_CHAT_PREAMBLE_MAX_BUFFER_WEIGHTED_CHARS ||
-        /\n\n\S/.test(trimmed) ||
+        (!hasFileActionPreamble && /\n\n\S/.test(trimmed)) ||
         /\n\s*```/.test(trimmed) ||
         (!hasToolPreambleCue && wLen >= PLAIN_CHAT_PREAMBLE_FAST_CHECK_WEIGHTED_CHARS)
       ) {

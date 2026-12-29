@@ -91,6 +91,13 @@ const DEFAULT_RUN_MAX_TIMEOUT_MS = 120_000;
 const STREAM_PING_INTERVAL_MS = 25_000;
 const MAX_EMPTY_CONTINUATIONS = 4;
 const NATIVE_LEAD_BUFFER_MAX_CHARS = 240;
+const PRELOAD_ACK_REORDER_GRACE_MS = 250;
+const PRELOAD_PENDING_MAX_BYTES = 16_384;
+const PRELOAD_PENDING_MAX_FRAMES = 64;
+const PRELOAD_ORDERED_OUTPUT_TYPES = new Set([
+  "text_delta", "thinking_delta", "text_complete", "message_complete", "tool_start", "tool_call",
+  "tool_arguments", "turn_usage",
+]);
 
 export class PreloadSkillRetrySignal extends Error {
   constructor(message: string) {
@@ -251,6 +258,9 @@ export async function* runNativeStreamLoop(
   let idleTimer: NodeJS.Timeout | null = null;
   let pingTimer: NodeJS.Timeout | null = null;
   let toolSettleTimer: NodeJS.Timeout | null = null;
+  let preloadAckTimer: NodeJS.Timeout | null = null;
+  let pendingPreloadBytes = 0;
+  const pendingPreloadFrames: Record<string, unknown>[] = [];
   let missedPongs = 0;
 
   const clearToolSettleTimer = () => {
@@ -263,6 +273,9 @@ export async function* runNativeStreamLoop(
     if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
     if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
     if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+    if (preloadAckTimer) { clearTimeout(preloadAckTimer); preloadAckTimer = null; }
+    pendingPreloadFrames.length = 0;
+    pendingPreloadBytes = 0;
     clearToolSettleTimer();
   };
   const detachTurnListeners = () => {
@@ -287,6 +300,22 @@ export async function* runNativeStreamLoop(
           })()
         : err;
     push({ type: "__error", error: finalErr });
+  };
+
+  const deferUntilPreloadAcknowledged = (ev: Record<string, unknown>): void => {
+    pendingPreloadBytes += Buffer.byteLength(JSON.stringify(ev), "utf8");
+    if (pendingPreloadFrames.length >= PRELOAD_PENDING_MAX_FRAMES || pendingPreloadBytes > PRELOAD_PENDING_MAX_BYTES) {
+      failAndRetire(new PreloadSkillRetrySignal("Native client_tools preload acknowledgement buffer exceeded."), true);
+      return;
+    }
+    pendingPreloadFrames.push(ev);
+    if (!preloadAckTimer) {
+      preloadAckTimer = setTimeout(() => {
+        preloadAckTimer = null;
+        failAndRetire(new PreloadSkillRetrySignal("Native client_tools preload acknowledgement did not follow early output."), true);
+      }, PRELOAD_ACK_REORDER_GRACE_MS);
+      preloadAckTimer.unref?.();
+    }
   };
 
   const touchIdleTimer = () => {
@@ -655,11 +684,8 @@ export async function* runNativeStreamLoop(
       return;
     }
     if (preloadWatcher.isPending() && !hasYieldedAnyOutput) {
-      const preloadStatus = preloadWatcher.onFrame("tool_call", payload);
-      if (preloadStatus === "failed") {
-        failAndRetire(new PreloadSkillRetrySignal(`Native client_tools skill preload missed on '${evTypeRaw}'.`), true);
-        return;
-      }
+      deferUntilPreloadAcknowledged(ev);
+      return;
     }
     touchIdleTimer();
     proto.observeTransport(ev);
@@ -781,6 +807,10 @@ export async function* runNativeStreamLoop(
 
     // 1. Preload skill watcher
     if (preloadWatcher.isPending()) {
+      if (PRELOAD_ORDERED_OUTPUT_TYPES.has(evType)) {
+        deferUntilPreloadAcknowledged(ev);
+        return;
+      }
       const preloadStatus = preloadWatcher.onFrame(evType, payload);
       if (preloadStatus === "confirmed" && preloadStartedAtMs !== undefined) {
         onPreloadComplete?.(Math.max(0, Date.now() - preloadStartedAtMs));
@@ -789,7 +819,19 @@ export async function* runNativeStreamLoop(
         failAndRetire(new PreloadSkillRetrySignal(`Native client_tools skill preload missed on '${evTypeRaw}'.`), true);
         return;
       }
-      if (evType === "aqe_preload_complete") { touchIdleTimer(); return; }
+      if (evType === "aqe_preload_complete") {
+        touchIdleTimer();
+        if (preloadStatus === "confirmed") {
+          if (preloadAckTimer) { clearTimeout(preloadAckTimer); preloadAckTimer = null; }
+          const readyFrames = pendingPreloadFrames.splice(0);
+          pendingPreloadBytes = 0;
+          for (const frame of readyFrames) {
+            if (ended) break;
+            handleDecodedEvent(frame);
+          }
+        }
+        return;
+      }
     }
 
     // 2. Permission & interactive approval events

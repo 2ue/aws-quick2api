@@ -4368,6 +4368,13 @@ describe("src/core/stream/* direct unit tests", () => {
         "思路：用 Python 的任意精度整数直接算出 2**1000 的完整十进制展开，再取首 10 位和尾 10 位。",
         "好的，我先帮你运行命令检查一下。",
         "To be accurate, let me check package.json.",
+        "我将为你创建一份完整的项目说明文件，并保存到当前目录中。",
+        "我会先生成报告文件。\n\n正在写入文档。",
+        "I’ll create the requested report file now.",
+        "# 正在创建报告文件",
+        "1. 我将生成一份项目说明文件。",
+        "Creating your document now.",
+        "Using file_write to save the report.",
       ]) {
         const g = new StreamLeadGuard({ guardPlainChatCloudToolPreamble: true });
         const res = g.feedText(preamble);
@@ -4412,7 +4419,7 @@ describe("src/core/stream/* direct unit tests", () => {
       const { serializeOAuthCredential } = await import("../src/aws-quick/oauth-client.js");
 
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "q2a-plain-preamble-"));
-      let scenario: "s3_run_python" | "s4_unknown_future_tool" | "s7_system_path_blocked" = "s3_run_python";
+      let scenario: "s3_run_python" | "s4_unknown_future_tool" | "s5_file_write" | "s7_system_path_blocked" = "s3_run_python";
       let attemptCount = 0;
 
       const sendCloud = (ws: WebSocket, obj: Record<string, unknown>) => {
@@ -4479,6 +4486,16 @@ describe("src/core/stream/* direct unit tests", () => {
               sendCloud(ws, { type: "tool_start", thread_id: tid, payload: { tool_id: "t2", tool_name: "mcp_future_sandbox_exec" } });
             } else {
               sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "No local workspace is attached." } });
+              sendCloud(ws, { type: "message_complete", thread_id: tid, payload: {} });
+            }
+          } else if (scenario === "s5_file_write") {
+            sendCloud(ws, { type: "thinking_delta", thread_id: tid, payload: { delta: "Plan the response." } });
+            if (!isRetry) {
+              sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "我将为你创建一份完整的项目说明文件，" } });
+              sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "并将结果保存到当前目录。" } });
+              sendCloud(ws, { type: "tool_start", thread_id: tid, payload: { tool_id: "write-1", tool_name: "file_write" } });
+            } else {
+              sendCloud(ws, { type: "text_delta", thread_id: tid, payload: { delta: "文件内容如下：\\n# Project\\nProject details." } });
               sendCloud(ws, { type: "message_complete", thread_id: tid, payload: {} });
             }
           } else if (scenario === "s7_system_path_blocked") {
@@ -4551,6 +4568,19 @@ describe("src/core/stream/* direct unit tests", () => {
         assert.ok(tB.includes("No local workspace is attached."));
         assert.ok(!tB.includes("Let me locate those files."));
         assert.ok(!tB.includes("cloud_tool_blocked"));
+
+        scenario = "s5_file_write";
+        attemptCount = 0;
+        const rWrite = await fetch(`${base}/v1/chat/completions`, {
+          method: "POST", headers: { ...authHdr, "x-session-id": "pre-write" },
+          body: JSON.stringify({ model: "quick-balanced", stream: true, messages: [{ role: "user", content: "生成项目说明文件" }] }),
+        });
+        const writeStream = await rWrite.text();
+        assert.equal(rWrite.status, 200);
+        assert.equal(attemptCount, 2);
+        assert.ok(writeStream.includes("Project details."));
+        assert.ok(!writeStream.includes("保存到当前目录"));
+        assert.ok(!writeStream.includes("cloud_tool_blocked"));
 
         // Case C: CloudToolGuard path audit: innocent relative local repo path allows Stage 3b plain-chat recovery,
         // while system paths, traversal, bare names, absolute paths, and file_read_image remain retryablePlainChat=false.
