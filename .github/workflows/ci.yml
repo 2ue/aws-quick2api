@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [2ue]
     paths-ignore:
       - 'README*.md'
       - 'docs/**'
   pull_request:
-    branches: [main]
+    branches: [2ue]
     paths-ignore:
       - 'README*.md'
       - 'docs/**'
