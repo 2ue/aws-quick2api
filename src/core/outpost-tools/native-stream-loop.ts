@@ -314,7 +314,6 @@ export async function* runNativeStreamLoop(
         preloadAckTimer = null;
         failAndRetire(new PreloadSkillRetrySignal("Native client_tools preload acknowledgement did not follow early output."), true);
       }, PRELOAD_ACK_REORDER_GRACE_MS);
-      preloadAckTimer.unref?.();
     }
   };
 
